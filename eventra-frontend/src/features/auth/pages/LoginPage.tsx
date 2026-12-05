@@ -102,7 +102,7 @@ export function LoginPage() {
         <div className="text-right text-sm">
           <Link
             to="/forgot-password"
-            className="font-medium text-ember-deep underline-offset-4 hover:underline"
+            className="py-3 font-medium text-ember-deep underline-offset-4 hover:underline"
           >
             Forgot your password?
           </Link>

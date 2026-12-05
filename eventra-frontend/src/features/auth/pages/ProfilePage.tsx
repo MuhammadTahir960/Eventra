@@ -11,6 +11,7 @@ import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
 import {
   PAYOUT_METHOD_LABEL,
   PROVIDER_LABEL,
+  ROLE_LABEL,
   authStore,
   useAuth,
   type SessionUser,
@@ -21,12 +22,6 @@ import { usePageTitle } from '@/lib/use-page-title'
 type Editable = Pick<SessionUser, 'first_name' | 'last_name' | 'gender'> & {
   provider: string
   holder_name: string
-}
-
-const ROLE_LABEL: Record<SessionUser['role'], string> = {
-  attendee: 'Attendee',
-  organizer: 'Organizer',
-  admin: 'Admin',
 }
 
 export function ProfilePage() {

@@ -7,12 +7,12 @@ export const EVENT_STATUS: Record<
 > = {
   pending_approval: { label: 'Pending approval', tone: 'warning' },
   approved: { label: 'On sale', tone: 'success' },
-  rejected: { label: 'Rejected', tone: 'danger' },
+  rejected: { label: 'Sent back', tone: 'danger' },
   cancelled: { label: 'Cancelled', tone: 'danger' },
-  completed: { label: 'Ended', tone: 'neutral' },
+  completed: { label: 'Completed', tone: 'neutral' },
 }
 
-// Ended one way or another: can't be edited, can be moved to the trash
+// Over one way or another (cancelled or completed): can't be edited, can be moved to the trash
 export const TERMINAL: EventStatus[] = ['cancelled', 'completed']
 
 export type BookingBlocker = 'not_seated' | 'not_on_sale' | 'started'

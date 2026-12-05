@@ -1,6 +1,6 @@
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
-import { formatMoney } from '@/lib/format'
+import { formatDate, formatMoney } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { EventSeat } from '@/features/seating/types'
 import { SwapLabel } from '@/components/SwapLabel'
@@ -23,13 +23,13 @@ const TORN_EDGE = `polygon(0 0, 100% 0, ${Array.from(
   },
 ).join(', ')})`
 
-const stamp = new Intl.DateTimeFormat(undefined, {
+const STAMP: Intl.DateTimeFormatOptions = {
   day: '2-digit',
   month: 'short',
   year: 'numeric',
   hour: '2-digit',
   minute: '2-digit',
-})
+}
 
 function Row({
   label,
@@ -150,7 +150,7 @@ export function ReceiptPrinter({
             <Row label="Order" value={orderId.slice(0, 8).toUpperCase()} />
             <Row
               label={free ? 'Booked' : 'Paid'}
-              value={stamp.format(paidAt)}
+              value={formatDate(paidAt.toISOString(), STAMP)}
             />
             {!free && <Row label="Card" value="Visa •••• 4242" />}
           </div>

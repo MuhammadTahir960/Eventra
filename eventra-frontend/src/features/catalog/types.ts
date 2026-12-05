@@ -39,6 +39,11 @@ export interface Category {
   admin_only: boolean
 }
 
+export interface Sport {
+  id: string
+  name: string
+}
+
 export interface League {
   id: string
   sport: string

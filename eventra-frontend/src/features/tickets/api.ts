@@ -6,7 +6,7 @@ import {
 } from '@tanstack/react-query'
 import { apiDownload, apiFetch } from '@/lib/api-client'
 import { isUuid } from '@/lib/ids'
-import type { Page } from '@/lib/pagination'
+import { usePagedList } from '@/lib/pagination'
 import type { EventItem } from '@/features/events/types'
 import { DAY_MS } from '@/lib/constants'
 
@@ -39,12 +39,12 @@ export const TICKET_STATUS: Record<
   cancelled: { label: 'Cancelled', tone: 'danger' },
 }
 
-// shortcut: only the first page (50 tickets, newest first); add paging if
-// one account ever holds more
-export function useMyTickets() {
-  return useQuery({
-    queryKey: ['tickets', 'mine'],
-    queryFn: ({ signal }) => apiFetch<Page<Ticket>>('/tickets/', { signal }),
+// One page of a My tickets tab: upcoming soonest first, past most recent
+// first (the server splits and orders them)
+export function useMyTickets(when: 'upcoming' | 'past', page: number) {
+  return usePagedList<Ticket>(['tickets', 'mine', when, page], '/tickets/', {
+    when,
+    page,
   })
 }
 
@@ -89,10 +89,11 @@ export function useEventsById(ids: string[]) {
   return { byId, isPending: results.some((result) => result.isPending) }
 }
 
-// Free tickets can be handed back until the event starts
+// Free tickets can be handed back until the event starts, also while it is
+// in review or sent back (as the backend's cancel_booking allows)
 export function canReturnFree(event: EventItem, now = Date.now()): boolean {
   return (
-    event.status === 'approved' &&
+    event.status !== 'cancelled' &&
     now < new Date(event.start_datetime).getTime()
   )
 }
