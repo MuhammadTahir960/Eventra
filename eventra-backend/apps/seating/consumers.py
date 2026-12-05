@@ -71,8 +71,6 @@ class SeatConsumer(AsyncJsonWebsocketConsumer):
     async def seat_update(self, event):
         await self.send_json({"type": "seat_update", "seats": event["seats"]})
 
-    # -- synchronous helpers, called via sync_to_async above --
-
     def _get_client_ip(self):
         headers = dict(self.scope.get("headers", []))
 
