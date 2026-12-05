@@ -3,15 +3,14 @@ from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.bookings.models import Booking
+from apps.common.exceptions import ConflictError
 from apps.common.permissions import IsOwnerOrAdmin
 from apps.events.models import Event
 
+from .filters import TicketFilterSet
 from .models import Ticket
 from .serializers import TicketCodeSerializer, TicketSerializer
 from .services import (
-    TicketAlreadyUsedError,
-    TicketNotValidError,
     render_ticket_pdf,
     validate_ticket,
 )
@@ -25,14 +24,17 @@ _TICKET_RELATED = (
 
 
 def _own_tickets(user):
-    return Ticket.objects.filter(
-        booking__user=user, booking__status__in=Booking.PAID_STATUSES
-    ).select_related(*_TICKET_RELATED)
+    return (
+        Ticket.objects.paid()
+        .filter(booking__user=user)
+        .select_related(*_TICKET_RELATED)
+    )
 
 
 class TicketListView(generics.ListAPIView):
     serializer_class = TicketSerializer
     permission_classes = [permissions.IsAuthenticated]
+    filterset_class = TicketFilterSet
 
     def get_queryset(self):
         return _own_tickets(self.request.user)
@@ -55,10 +57,7 @@ class TicketDownloadView(APIView):
     def get(self, request, id):
         ticket = generics.get_object_or_404(_own_tickets(request.user), id=id)
         if ticket.status != Ticket.Status.VALID:
-            return Response(
-                {"detail": "Only a valid ticket can be downloaded."},
-                status=status.HTTP_409_CONFLICT,
-            )
+            raise ConflictError("Only a valid ticket can be downloaded.")
         pdf_bytes = render_ticket_pdf(ticket)
         response = HttpResponse(pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = (
@@ -87,9 +86,6 @@ class TicketCheckInView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        try:
-            ticket = validate_ticket(ticket=ticket)
-        except (TicketAlreadyUsedError, TicketNotValidError) as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        ticket = validate_ticket(ticket=ticket)
 
         return Response(TicketSerializer(ticket).data, status=status.HTTP_201_CREATED)

@@ -1,0 +1,25 @@
+<html>
+  <head>
+    <style>
+      body { font-family: sans-serif; padding: 32px; }
+      .ticket { border: 2px solid #333; border-radius: 8px; padding: 24px; max-width: 480px; }
+      h1 { font-size: 20px; margin: 0 0 4px 0; }
+      .meta { color: #555; margin: 2px 0; }
+      .code { font-family: monospace; font-size: 15px; letter-spacing: 1px; margin: 4px 0 0; }
+      .code-label { color: #555; font-size: 11px; margin: 12px 0 0; }
+      img { margin-top: 16px; }
+    </style>
+  </head>
+  <body>
+    <div class="ticket">
+      <h1>{{ event.title }}</h1>
+      <p class="meta">{{ starts }}</p>
+      <p class="meta">{{ seat.label }}</p>
+      {% if ticket.attendee_name %}<p class="meta">Attendee: {{ ticket.attendee_name }}</p>{% endif %}
+      <p class="meta">Status: {{ ticket.get_status_display }}</p>
+      <img src="{{ qr_data_uri }}" width="160" height="160" alt="QR code" />
+      <p class="code-label">Ticket code</p>
+      <p class="code">{{ ticket.ticket_code }}</p>
+    </div>
+  </body>
+</html>
