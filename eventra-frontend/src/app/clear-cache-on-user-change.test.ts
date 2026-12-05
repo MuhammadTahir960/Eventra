@@ -10,6 +10,7 @@ const user = (id: string): SessionUser => ({
   role: 'attendee',
   first_name: '',
   last_name: '',
+  full_name: '',
   gender: '',
   avatar: null,
 })

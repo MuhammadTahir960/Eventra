@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react'
 import { Navigate, createBrowserRouter } from 'react-router-dom'
 import { AppShell } from './AppShell'
-import { RootLayout } from './RootLayout'
+import { PageLoadBar, RootLayout } from './RootLayout'
 import { RouteError } from './RouteError'
 import { WorkspaceShell } from './WorkspaceShell'
 import { RequireRole } from '@/features/auth/RequireRole'
@@ -79,9 +79,22 @@ const loadEditEvent = page(
   () => import('@/features/organizer/pages/EditEventPage'),
   (m) => m.EditEventPage,
 )
-const loadEventSales = page(
-  () => import('@/features/organizer/pages/EventSalesPage'),
-  (m) => m.EventSalesPage,
+const loadEventSales = (scope: 'organizer' | 'admin') =>
+  page(
+    () => import('@/features/organizer/pages/EventSalesPage'),
+    (m) => () => <m.EventSalesPage scope={scope} />,
+  )
+const loadOrganizerDashboard = page(
+  () => import('@/features/dashboards/pages/OrganizerDashboardPage'),
+  (m) => m.OrganizerDashboardPage,
+)
+const loadAdminDashboard = page(
+  () => import('@/features/dashboards/pages/AdminDashboardPage'),
+  (m) => m.AdminDashboardPage,
+)
+const loadAuditLog = page(
+  () => import('@/features/dashboards/pages/AuditLogPage'),
+  (m) => m.AuditLogPage,
 )
 // Pages shared by both workspaces take the role they're shown to
 const loadPayouts = (scope: 'organizer' | 'admin') =>
@@ -102,10 +115,6 @@ const loadVenueRequests = (scope: 'organizer' | 'admin') =>
     () => import('@/features/organizer/pages/VenueRequestsPage'),
     (m) => () => <m.VenueRequestsPage scope={scope} />,
   )
-const loadModeration = page(
-  () => import('@/features/admin/pages/ModerationPage'),
-  (m) => m.ModerationPage,
-)
 const loadAdminEvents = page(
   () => import('@/features/admin/pages/AdminEventsPage'),
   (m) => m.AdminEventsPage,
@@ -134,6 +143,8 @@ const loadCreateEvent = page(
 export const router = createBrowserRouter([
   {
     element: <RootLayout />,
+    // The first page's code is still loading: show the bar, not a blank page
+    hydrateFallbackElement: <PageLoadBar />,
     // Branded error page instead of React Router's developer screen
     errorElement: <RouteError />,
     children: [
@@ -187,9 +198,13 @@ export const router = createBrowserRouter([
               {
                 element: <RequireRole roles={['organizer']} />,
                 children: [
+                  { path: 'organizer', lazy: loadOrganizerDashboard },
                   { path: 'organizer/events', lazy: loadOrganizerEvents },
                   { path: 'organizer/events/:id', lazy: loadEditEvent },
-                  { path: 'organizer/events/:id/sales', lazy: loadEventSales },
+                  {
+                    path: 'organizer/events/:id/sales',
+                    lazy: loadEventSales('organizer'),
+                  },
                   { path: 'organizer/events/:id/door', lazy: loadDoor },
                   { path: 'organizer/payouts', lazy: loadPayouts('organizer') },
                   {
@@ -203,9 +218,14 @@ export const router = createBrowserRouter([
               {
                 element: <RequireRole roles={['admin']} />,
                 children: [
-                  { path: 'admin/moderation', lazy: loadModeration },
+                  { path: 'admin', lazy: loadAdminDashboard },
                   { path: 'admin/events', lazy: loadAdminEvents },
                   { path: 'admin/events/:id/door', lazy: loadDoor },
+                  {
+                    path: 'admin/events/:id/sales',
+                    lazy: loadEventSales('admin'),
+                  },
+                  { path: 'admin/audit-log', lazy: loadAuditLog },
                   { path: 'admin/users', lazy: loadUsers },
                   { path: 'admin/payouts', lazy: loadPayouts('admin') },
                   { path: 'admin/venues', lazy: loadAdminVenues },
