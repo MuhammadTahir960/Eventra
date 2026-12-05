@@ -4,7 +4,7 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import type { SectionSummary } from '@/features/seating/layout/summary'
 import type { DraftErrors, TierDraft } from '../create-event'
-import { MAX_TIERS, tierColor } from '../tier-colors'
+import { MAX_TIERS, tierColor } from '@/lib/tier-colors'
 
 interface TierEditorProps {
   tiers: TierDraft[]
@@ -14,6 +14,8 @@ interface TierEditorProps {
   sections: SectionSummary[]
   errors: DraftErrors
   disabled: boolean
+  // The venue's currency code, for the price label
+  currency?: string
   // Offered when section names look like classes (VIP, Business, Economy)
   onSuggest: (() => void) | null
   onActiveChange: (key: string) => void
@@ -33,6 +35,7 @@ export function TierEditor({
   sections,
   errors,
   disabled,
+  currency,
   onSuggest,
   onActiveChange,
   onTierChange,
@@ -114,7 +117,7 @@ export function TierEditor({
 
             <FormField
               id={`tier-${tier.key}-price`}
-              label="Price (USD)"
+              label={currency ? `Price (${currency.toUpperCase()})` : 'Price'}
               error={errors[`tier-${tier.key}-price`]}
             >
               {(control) => (

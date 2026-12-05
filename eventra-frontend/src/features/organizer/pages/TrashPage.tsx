@@ -9,38 +9,18 @@ import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { StatusBadge } from '@/components/StatusBadge'
 import { TableFrame } from '@/components/TableFrame'
+import { Facts, Workbench } from '@/components/Workbench'
 import { Button } from '@/components/ui/button'
 import { EventTitleCell } from '@/features/events/components/EventTitleCell'
-import { useEventLookups } from '@/features/events/lookups'
 import { EVENT_STATUS } from '@/features/events/status'
 import type { EventItem } from '@/features/events/types'
 import { errorMessage } from '@/lib/api-client'
+import { formatDateTime } from '@/lib/format'
 import { pageParam } from '@/lib/ids'
+import { listParams } from '@/lib/pagination'
+import { SELECTED_ROW, useSelection } from '@/lib/use-selection'
 import { usePageTitle } from '@/lib/use-page-title'
 import { useDeleteForever, useRestoreEvent, useTrashedEvents } from '../api'
-
-function RestoreButton({ event }: { event: EventItem }) {
-  const restore = useRestoreEvent()
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      disabled={restore.isPending}
-      onClick={() =>
-        restore.mutate(event.id, {
-          onSuccess: () =>
-            toast.success('Event restored', { description: event.title }),
-          onError: (caught) =>
-            toast.error(
-              errorMessage(caught, 'The event could not be restored.'),
-            ),
-        })
-      }
-    >
-      Restore
-    </Button>
-  )
-}
 
 function DeleteForeverButton({ event }: { event: EventItem }) {
   const [open, setOpen] = useState(false)
@@ -53,11 +33,7 @@ function DeleteForeverButton({ event }: { event: EventItem }) {
         setOpen(next)
         if (!next) remove.reset()
       }}
-      trigger={
-        <Button variant="destructive" size="sm">
-          Delete forever
-        </Button>
-      }
+      trigger={<Button variant="destructive">Delete forever</Button>}
       title="Delete forever?"
       description={
         <>
@@ -87,6 +63,48 @@ function DeleteForeverButton({ event }: { event: EventItem }) {
   )
 }
 
+function TrashPanel({ event, venue }: { event: EventItem; venue: string }) {
+  const restore = useRestoreEvent()
+  const status = EVENT_STATUS[event.status]
+  return (
+    <>
+      <StatusBadge tone={status.tone} className="self-start">
+        {status.label}
+      </StatusBadge>
+      <h2 className="font-display text-[26px] leading-tight">{event.title}</h2>
+      <Facts
+        items={[
+          ['Was on', formatDateTime(event.start_datetime, event.time_zone)],
+          ['Venue', venue || '—'],
+        ]}
+      />
+      <div className="flex flex-wrap gap-2 border-t border-border pt-4">
+        <Button
+          variant="primary"
+          disabled={restore.isPending}
+          onClick={() =>
+            restore.mutate(event.id, {
+              onSuccess: () =>
+                toast.success('Event restored', { description: event.title }),
+              onError: (caught) =>
+                toast.error(
+                  errorMessage(caught, 'The event could not be restored.'),
+                ),
+            })
+          }
+        >
+          Restore
+        </Button>
+        <DeleteForeverButton event={event} />
+      </div>
+      <p className="text-sm text-muted-foreground">
+        Restoring brings it back as it was. Deleting forever is refused while
+        bookings, tickets or payouts still point at it.
+      </p>
+    </>
+  )
+}
+
 // Shared by both workspaces: the backend returns an organizer's own deleted
 // events and every deleted event to an admin
 export function TrashPage() {
@@ -95,7 +113,14 @@ export function TrashPage() {
   const page = pageParam(params.get('page'))
   const events = useTrashedEvents(page)
   const list = events.data?.results ?? []
-  const { resolve } = useEventLookups(list)
+  const { selected, chosen, open, select, close } = useSelection(
+    list,
+    (e) => e.id,
+  )
+  const venueOf = (event: EventItem) => {
+    const { venue } = event
+    return venue ? `${venue.name}, ${venue.city}` : ''
+  }
 
   return (
     <div className="flex flex-col gap-8">
@@ -112,55 +137,62 @@ export function TrashPage() {
       ) : list.length === 0 ? (
         <EmptyState
           title="Trash is empty"
-          body="Cancelled and ended events you delete show up here."
+          body="Cancelled and completed events you delete show up here."
         />
       ) : (
-        <>
-          <TableFrame dimmed={events.isPlaceholderData}>
-            <thead>
-              <tr>
-                <th scope="col">Event</th>
-                <th scope="col">Venue</th>
-                <th scope="col">Status</th>
-                <th scope="col">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((event) => {
-                const status = EVENT_STATUS[event.status]
-                const { venue } = resolve(event)
-                return (
-                  <tr key={event.id}>
-                    <EventTitleCell event={event} linked={false} />
-                    <td className="text-muted-foreground">
-                      {venue ? `${venue.name}, ${venue.city}` : ''}
-                    </td>
-                    <td>
-                      <StatusBadge tone={status.tone}>
-                        {status.label}
-                      </StatusBadge>
-                    </td>
-                    <td>
-                      <div className="flex justify-end gap-2">
-                        <RestoreButton event={event} />
-                        <DeleteForeverButton event={event} />
-                      </div>
-                    </td>
+        <Workbench
+          panelKey={selected}
+          label="Deleted event"
+          open={open}
+          onBack={close}
+          backLabel="Trash"
+          panel={
+            chosen && <TrashPanel event={chosen} venue={venueOf(chosen)} />
+          }
+          list={
+            <>
+              <TableFrame dimmed={events.isPlaceholderData}>
+                <thead>
+                  <tr>
+                    <th scope="col">Event</th>
+                    <th scope="col">Status</th>
                   </tr>
-                )
-              })}
-            </tbody>
-          </TableFrame>
-          <Pagination
-            page={page}
-            count={events.data.count}
-            hasPrevious={Boolean(events.data.previous)}
-            hasNext={Boolean(events.data.next)}
-            onPage={(next) => setParams(next > 1 ? { page: String(next) } : {})}
-          />
-        </>
+                </thead>
+                <tbody>
+                  {list.map((event) => {
+                    const status = EVENT_STATUS[event.status]
+                    return (
+                      <tr
+                        key={event.id}
+                        className={event.id === selected ? SELECTED_ROW : ''}
+                      >
+                        <EventTitleCell
+                          event={event}
+                          onSelect={() => select(event.id)}
+                        />
+                        <td>
+                          <StatusBadge tone={status.tone}>
+                            {status.label}
+                          </StatusBadge>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </TableFrame>
+              <Pagination
+                page={page}
+                count={events.data.count}
+                hasPrevious={Boolean(events.data.previous)}
+                hasNext={Boolean(events.data.next)}
+                onPage={(next) =>
+                  // The card on show stays through a new page
+                  setParams(listParams({ page: next, selected }))
+                }
+              />
+            </>
+          }
+        />
       )}
     </div>
   )

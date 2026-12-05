@@ -1,5 +1,4 @@
 import {
-  keepPreviousData,
   useMutation,
   useQuery,
   useQueryClient,
@@ -7,33 +6,61 @@ import {
 } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api-client'
 import { isUuid } from '@/lib/ids'
-import type { Page } from '@/lib/pagination'
+import { usePagedList } from '@/lib/pagination'
 import type { StatusTone } from '@/components/StatusBadge'
-import type { EventItem } from '@/features/events/types'
+import type { EventItem, EventStatus } from '@/features/events/types'
 import type { Ticket } from '@/features/tickets/api'
+import type { PayoutState, Scope } from '@/features/dashboards/api'
+import { DOOR_REFRESH_MS } from './constants'
 
 // ---------- events ----------
 
 // shortcut: first page only (50 events, newest first); add paging when an
 // organizer can realistically have more
-export function useOrganizerEvents() {
-  return useQuery({
-    queryKey: ['organizer', 'events'],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<EventItem>>('/organizer/events/', { signal }),
-  })
+// The events page's two tabs (admin: every event; organizer: their own): the
+// queue worked through oldest first ("listed"), the rest newest first ("-listed")
+const EVENT_LIST_PATH: Record<Scope, string> = {
+  admin: '/events/',
+  organizer: '/organizer/events/',
 }
 
+export interface EventListFilters {
+  status: EventStatus | ''
+  search: string
+  page: number
+}
+
+export function useEventList(
+  scope: Scope,
+  query: {
+    statuses: EventStatus[]
+    search: string
+    page: number
+    ordering: 'listed' | '-listed'
+  },
+) {
+  return usePagedList<EventItem>(
+    [scope, 'events', query],
+    EVENT_LIST_PATH[scope],
+    {
+      status: query.statuses,
+      ordering: query.ordering,
+      search: query.search.trim(),
+      page: query.page,
+    },
+  )
+}
+
+// Relations are written as ids, though events read them back whole
 export type EventPatch = Partial<
   Pick<
     EventItem,
     | 'title'
     | 'description'
-    | 'category'
     | 'start_datetime'
     | 'end_datetime'
     | 'max_tickets_per_buyer'
-  >
+  > & { category: string }
 >
 
 export function useUpdateEvent(id: string) {
@@ -101,14 +128,24 @@ export function usePostponeEvent(id: string) {
 
 // ---------- door ----------
 
-// Owner or admin. The server decides; refusals come back as 404 or 409.
+// Owner or admin. The server decides; refusals come back as 400, 404 or 409.
 export function useCheckIn(eventId: string) {
+  const client = useQueryClient()
   return useMutation({
     mutationFn: (code: string) =>
       apiFetch<Ticket>(`/events/${eventId}/check-ins/`, {
         method: 'POST',
         body: { code },
       }),
+    // Count the admission at once instead of reloading the whole report each
+    // scan; other doors' scans arrive with the door's periodic refresh
+    onSuccess: () => {
+      client.setQueryData<EventSales>(
+        ['sales', eventId],
+        (sales) => sales && { ...sales, attended: sales.attended + 1 },
+      )
+      void client.invalidateQueries({ queryKey: ['sales', eventId, 'tickets'] })
+    },
   })
 }
 
@@ -116,14 +153,10 @@ export function useCheckIn(eventId: string) {
 
 // The backend scopes it: an organizer's own deleted events, everyone's for an admin
 export function useTrashedEvents(page: number) {
-  return useQuery({
-    queryKey: ['organizer', 'trash', page],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<EventItem>>('/events/', {
-        query: { include_inactive: true, is_active: false, page },
-        signal,
-      }),
-    placeholderData: keepPreviousData,
+  return usePagedList<EventItem>(['organizer', 'trash', page], '/events/', {
+    include_inactive: true,
+    is_active: false,
+    page,
   })
 }
 
@@ -168,29 +201,68 @@ export function useDeleteForever() {
 
 // ---------- sales ----------
 
-export interface EventSales {
-  currency: string
-  tickets_sold: number
-  // Decimal strings in `currency`
+export interface TicketTypeSales {
+  name: string
+  // Decimal strings in the report's `currency`
+  price: string
+  sold: number
+  capacity: number
   gross_revenue: string
-  tickets: {
-    ticket_id: string
-    ticket_code: string
-    // What the buyer paid, net of partial refunds
-    amount: string
-    refunded: string
-    status: 'confirmed' | 'refunded'
-  }[]
 }
 
-export function useEventSales(id: string | undefined) {
+export interface EventSales {
+  currency: string
+  capacity: number
+  tickets_sold: number
+  tickets_kept: number
+  tickets_refunded: number
+  attended: number
+  gross_revenue: string
+  refunded: string
+  // The organizer's share: the payout's amount once it exists, else 90% of
+  // what stays after refunds
+  net_amount: string
+  payout_status: PayoutState
+  // Refunds that failed; "Retry refunds" sends them again
+  failed_refunds: number
+  tiers: TicketTypeSales[]
+}
+
+// `live` keeps the door's count fresh while other doors are scanning too
+export function useEventSales(id: string | undefined, live = false) {
   return useQuery({
-    queryKey: ['organizer', 'sales', id],
+    queryKey: ['sales', id],
     queryFn: ({ signal }) =>
-      apiFetch<EventSales>(`/organizer/events/${id}/sales/`, { signal }),
+      apiFetch<EventSales>(`/events/${id}/sales/`, { signal }),
     enabled: isUuid(id),
     retry: false,
+    refetchInterval: live ? DOOR_REFRESH_MS : false,
   })
+}
+
+// One ticket of the report. Names only: buyers' emails are never sent.
+export interface TicketSale {
+  id: string
+  ticket_code: string
+  buyer_name: string
+  seat: string
+  bought_at: string
+  used_at: string | null
+  status: 'valid' | 'used' | 'refunded'
+  price: string
+  refunded: string
+}
+
+export function useEventTickets(
+  id: string | undefined,
+  filters: { page: number; search: string },
+) {
+  return usePagedList<TicketSale>(
+    ['sales', id, 'tickets', filters],
+    `/events/${id}/sales/tickets/`,
+    { page: filters.page, search: filters.search || undefined },
+    { enabled: isUuid(id) },
+  )
 }
 
 // ---------- payouts ----------
@@ -237,12 +309,12 @@ export const PAYOUT_STATUS: Record<
 }
 
 // Organizers see their own payouts; admins see everyone's
-export function usePayouts(scope: 'organizer' | 'admin') {
-  return useQuery({
-    queryKey: [scope, 'payouts'],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<Payout>>(`/${scope}/payouts/`, { signal }),
-  })
+export function usePayouts(scope: 'organizer' | 'admin', page: number) {
+  return usePagedList<Payout>(
+    [scope, 'payouts', 'paid', page],
+    `/${scope}/payouts/`,
+    { page },
+  )
 }
 
 // Completed events that sold tickets and have no payout yet. Admins see all
@@ -264,17 +336,20 @@ export interface AwaitingPayout {
   paid_to: PaidTo | null
 }
 
-export function useAwaitingPayouts(scope: 'organizer' | 'admin') {
-  return useQuery({
-    queryKey: [scope, 'payouts', 'awaiting'],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<AwaitingPayout>>(
-        scope === 'admin'
-          ? '/admin/payouts/ready/'
-          : '/organizer/payouts/upcoming/',
-        { signal },
-      ),
-  })
+// `eligible`: the 24-hour wait is over, so it can be paid out ("Ready");
+// otherwise it's still "Upcoming"
+export function useAwaitingPayouts(
+  scope: 'organizer' | 'admin',
+  eligible: boolean,
+  page: number,
+) {
+  return usePagedList<AwaitingPayout>(
+    [scope, 'payouts', 'awaiting', eligible, page],
+    scope === 'admin'
+      ? '/admin/payouts/ready/'
+      : '/organizer/payouts/upcoming/',
+    { eligible, page },
+  )
 }
 
 // Admin only: creates the payout and starts settling it in one step
@@ -332,12 +407,18 @@ export const VENUE_REQUEST_STATUS: Record<
 }
 
 // The same endpoint serves both roles: an admin gets every request
-export function useVenueRequests() {
-  return useQuery({
-    queryKey: ['venue-requests'],
-    queryFn: ({ signal }) =>
-      apiFetch<Page<VenueRequest>>('/venues/requests/', { signal }),
-  })
+// "asked" is oldest first (admins work through them), "-asked" newest first;
+// `status: 'pending'` with `enabled` gives the admin's waiting count
+export function useVenueRequests(
+  query: { ordering: 'asked' | '-asked'; status?: 'pending'; page: number },
+  enabled = true,
+) {
+  return usePagedList<VenueRequest>(
+    ['venue-requests', query],
+    '/venues/requests/',
+    query,
+    { enabled },
+  )
 }
 
 export function useCreateVenueRequest() {
