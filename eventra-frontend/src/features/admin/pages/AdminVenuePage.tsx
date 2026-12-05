@@ -1,10 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { FormField } from '@/components/FormField'
 import { Notice } from '@/components/Notice'
-import { PageHeader } from '@/components/PageHeader'
+import { Steps } from '@/components/Steps'
 import { Button } from '@/components/ui/button'
+import { ButtonLink } from '@/components/ui/button-link'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { CountrySelect } from '@/features/catalog/CountrySelect'
@@ -23,20 +24,23 @@ import {
 } from '../seat-template'
 import { usePageTitle } from '@/lib/use-page-title'
 import { LoadingBlock } from '@/components/LoadingBlock'
+import {
+  MAX_PHOTO_MB,
+  PHOTO_TYPES,
+  VENUE_DETAILS_FORM,
+  VENUE_EDITOR_STEPS,
+  VENUE_SEATS_FORM,
+  VENUE_SHAPE_LABEL,
+} from '../constants'
+import { VENUE_SHAPES } from '@/features/seating/layout/shapes'
 
-const SHAPES = [
-  ['oval', 'Oval (stadium)'],
-  ['circle', 'Circle (arena)'],
-  ['rectangle', 'Rectangle (hall)'],
-  ['u_shape', 'U-shape'],
-  ['semicircle', 'Semicircle (theatre)'],
-] as const
-
-// Matches the backend's shared image validators (apps/common/validators.py)
-const PHOTO_TYPES = 'image/jpeg,image/png,image/webp'
-const MAX_PHOTO_MB = 5
-
-function DetailsForm({ venue }: { venue: Venue | undefined }) {
+function DetailsForm({
+  venue,
+  onBusy,
+}: {
+  venue: Venue | undefined
+  onBusy: (busy: boolean) => void
+}) {
   const client = useQueryClient()
   const navigate = useNavigate()
   const [values, setValues] = useState({
@@ -83,9 +87,13 @@ function DetailsForm({ venue }: { venue: Venue | undefined }) {
       void client.invalidateQueries({ queryKey: ['catalog', 'venues'] })
       setPhoto(null)
       setSaved(true)
-      if (!venue) navigate(`/admin/venues/${result.id}`, { replace: true })
+      onBusy(false)
+      navigate(`/admin/venues/${result.id}?step=seats`, { replace: !venue })
     },
-    onError: (caught) => setErrors(firstFieldErrors(caught)),
+    onError: (caught) => {
+      onBusy(false)
+      setErrors(firstFieldErrors(caught))
+    },
   })
 
   function handleSubmit(event: FormEvent) {
@@ -104,7 +112,10 @@ function DetailsForm({ venue }: { venue: Venue | undefined }) {
       clientErrors.photo = `Use an image under ${MAX_PHOTO_MB} MB.`
     setErrors(clientErrors)
     setSaved(false)
-    if (Object.keys(clientErrors).length === 0) save.mutate()
+    if (Object.keys(clientErrors).length === 0) {
+      onBusy(true)
+      save.mutate()
+    }
   }
 
   const text = (key: keyof typeof values, label: string, max: number) => (
@@ -124,9 +135,10 @@ function DetailsForm({ venue }: { venue: Venue | undefined }) {
 
   return (
     <form
+      id={VENUE_DETAILS_FORM}
       onSubmit={handleSubmit}
       noValidate
-      className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]"
+      className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_280px]"
     >
       <div className="flex flex-col gap-5">
         {saved && <Notice tone="success">Venue saved.</Notice>}
@@ -211,24 +223,15 @@ function DetailsForm({ venue }: { venue: Venue | undefined }) {
                   setValues({ ...values, layout_shape: e.target.value })
                 }
               >
-                {SHAPES.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
+                {VENUE_SHAPES.map((shape) => (
+                  <option key={shape} value={shape}>
+                    {VENUE_SHAPE_LABEL[shape]}
                   </option>
                 ))}
               </NativeSelect>
             )}
           </FormField>
         </div>
-        <Button
-          type="submit"
-          variant="ink"
-          size="lg"
-          className="w-fit"
-          disabled={save.isPending}
-        >
-          {save.isPending ? 'Saving…' : venue ? 'Save venue' : 'Create venue'}
-        </Button>
       </div>
 
       <div className="flex flex-col gap-3">
@@ -274,7 +277,13 @@ const newSection = (): SectionDraft => ({
   seatsPerRow: '',
 })
 
-function SeatTemplateEditor({ venue }: { venue: Venue }) {
+function SeatTemplateEditor({
+  venue,
+  onBusy,
+}: {
+  venue: Venue
+  onBusy: (busy: boolean) => void
+}) {
   const client = useQueryClient()
   const template = useVenueTemplate(venue.id)
   const [sections, setSections] = useState<SectionDraft[]>(() => [newSection()])
@@ -315,10 +324,13 @@ function SeatTemplateEditor({ venue }: { venue: Venue }) {
         method: 'POST',
         body: built.payload,
       }),
-    onSuccess: () =>
+    onSuccess: () => {
+      onBusy(false)
       void client.invalidateQueries({
         queryKey: ['venues', 'template', venue.id],
-      }),
+      })
+    },
+    onError: () => onBusy(false),
   })
 
   if (template.isPending)
@@ -351,14 +363,18 @@ function SeatTemplateEditor({ venue }: { venue: Venue }) {
     )
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <form
+        id={VENUE_SEATS_FORM}
         noValidate
         className="flex flex-col gap-4"
         onSubmit={(event) => {
           event.preventDefault()
           setSubmitted(true)
-          if (built.payload) create.mutate()
+          if (built.payload) {
+            onBusy(true)
+            create.mutate()
+          }
         }}
       >
         <p className="text-sm text-muted-foreground">
@@ -463,14 +479,6 @@ function SeatTemplateEditor({ venue }: { venue: Venue }) {
             {errorMessage(create.error, 'The seat map could not be saved.')}
           </Notice>
         )}
-        <Button
-          type="submit"
-          variant="ink"
-          className="w-fit"
-          disabled={create.isPending}
-        >
-          {create.isPending ? 'Creating seats…' : 'Create seat map'}
-        </Button>
       </form>
 
       <div className="flex flex-col gap-2">
@@ -493,10 +501,16 @@ function SeatTemplateEditor({ venue }: { venue: Venue }) {
 
 export function AdminVenuePage() {
   const { id } = useParams()
+  const [params, setParams] = useSearchParams()
   const isNew = id === undefined
   const venues = useVenues()
   const venue = !isNew && isUuid(id) ? venues.data?.byId.get(id) : undefined
+  const template = useVenueTemplate(venue?.id)
+  const [busy, setBusy] = useState(false)
   usePageTitle(isNew ? 'Add venue' : venue?.name)
+  // The seat map needs the venue to exist, so it is the second step
+  const step = venue && params.get('step') === 'seats' ? 1 : 0
+  const hasSeats = Boolean(template.data && template.data.length > 0)
 
   if (!isNew && venues.isPending) {
     return <LoadingBlock label="Loading venue" className="h-96" />
@@ -513,22 +527,88 @@ export function AdminVenuePage() {
   }
 
   return (
-    <div className="flex flex-col gap-10">
-      <PageHeader
-        size="md"
-        title={venue ? venue.name : 'Add venue'}
-        description={
-          venue ? `${venue.city}, ${countryName(venue.country)}` : undefined
-        }
-      />
-      {/* Keyed by id, not updated_at: a save must not remount the form and drop its "saved" notice */}
-      <DetailsForm key={venue?.id ?? 'new'} venue={venue} />
-      {venue && (
-        <section className="flex flex-col gap-4 border-t border-border pt-8">
-          <h2 className="text-lg font-semibold tracking-tight">Seat map</h2>
-          <SeatTemplateEditor venue={venue} />
-        </section>
+    <Steps
+      title={
+        venue ? (
+          venue.name
+        ) : (
+          <>
+            Add <span className="font-turn">a venue.</span>
+          </>
+        )
+      }
+      steps={VENUE_EDITOR_STEPS}
+      current={step}
+      reached={venue ? 1 : 0}
+      onJump={(target) => setParams(target === 1 ? { step: 'seats' } : {})}
+      note={
+        venue
+          ? `${venue.city}, ${countryName(venue.country)}. The seat map can’t change once events have sold seats from it.`
+          : 'Save the place first; its seat map comes next.'
+      }
+      footer={
+        step === 0 ? (
+          <>
+            <ButtonLink variant="outline" to="/admin/venues">
+              Back to venues
+            </ButtonLink>
+            <Button
+              type="submit"
+              form={VENUE_DETAILS_FORM}
+              variant="primary"
+              disabled={busy}
+            >
+              {busy ? 'Saving…' : 'Save and continue to the seat map'}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setParams({})}
+            >
+              Back
+            </Button>
+            {hasSeats ? (
+              <ButtonLink
+                variant="primary"
+                to={`/admin/venues?selected=${venue?.id}`}
+              >
+                Done
+              </ButtonLink>
+            ) : (
+              <Button
+                type="submit"
+                form={VENUE_SEATS_FORM}
+                variant="primary"
+                disabled={busy || template.isPending}
+              >
+                {busy ? 'Creating seats…' : 'Create seat map'}
+              </Button>
+            )}
+          </>
+        )
+      }
+    >
+      {step === 0 ? (
+        <>
+          <h2 className="font-display text-3xl">Where is it?</h2>
+          {/* Keyed by id, not updated_at: a save must not remount the form and drop its "saved" notice */}
+          <DetailsForm
+            key={venue?.id ?? 'new'}
+            venue={venue}
+            onBusy={setBusy}
+          />
+        </>
+      ) : (
+        venue && (
+          <>
+            <h2 className="font-display text-3xl">Lay out the seats</h2>
+            <SeatTemplateEditor venue={venue} onBusy={setBusy} />
+          </>
+        )
       )}
-    </div>
+    </Steps>
   )
 }
