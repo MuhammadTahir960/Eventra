@@ -5,23 +5,26 @@ from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
+from apps.categories.serializers import CategorySerializer
 from apps.common.constants import Roles
-from apps.common.permissions import has_role
+from apps.common.permissions import has_role, is_owner_or_admin
 from apps.common.serializers import (
     AllowedTextMixin,
     IntegrityErrorHandlingMixin,
     RejectUnknownFieldsMixin,
-    StrictCharField,
+    note_field,
 )
-from apps.common.validators import validate_multiline_text, validate_ticket_price
+from apps.common.validators import validate_ticket_price
 from apps.payments.services import refund_price_drops
 from apps.payouts.models import Partner
+from apps.sports.serializers import LeagueSerializer, TeamSerializer
+from apps.tickets.services import door_opens_at
 from apps.venues.models import Venue
+from apps.venues.serializers import VenueSerializer
 
 from .constants import (
     MAX_EVENT_LEAD_DAYS,
     MAX_EVENT_LENGTH_DAYS,
-    MAX_REJECTION_REASON_LENGTH,
     ORGANIZER_MIN_NOTICE_HOURS,
     SENSITIVE_EVENT_FIELDS,
     WALL_CLOCK_FORMATS,
@@ -29,16 +32,40 @@ from .constants import (
 from .models import Event, TicketTier, TierSectionMapping
 from .services import (
     resolve_create_status,
+    send_back_to_review,
     should_retrigger_approval,
     should_retrigger_approval_for_tier,
 )
 
+WORKSPACE_ONLY_FIELDS = (
+    "rejection_reason",
+    "payee_partner",
+    "organizer_name",
+    "sent_back_at",
+    "door_opens_at",
+    "tickets_held",
+)
 
-def _is_organizer_or_admin_for_event(request, event) -> bool:
-    user = getattr(request, "user", None)
-    if not (user and user.is_authenticated):
+
+class NestedOnReadField(serializers.PrimaryKeyRelatedField):
+    def __init__(self, *, serializer, **kwargs):
+        self.serializer = serializer
+        super().__init__(**kwargs)
+
+    def use_pk_only_optimization(self):
         return False
-    return user.role == Roles.ADMIN or event.organizer_id == user.id
+
+    def to_representation(self, value):
+        return self.serializer(value, context=self.context).data
+
+
+NESTED_ON_READ = {
+    "venue": VenueSerializer,
+    "category": CategorySerializer,
+    "league": LeagueSerializer,
+    "home_team": TeamSerializer,
+    "away_team": TeamSerializer,
+}
 
 
 def wall_clock_field():
@@ -97,6 +124,10 @@ class EventSerializer(
     end_datetime = wall_clock_field()
     time_zone = serializers.CharField(read_only=True)
     currency = serializers.CharField(read_only=True, allow_null=True)
+    organizer_name = serializers.CharField(source="organizer.full_name", read_only=True)
+    sent_back_at = serializers.DateTimeField(read_only=True, default=None)
+    tickets_held = serializers.IntegerField(read_only=True, default=None)
+    door_opens_at = serializers.SerializerMethodField()
     payee_partner = serializers.PrimaryKeyRelatedField(
         queryset=Partner.objects.payable(),
         required=False,
@@ -108,6 +139,7 @@ class EventSerializer(
         fields = [
             "id",
             "organizer",
+            "organizer_name",
             "payee_partner",
             "venue",
             "category",
@@ -120,12 +152,15 @@ class EventSerializer(
             "event_type",
             "status",
             "rejection_reason",
+            "sent_back_at",
+            "tickets_held",
             "is_seated",
             "max_tickets_per_buyer",
             "start_datetime",
             "end_datetime",
             "time_zone",
             "currency",
+            "door_opens_at",
             "completed_at",
             "postponed_from",
             "is_active",
@@ -153,10 +188,22 @@ class EventSerializer(
     def to_representation(self, instance):
         data = super().to_representation(instance)
         request = self.context.get("request")
-        if not _is_organizer_or_admin_for_event(request, instance):
-            data.pop("rejection_reason", None)
-            data.pop("payee_partner", None)
+        if not is_owner_or_admin(getattr(request, "user", None), instance.organizer_id):
+            for field in WORKSPACE_ONLY_FIELDS:
+                data.pop(field, None)
         return data
+
+    def build_relational_field(self, field_name, relation_info):
+        field_class, kwargs = super().build_relational_field(field_name, relation_info)
+        if field_name in NESTED_ON_READ:
+            return NestedOnReadField, {
+                **kwargs,
+                "serializer": NESTED_ON_READ[field_name],
+            }
+        return field_class, kwargs
+
+    def get_door_opens_at(self, event) -> str:
+        return serializers.DateTimeField().to_representation(door_opens_at(event))
 
     def _actor_is_admin(self):
         return has_role(getattr(self.context.get("request"), "user", None), Roles.ADMIN)
@@ -340,9 +387,7 @@ class PostponementSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
 
 
 class RejectionSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
-    reason = StrictCharField(
-        max_length=MAX_REJECTION_REASON_LENGTH, validators=[validate_multiline_text]
-    )
+    reason = note_field()
 
 
 class RunningLateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
@@ -351,13 +396,6 @@ class RunningLateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     def validate(self, attrs):
         read_in_time_zone(attrs, ("end_datetime",), self.context["event"].time_zone)
         return attrs
-
-
-class PendingEventSerializer(EventSerializer):
-    has_paid_bookings = serializers.BooleanField(read_only=True)
-
-    class Meta(EventSerializer.Meta):
-        fields = [*EventSerializer.Meta.fields, "has_paid_bookings"]
 
 
 class TicketTierSerializer(
@@ -386,8 +424,7 @@ class TicketTierSerializer(
 
         needs_review = price_changing and should_retrigger_approval_for_tier(instance)
         if needs_review:
-            instance.event.status = Event.Status.PENDING_APPROVAL
-            instance.event.save(update_fields=["status", "updated_at"])
+            send_back_to_review(instance.event)
 
         tier = super().update(instance, validated_data)
         if price_changing and not needs_review:
@@ -434,6 +471,5 @@ class TierSectionMappingSerializer(
         validated_data["ticket_tier"] = ticket_tier
         validated_data["event"] = event
         if should_retrigger_approval_for_tier(ticket_tier):
-            event.status = Event.Status.PENDING_APPROVAL
-            event.save(update_fields=["status", "updated_at"])
+            send_back_to_review(event)
         return super().create(validated_data)

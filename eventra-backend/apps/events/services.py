@@ -1,12 +1,16 @@
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.generics import get_object_or_404
 
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
 from apps.bookings.models import Booking
 from apps.common.constants import Roles
+from apps.common.exceptions import ConflictError
 from apps.payments.services import refund_price_drops
 from apps.payouts.services import awaiting_payout
 from apps.tickets.models import Ticket
@@ -14,57 +18,56 @@ from apps.tickets.services import forget_ticket_pdfs
 
 from .constants import (
     COMPLETE_PAST_EVENTS_BUFFER_HOURS,
-    DELETABLE_STATUSES,
+    EVENT_RELATED,
     MAX_EVENT_LENGTH_DAYS,
     PUBLIC_STATUSES,
+    REVIEW_STATUSES,
     RUNNING_LATE_OPENS_HOURS,
+    SCHEDULABLE_STATUSES,
     SENSITIVE_EVENT_FIELDS,
+    TERMINAL_STATUSES,
 )
 from .models import Event, TicketTier
 
 
-class EventNotDeletableError(Exception):
-    """Raised when an event's status doesn't allow deletion (soft or hard)."""
+class EventNotDeletableError(ConflictError):
+    pass
 
 
 class TierPriceImmutableError(Exception):
-    """Raised when a ticket tier's price is edited after seats have been instantiated against it."""
+    pass
 
 
-class DuplicateEventSlugError(Exception):
-    """Raised when restoring an event would collide with an active event's slug."""
+class DuplicateEventSlugError(ConflictError):
+    pass
 
 
-class EventNotPendingApprovalError(Exception):
-    """Raised when approve/reject is attempted on an event not awaiting approval."""
+class EventNotPendingApprovalError(ConflictError):
+    pass
 
 
-class EventNotCancellableError(Exception):
-    """Raised when cancel is attempted on an event that's completed or already cancelled."""
+class EventNotCancellableError(ConflictError):
+    pass
 
 
-class EventHasPaidBookingsError(Exception):
-    """Raised when rejecting an event that already has confirmed bookings."""
+class SeatMapLockedError(ConflictError):
+    pass
 
 
-class SeatMapLockedError(Exception):
-    """Raised when a section is mapped to a tier after the event's seats were created."""
+class EventEndNotExtendableError(ConflictError):
+    pass
 
 
-class EventEndNotExtendableError(Exception):
-    """Raised when "running late" targets an event that isn't on sale or in review."""
-
-
-class EventNotPostponableError(Exception):
-    """Raised when postponing an event that isn't on sale or has already started."""
+class EventNotPostponableError(ConflictError):
+    pass
 
 
 class InvalidEventEndError(Exception):
-    """Raised when a "running late" end time is earlier, in the past or too far out."""
+    pass
 
 
 def ensure_event_deletable(event: Event) -> None:
-    if event.status not in DELETABLE_STATUSES:
+    if event.status not in TERMINAL_STATUSES:
         raise EventNotDeletableError(
             "Event must be cancelled or completed before it can be deleted "
             f"(current status: {event.get_status_display()})."
@@ -75,23 +78,23 @@ def ensure_event_deletable(event: Event) -> None:
         )
 
 
-def _has_payout(event: Event) -> bool:
+def has_payout(event: Event) -> bool:
     return Event.all_objects.filter(pk=event.pk, payout__isnull=False).exists()
 
 
-class EventNotEditableError(Exception):
-    """Raised when an edit targets a cancelled or completed (terminal) event."""
+class EventNotEditableError(ConflictError):
+    pass
 
 
 def ensure_event_editable(event: Event) -> None:
-    if event.status in (Event.Status.COMPLETED, Event.Status.CANCELLED):
+    if event.status in TERMINAL_STATUSES:
         raise EventNotEditableError(
             f"A {event.get_status_display().lower()} event can no longer be edited."
         )
 
 
 def ensure_tier_price_mutable(tier: TicketTier) -> None:
-    if hasattr(tier, "event_seats") and tier.event_seats.exists():
+    if tier.event_seats.exists():
         raise TierPriceImmutableError(
             "Price is immutable once seats have been instantiated for this tier."
         )
@@ -123,22 +126,63 @@ def should_retrigger_approval_for_tier(tier: TicketTier) -> bool:
     return tier.event.organizer.role != Roles.ADMIN
 
 
-def paid_bookings(event) -> QuerySet:
-    return Booking.objects.filter(
-        tickets__event_seat__event=event, status=Booking.Status.CONFIRMED
+def send_back_to_review(event: Event) -> None:
+    event.status = Event.Status.PENDING_APPROVAL
+    event.save(update_fields=["status", "updated_at"])
+
+
+def with_review_facts(events: QuerySet) -> QuerySet:
+    sent_back = AuditEntry.objects.filter(
+        target_id=OuterRef("pk"), action=AuditEntry.Action.SENT_BACK
+    ).order_by("-created_at")
+    held = (
+        Ticket.objects.held()
+        .filter(event_seat__event=OuterRef("pk"))
+        .order_by()
+        .values("event_seat__event")
+        .annotate(count=Count("pk"))
+        .values("count")
+    )
+    return events.annotate(
+        sent_back_at=Subquery(sent_back.values("created_at")[:1]),
+        tickets_held=Coalesce(Subquery(held), 0),
     )
 
 
+def pending_events() -> QuerySet:
+    return Event.objects.filter(status=Event.Status.PENDING_APPROVAL).order_by(
+        "created_at", "id"
+    )
+
+
+def event_locations(events: QuerySet) -> list[dict]:
+    places = (
+        events.filter(venue__isnull=False)
+        .values_list("venue__country", "venue__city")
+        .distinct()
+        .order_by("venue__country", "venue__city")
+    )
+    return [{"country": country, "city": city} for country, city in places]
+
+
+def _locking():
+    return Event.all_objects.select_for_update(of=("self",))
+
+
 def lock_event(event: Event) -> None:
-    event.refresh_from_db(from_queryset=Event.all_objects.select_for_update())
+    event.refresh_from_db(from_queryset=_locking())
 
 
-def approve_event(event: Event) -> Event:
+def locked_event(event_id) -> Event:
+    return _locking().get(pk=event_id)
+
+
+def approve_event(event: Event, *, actor) -> Event:
     with transaction.atomic():
-        return _approve_locked(event)
+        return _approve_locked(event, actor)
 
 
-def _approve_locked(event: Event) -> Event:
+def _approve_locked(event: Event, actor) -> Event:
     lock_event(event)
     if event.status != Event.Status.PENDING_APPROVAL:
         raise EventNotPendingApprovalError(
@@ -148,6 +192,12 @@ def _approve_locked(event: Event) -> Event:
     event.status = Event.Status.APPROVED
     event.rejection_reason = ""
     event.save(update_fields=["status", "rejection_reason", "updated_at"])
+    record(
+        actor=actor,
+        action=AuditEntry.Action.APPROVED,
+        target=event,
+        person=event.organizer,
+    )
     _email_buyers_on_commit("send_event_updated_email", event, _paid_buyer_ids(event))
     refund_price_drops(event)
     return event
@@ -156,7 +206,7 @@ def _approve_locked(event: Event) -> Event:
 def _paid_buyer_ids(event: Event) -> list[str]:
     return [
         str(user_id)
-        for user_id in paid_bookings(event)
+        for user_id in Booking.objects.confirmed_for(event)
         .order_by()
         .values_list("user_id", flat=True)
         .distinct()
@@ -179,36 +229,39 @@ def _email_buyers_on_commit(task_name: str, event: Event, user_ids: list[str]) -
 
 
 @transaction.atomic
-def reject_event(event: Event, reason: str) -> Event:
+def reject_event(event: Event, reason: str, *, actor) -> Event:
     lock_event(event)
     if event.status != Event.Status.PENDING_APPROVAL:
         raise EventNotPendingApprovalError(
-            "Only events awaiting approval can be rejected "
+            "Only events awaiting approval can be sent back "
             f"(current status: {event.get_status_display()})."
-        )
-    if paid_bookings(event).exists():
-        raise EventHasPaidBookingsError(
-            "This event has paid bookings. Cancel it instead so attendees are refunded."
         )
     event.status = Event.Status.REJECTED
     event.rejection_reason = reason
     event.save(update_fields=["status", "rejection_reason", "updated_at"])
+    record(
+        actor=actor,
+        action=AuditEntry.Action.SENT_BACK,
+        target=event,
+        person=event.organizer,
+        note=reason,
+    )
     return event
 
 
-def cancel_event(event: Event, *, allow_completed: bool = False) -> Event:
+def cancel_event(event: Event, *, actor, allow_completed: bool = False) -> Event:
     with transaction.atomic():
-        return _cancel_locked(event, allow_completed=allow_completed)
+        return _cancel_locked(event, actor=actor, allow_completed=allow_completed)
 
 
-def _cancel_locked(event: Event, *, allow_completed: bool = False) -> Event:
+def _cancel_locked(event: Event, *, actor, allow_completed: bool = False) -> Event:
     lock_event(event)
     if event.status == Event.Status.COMPLETED:
         if not allow_completed:
             raise EventNotCancellableError(
                 "This event has ended. Only an admin can void it."
             )
-        if _has_payout(event):
+        if has_payout(event):
             raise EventNotCancellableError(
                 "This event has been paid out, so it can no longer be voided."
             )
@@ -216,8 +269,22 @@ def _cancel_locked(event: Event, *, allow_completed: bool = False) -> Event:
         raise EventNotCancellableError("Event is already cancelled.")
 
     buyer_ids = _paid_buyer_ids(event)
+    voided = event.status == Event.Status.COMPLETED
     event.status = Event.Status.CANCELLED
     event.save(update_fields=["status", "updated_at"])
+    record(
+        actor=actor,
+        action=(
+            AuditEntry.Action.VOIDED_EVENT
+            if voided
+            else AuditEntry.Action.CANCELLED_EVENT
+        ),
+        target=event,
+        person=event.organizer,
+        tickets_refunded=Ticket.objects.kept()
+        .filter(event_seat__event=event, price__gt=0)
+        .count(),
+    )
     _email_buyers_on_commit("send_event_cancelled_email", event, buyer_ids)
     return event
 
@@ -231,9 +298,7 @@ def ensure_can_restore_event(event: Event) -> None:
 
 
 def visible_events_for_user(user) -> QuerySet:
-    qs = Event.objects.select_related(
-        "venue", "category", "organizer", "league", "home_team", "away_team"
-    )
+    qs = Event.objects.select_related(*EVENT_RELATED)
     public = Q(status__in=PUBLIC_STATUSES, completed_in_review=False)
     if not user or not user.is_authenticated:
         return qs.filter(public)
@@ -251,7 +316,7 @@ def visible_events_for_ticket_holder(user) -> QuerySet:
     own = Booking.objects.filter(user=user)
     confirmed = own.filter(status=Booking.Status.CONFIRMED)
     paid = own.filter(status__in=Booking.PAID_STATUSES)
-    in_review = Q(status=Event.Status.PENDING_APPROVAL) | Q(completed_in_review=True)
+    in_review = Q(status__in=REVIEW_STATUSES) | Q(completed_in_review=True)
     ended = Q(status=Event.Status.CANCELLED) | Q(
         status=Event.Status.COMPLETED, completed_in_review=False
     )
@@ -291,16 +356,12 @@ def find_blocking_upcoming_event(*, category_id) -> bool:
 def complete_past_events() -> int:
     now = timezone.now()
     cutoff = now - timedelta(hours=COMPLETE_PAST_EVENTS_BUFFER_HOURS)
-    sold = Booking.objects.filter(
-        tickets__event_seat__event=OuterRef("pk"), status=Booking.Status.CONFIRMED
-    )
+    sold = Booking.objects.confirmed_for(OuterRef("pk"))
     ended = Event.objects.filter(end_datetime__lt=cutoff)
     completed = ended.filter(status=Event.Status.APPROVED).update(
         status=Event.Status.COMPLETED, completed_at=now, updated_at=now
     )
-    return completed + ended.filter(
-        Exists(sold), status=Event.Status.PENDING_APPROVAL
-    ).update(
+    return completed + ended.filter(Exists(sold), status__in=REVIEW_STATUSES).update(
         status=Event.Status.COMPLETED,
         completed_at=now,
         completed_in_review=True,
@@ -311,7 +372,7 @@ def complete_past_events() -> int:
 def extend_event_end(event: Event, new_end) -> Event:
     with transaction.atomic():
         lock_event(event)
-        if event.status not in (Event.Status.APPROVED, Event.Status.PENDING_APPROVAL):
+        if event.status not in SCHEDULABLE_STATUSES:
             raise EventEndNotExtendableError(
                 "Only an event that is on sale or in review can run late."
             )
@@ -348,7 +409,7 @@ def extend_event_end(event: Event, new_end) -> Event:
 def postpone_event(event: Event, start, end) -> Event:
     with transaction.atomic():
         lock_event(event)
-        if event.status not in (Event.Status.APPROVED, Event.Status.PENDING_APPROVAL):
+        if event.status not in SCHEDULABLE_STATUSES:
             raise EventNotPostponableError(
                 "Only an event on sale or in review can be postponed."
             )

@@ -1,5 +1,6 @@
 from django.contrib import admin
 
+from apps.common.admin import SoftDeleteAdminMixin
 from apps.payouts.models import Partner
 from apps.tickets.models import Ticket
 
@@ -8,7 +9,7 @@ from .services import TierPriceImmutableError, ensure_tier_price_mutable
 
 
 @admin.register(Event)
-class EventAdmin(admin.ModelAdmin):
+class EventAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     list_display = (
         "title",
         "status",
@@ -21,9 +22,6 @@ class EventAdmin(admin.ModelAdmin):
     list_filter = ("status", "event_type", "is_active", "is_seated")
     search_fields = ("title", "slug")
     list_select_related = ("organizer", "venue", "category")
-
-    def get_queryset(self, request):
-        return Event.all_objects.all()
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
         if db_field.name == "payee_partner":
