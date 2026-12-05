@@ -68,7 +68,12 @@ export function useHasPassed(deadline: Date | null): boolean {
     )
     return () => clearTimeout(timer)
   }, [deadline])
-  return deadline !== null && passed === deadline
+  // A deadline already gone when the page opened counts from the first render,
+  // before the timer has fired
+  const [openedAt] = useState(() => Date.now())
+  return (
+    deadline !== null && (passed === deadline || deadline.getTime() <= openedAt)
+  )
 }
 
 export function formatCountdown(ms: number): string {

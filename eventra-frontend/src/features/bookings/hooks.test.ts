@@ -23,7 +23,7 @@ describe('useHasPassed', () => {
     vi.useFakeTimers()
     const gone = new Date(Date.now() - 1_000)
     const { result } = renderHook(() => useHasPassed(gone))
-    act(() => vi.advanceTimersByTime(0))
+    // On the first render, so checkout never fetches for an expired booking
     expect(result.current).toBe(true)
   })
 })
