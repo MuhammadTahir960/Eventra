@@ -1,10 +1,22 @@
 from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
+from .constants import MAX_NOTE_LENGTH
 from .validators import (
     validate_multiline_text,
     validate_single_line_text,
 )
+
+
+def ensure_unique(serializer, taken, field, message, inactive_message=None):
+    if serializer.instance is not None:
+        taken = taken.exclude(pk=serializer.instance.pk)
+    clash = taken.first()
+    if clash is not None:
+        inactive = inactive_message and not clash.is_active
+        raise serializers.ValidationError(
+            {field: inactive_message if inactive else message}
+        )
 
 
 class RejectUnknownFieldsMixin:
@@ -26,6 +38,12 @@ class StrictCharField(serializers.CharField):
         if not isinstance(data, str):
             self.fail("invalid")
         return super().to_internal_value(data)
+
+
+def note_field():
+    return StrictCharField(
+        max_length=MAX_NOTE_LENGTH, validators=[validate_multiline_text]
+    )
 
 
 class AllowedTextMixin:

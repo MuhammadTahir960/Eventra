@@ -7,6 +7,7 @@ from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
 from apps.common.constants import Roles
+from apps.common.exceptions import ConflictError
 from apps.common.permissions import has_role
 
 
@@ -42,19 +43,17 @@ class SoftDeleteDestroyMixin(TrashLookupMixin):
     )
 
     def perform_delete_guard(self, instance):
-        return None
+        pass
 
     def perform_hard_delete_guard(self, instance):
-        return None
+        pass
 
     def destroy(self, request, *args, **kwargs):
         lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
         model = self.get_queryset().model
         instance = self.get_trash_object(request, self.kwargs[lookup_url_kwarg])
 
-        guard_response = self.perform_delete_guard(instance)
-        if guard_response is not None:
-            return guard_response
+        self.perform_delete_guard(instance)
 
         hard = _flag(request, "hard")
 
@@ -65,9 +64,7 @@ class SoftDeleteDestroyMixin(TrashLookupMixin):
             _save_fields(instance, "is_active")
             return Response(status=status.HTTP_204_NO_CONTENT)
 
-        guard_response = self.perform_hard_delete_guard(instance)
-        if guard_response is not None:
-            return guard_response
+        self.perform_hard_delete_guard(instance)
 
         try:
             with transaction.atomic():
@@ -75,11 +72,8 @@ class SoftDeleteDestroyMixin(TrashLookupMixin):
                     pk=instance.pk
                 )
                 locked_instance.delete()
-        except (ProtectedError, RestrictedError):
-            return Response(
-                {"detail": self.hard_delete_blocked_message},
-                status=status.HTTP_409_CONFLICT,
-            )
+        except (ProtectedError, RestrictedError) as exc:
+            raise ConflictError(self.hard_delete_blocked_message) from exc
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -87,27 +81,28 @@ class SoftDeleteDestroyMixin(TrashLookupMixin):
 class SoftDeleteRestoreMixin(TrashLookupMixin):
     include_inactive_roles = (Roles.ADMIN,)
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.include_inactive():
+            return queryset.model.all_objects.all()
+        return queryset
+
     def include_inactive(self) -> bool:
         return _flag(self.request, "include_inactive") and any(
             has_role(self.request.user, role) for role in self.include_inactive_roles
         )
 
     def perform_restore_guard(self, instance):
-        return None
+        pass
 
     @action(detail=True, methods=["post"])
     def restore(self, request, pk=None):
         instance = self.get_trash_object(request, pk)
 
         if instance.is_active:
-            return Response(
-                {"detail": "This record is already active."},
-                status=status.HTTP_409_CONFLICT,
-            )
+            raise ConflictError("This record is already active.")
 
-        guard_response = self.perform_restore_guard(instance)
-        if guard_response is not None:
-            return guard_response
+        self.perform_restore_guard(instance)
 
         instance.is_active = True
         _save_fields(instance, "is_active")
