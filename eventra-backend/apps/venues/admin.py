@@ -1,18 +1,16 @@
 from django.contrib import admin
 
+from apps.common.admin import SoftDeleteAdminMixin
 from apps.events.models import Event
 
 from .models import Seat, Venue, VenueRequest
 
 
 @admin.register(Venue)
-class VenueAdmin(admin.ModelAdmin):
+class VenueAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     list_display = ("name", "city", "country", "capacity", "is_active")
     list_filter = ("is_active", "country")
     search_fields = ("name", "city")
-
-    def get_queryset(self, request):
-        return Venue.all_objects.all()
 
     def get_readonly_fields(self, request, obj=None):
         if obj is not None and Event.all_objects.filter(venue=obj).exists():

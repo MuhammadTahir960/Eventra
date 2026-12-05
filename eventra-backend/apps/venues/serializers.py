@@ -5,15 +5,13 @@ from apps.common.serializers import (
     AllowedTextMixin,
     IntegrityErrorHandlingMixin,
     RejectUnknownFieldsMixin,
-    StrictCharField,
+    ensure_unique,
+    note_field,
 )
-from apps.common.validators import validate_multiline_text
 from apps.events.models import Event
 
 from .constants import COUNTRY_TIME_ZONES
 from .models import Seat, Venue, VenueRequest
-
-MAX_ADMIN_NOTES_LENGTH = 2000
 
 
 class VenueSerializer(
@@ -73,23 +71,14 @@ class VenueSerializer(
         name = attrs.get("name", getattr(self.instance, "name", None))
         city = attrs.get("city", getattr(self.instance, "city", None))
         if name and city:
-            qs = Venue.all_objects.filter(name__iexact=name, city__iexact=city)
-            if self.instance is not None:
-                qs = qs.exclude(pk=self.instance.pk)
-            existing_venue = qs.first()
-            if existing_venue is not None:
-                if not existing_venue.is_active:
-                    raise serializers.ValidationError(
-                        {
-                            "name": (
-                                "A venue with this name already exists in this city (inactive). "
-                                "If you want to add this venue, please restore the existing venue."
-                            )
-                        }
-                    )
-                raise serializers.ValidationError(
-                    {"name": "A venue with this name already exists in this city."}
-                )
+            ensure_unique(
+                self,
+                Venue.all_objects.filter(name__iexact=name, city__iexact=city),
+                "name",
+                "A venue with this name already exists in this city.",
+                "A venue with this name already exists in this city (inactive). "
+                "If you want to add this venue, please restore the existing venue.",
+            )
         return attrs
 
 
@@ -172,6 +161,4 @@ class VenueRequestSerializer(
 
 
 class VenueRequestRejectionSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
-    admin_notes = StrictCharField(
-        max_length=MAX_ADMIN_NOTES_LENGTH, validators=[validate_multiline_text]
-    )
+    admin_notes = note_field()
