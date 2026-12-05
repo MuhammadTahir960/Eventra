@@ -1,13 +1,13 @@
-from rest_framework import status, viewsets
-from rest_framework.response import Response
+from rest_framework import viewsets
 
+from apps.common.exceptions import ConflictError
 from apps.common.mixins import SoftDeleteDestroyMixin, SoftDeleteRestoreMixin
 from apps.common.permissions import IsAdminForWrite
 from apps.events.services import find_blocking_upcoming_event
 
 from .models import Category
 from .serializers import CategorySerializer
-from .services import DuplicateCategoryError, ensure_can_restore_category
+from .services import ensure_can_restore_category
 
 
 class CategoryViewSet(
@@ -17,27 +17,14 @@ class CategoryViewSet(
     permission_classes = [IsAdminForWrite]
     http_method_names = ["get", "post", "patch", "delete"]
 
-    def get_queryset(self):
-        if self.include_inactive():
-            return Category.all_objects.all()
-        return Category.objects.all()
+    queryset = Category.objects.all()
 
     def perform_restore_guard(self, instance):
-        try:
-            ensure_can_restore_category(instance)
-        except DuplicateCategoryError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        return None
+        ensure_can_restore_category(instance)
 
     def perform_hard_delete_guard(self, instance):
         if find_blocking_upcoming_event(category_id=instance.pk):
-            return Response(
-                {
-                    "detail": (
-                        "Cannot hard-delete: this category is referenced by "
-                        "one or more upcoming, non-cancelled events."
-                    )
-                },
-                status=status.HTTP_409_CONFLICT,
+            raise ConflictError(
+                "Cannot hard-delete: this category is referenced by "
+                "one or more upcoming, non-cancelled events."
             )
-        return None
