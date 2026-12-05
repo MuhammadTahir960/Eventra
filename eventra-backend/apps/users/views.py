@@ -22,7 +22,6 @@ from .serializers import (
     UserSerializer,
 )
 from .services import (
-    AccountDeletionBlockedError,
     IncorrectPasswordError,
     delete_account,
     issue_ws_ticket,
@@ -141,14 +140,6 @@ class AccountDeletionView(generics.GenericAPIView):
                 {"password": ["That password isn't right."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        except AccountDeletionBlockedError as exc:
-            return Response(
-                {
-                    "detail": "Your account can't be deleted yet.",
-                    "reasons": exc.reasons,
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -209,15 +200,14 @@ class WsTicketView(generics.GenericAPIView):
 
 
 class AdminUserFilterSet(django_filters.FilterSet):
-    search = django_filters.CharFilter(method="filter_search", max_length=100)
+    search = django_filters.CharFilter(
+        field_name="email", lookup_expr="icontains", max_length=100
+    )
     role = django_filters.ChoiceFilter(choices=Roles.choices)
 
     class Meta:
         model = User
         fields = ["search", "role"]
-
-    def filter_search(self, queryset, name, value):
-        return queryset.filter(email__icontains=value)
 
 
 class AdminUserListView(generics.ListAPIView):

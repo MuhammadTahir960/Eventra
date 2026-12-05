@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from django.contrib.auth.tokens import default_token_generator
 from django.core import mail
 from django.core.cache import cache
 from django.db import OperationalError, connection
@@ -33,7 +34,6 @@ from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.tickets.services import _ticket_pdf_cache_key
 from apps.users.tokens import (
-    verify_password_reset_token,
     verify_token,
 )
 from tests.helpers import failed_refund, race
@@ -45,7 +45,6 @@ from ..services import (
     AccountDeletionBlockedError,
     IncorrectPasswordError,
     account_for_mailbox,
-    canonical_email,
     delete_account,
     flush_expired_tokens,
     issue_ws_ticket,
@@ -317,9 +316,7 @@ def test_send_password_reset_email_contains_working_token():
     assert "reset-password?token=" in sent.body
 
     token = sent.body.split("token=")[1].split()[0].strip()
-    decoded = verify_password_reset_token(token)
-    assert decoded is not None
-    assert decoded[0] == str(user.id)
+    assert reset_password(token, "a-new-strong-pass-2") is True
 
 
 @pytest.mark.django_db
@@ -436,6 +433,31 @@ def test_reset_password_token_is_single_use():
 
     user.refresh_from_db()
     assert user.check_password("first-new-strong-pass-1")
+
+
+@pytest.mark.django_db
+def test_reset_password_tampered_token_returns_false():
+    user = UserFactory()
+    token = generate_password_reset_token(user)
+    tampered = token[:-1] + ("a" if token[-1] != "a" else "b")
+    assert reset_password(tampered, "a-new-strong-pass-2") is False
+
+
+@pytest.mark.django_db
+def test_reset_password_token_expires_after_an_hour(monkeypatch):
+    user = UserFactory()
+    token = generate_password_reset_token(user)
+    later = default_token_generator._now() + timedelta(hours=1, minutes=1)
+    monkeypatch.setattr(default_token_generator, "_now", lambda: later)
+    assert reset_password(token, "a-new-strong-pass-2") is False
+
+
+@pytest.mark.django_db
+def test_reset_password_token_dies_when_last_login_changes():
+    user = UserFactory()
+    token = generate_password_reset_token(user)
+    User.objects.filter(pk=user.pk).update(last_login=timezone.now())
+    assert reset_password(token, "a-new-strong-pass-2") is False
 
 
 @pytest.mark.django_db
@@ -646,8 +668,19 @@ def test_organizer_with_unfinished_or_unpaid_events_is_blocked():
     unpaid = EventFactory(organizer=user, status=Event.Status.COMPLETED)
     _ticket(UserFactory(), unpaid)
     reasons = _reasons(user)
-    assert "on sale or in review" in reasons
+    assert "on sale, in review" in reasons
     assert "haven't been paid out" in reasons
+
+
+@pytest.mark.django_db
+def test_a_sent_back_event_with_buyers_blocks_its_organizer_and_buyers():
+    organizer = UserFactory(role=Roles.ORGANIZER)
+    buyer = UserFactory()
+    sent_back = EventFactory(organizer=organizer, status=Event.Status.REJECTED)
+    _ticket(buyer, sent_back)
+
+    assert "sent back with buyers" in _reasons(organizer)
+    assert "tickets for events that haven't happened" in _reasons(buyer)
 
 
 @pytest.mark.django_db
@@ -791,17 +824,25 @@ def test_flush_expired_tokens_keeps_live_ones():
     assert not BlacklistedToken.objects.exists()
 
 
+@pytest.mark.django_db
 @pytest.mark.parametrize(
-    "email, canonical",
+    "stored, typed",
     [
-        ("Ana.Ruiz+events@Gmail.com", "anaruiz@gmail.com"),
-        ("ana.ruiz@googlemail.com", "anaruiz@gmail.com"),
-        ("ana.ruiz+x+y@example.com", "ana.ruiz@example.com"),
-        ("  ANA@Example.COM ", "ana@example.com"),
+        ("anaruiz@gmail.com", "Ana.Ruiz+events@Gmail.com"),
+        ("anaruiz@gmail.com", "ana.ruiz@googlemail.com"),
+        ("ana.ruiz@example.com", "ana.ruiz+x+y@example.com"),
+        ("ana@example.com", "  ANA@Example.COM "),
     ],
 )
-def test_canonical_email(email, canonical):
-    assert canonical_email(email) == canonical
+def test_account_for_mailbox_finds_the_same_mailbox(stored, typed):
+    user = UserFactory(email=stored)
+    assert account_for_mailbox(typed) == user
+
+
+@pytest.mark.django_db
+def test_account_for_mailbox_tells_other_mailboxes_apart():
+    UserFactory(email="ana.ruiz@example.com")
+    assert account_for_mailbox("anaruiz@example.com") is None
 
 
 class TestVerifyTurnstile:

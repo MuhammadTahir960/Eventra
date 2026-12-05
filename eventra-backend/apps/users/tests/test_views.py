@@ -27,11 +27,6 @@ from ..views import AdminUserListView
 pytestmark = pytest.mark.django_db
 
 
-@pytest.fixture
-def api_client():
-    return APIClient()
-
-
 # ==================================================
 # POST /auth/register/
 # ==================================================
@@ -835,9 +830,9 @@ def test_admin_routes_resolve_to_dedicated_views(admin_user):
 
 
 def test_profile_name_uses_the_allow_list():
-    client = APIClient()
-    client.force_authenticate(UserFactory())
-    response = client.patch("/auth/me/", {"first_name": "<b>x</b>"}, format="json")
+    response = auth_client(UserFactory()).patch(
+        "/auth/me/", {"first_name": "<b>x</b>"}, format="json"
+    )
     assert response.status_code == 400 and "first_name" in response.data
 
 

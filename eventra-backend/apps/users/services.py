@@ -6,9 +6,10 @@ from datetime import datetime, timedelta
 import requests
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
+from django.contrib.auth.tokens import default_token_generator
 from django.db import IntegrityError, models, transaction
+from django.template.defaultfilters import pluralize
 from django.utils import timezone
-from django.utils.crypto import constant_time_compare
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
     OutstandingToken,
@@ -16,7 +17,9 @@ from rest_framework_simplejwt.token_blacklist.models import (
 
 from apps.bookings.models import Booking
 from apps.common.constants import Roles
+from apps.common.exceptions import ConflictError
 from apps.common.redis import get_redis_client
+from apps.events.constants import UNFINISHED_STATUSES
 from apps.events.models import Event
 from apps.notifications.constants import (
     REASON_ACCOUNT_DELETED,
@@ -24,7 +27,7 @@ from apps.notifications.constants import (
     REASON_SIGN_UP,
     REASON_SIGN_UP_ATTEMPT,
 )
-from apps.notifications.emails import build_email
+from apps.notifications.emails import build_email, greeting_name
 from apps.payments.constants import UNFINISHED_REFUND_STATUSES
 from apps.payments.models import Refund
 from apps.payouts.models import OrganizerPayout, PayoutAccount
@@ -35,12 +38,10 @@ from apps.tickets.services import forget_ticket_pdfs
 
 from .models import CanonicalEmail, User
 from .tokens import (
-    PASSWORD_RESET_MAX_AGE_SECONDS,
     TOKEN_MAX_AGE_SECONDS,
     generate_password_reset_token,
     generate_verification_token,
-    password_fingerprint,
-    verify_password_reset_token,
+    read_password_reset_token,
     verify_token,
 )
 
@@ -52,15 +53,10 @@ _WS_TICKET_KEY_PREFIX = "ws_ticket:"
 
 def _hours(seconds: int) -> str:
     hours = seconds // 3600
-    return "1 hour" if hours == 1 else f"{hours} hours"
+    return f"{hours} hour{pluralize(hours)}"
 
 
 def send_verification_email(user: User) -> None:
-    """
-    Builds the verification link and sends it through Django's configured
-    MAILERS. In dev this is the console backend — the "email" just
-    prints to your terminal, no real SMTP involved.
-    """
     token = generate_verification_token(user.id)
     verification_link = f"{settings.FRONTEND_URL}/verify-email?token={token}"
 
@@ -83,13 +79,9 @@ def send_verification_email(user: User) -> None:
 
 
 def register_user(serializer) -> User | None:
-    """
-    Creates the account and returns it, or, when the mailbox already has one,
-    emails its owner instead and returns None. The caller answers the same either
-    way, so sign-up can't be used to find out who has an account. Emails go out
-    only after the transaction commits.
-    """
-
+    """Creates the account and returns it, or, when the mailbox already has one,
+    emails its owner instead and returns None: the caller answers the same either
+    way, so sign-up can't be used to find out who has an account."""
     from .tasks import send_account_exists_email_task, send_verification_email_task
 
     payout_account = serializer.validated_data.pop("payout_account", None)
@@ -134,9 +126,9 @@ def send_password_reset_email(user: User) -> None:
         headline="Locked out?",
         turn="Easy fix.",
         paragraphs=[
-            f"Hi {user.first_name or user.email}, we got a request to reset the "
+            f"Hi {greeting_name(user)}, we got a request to reset the "
             "password for this account. Use the button to choose a new one.",
-            f"The link works for {_hours(PASSWORD_RESET_MAX_AGE_SECONDS)}.",
+            f"The link works for {_hours(settings.PASSWORD_RESET_TIMEOUT)}.",
         ],
         button=("Choose a new password", reset_link),
         after="Not you? Ignore this email. Your password stays the same.",
@@ -159,10 +151,10 @@ def request_password_reset(email: str) -> None:
 
 
 def reset_password(token: str, new_password: str) -> bool:
-    decoded = verify_password_reset_token(token)
+    decoded = read_password_reset_token(token)
     if decoded is None:
         return False
-    user_id, fingerprint_at_issue = decoded
+    user_id, check = decoded
 
     with transaction.atomic():
         try:
@@ -170,25 +162,27 @@ def reset_password(token: str, new_password: str) -> bool:
         except User.DoesNotExist:
             return False
 
-        if not constant_time_compare(fingerprint_at_issue, password_fingerprint(user)):
+        if not default_token_generator.check_token(user, check):
             return False
 
         user.set_password(new_password)
         user.save(update_fields=["password", "last_updated"])
-
-        for outstanding in OutstandingToken.objects.filter(user=user):
-            BlacklistedToken.objects.get_or_create(token=outstanding)
+        _sign_out_everywhere(user)
         return True
 
 
+def _sign_out_everywhere(user: User) -> None:
+    BlacklistedToken.objects.bulk_create(
+        [
+            BlacklistedToken(token=outstanding)
+            for outstanding in OutstandingToken.objects.filter(user=user)
+        ],
+        ignore_conflicts=True,
+    )
+
+
 def verify_user_email(token: str) -> tuple[User, bool] | None:
-    """
-    Consumes a verification token. Returns (user, was_newly_verified) on
-    success — was_newly_verified is False if the email was already
-    verified before this call, letting the view distinguish "just verified"
-    from "already verified" without a second DB query. Returns None if the
-    token is invalid/expired/points to a user that no longer exists.
-    """
+    """(user, newly_verified), or None for a bad, expired or orphaned token."""
     user_id = verify_token(token)
     if user_id is None:
         return None
@@ -203,13 +197,8 @@ def verify_user_email(token: str) -> tuple[User, bool] | None:
             return None
 
         if user.is_email_verified:
-            # Valid token, but this account was already verified — not an
-            # error, just nothing new to do. The view surfaces this
-            # distinctly rather than claiming a fresh verification just
-            # happened.
             return user, False
 
-        # Only activate the account as part of first-time verification.
         user.is_active = True
         user.is_email_verified = True
         user.save(update_fields=["is_active", "is_email_verified", "last_updated"])
@@ -217,7 +206,6 @@ def verify_user_email(token: str) -> tuple[User, bool] | None:
 
 
 def issue_ws_ticket(user: User) -> tuple[str, datetime]:
-    """Issue a single-use, ~30-second WebSocket connection ticket for `user`."""
     ticket = secrets.token_urlsafe(32)
     expires_at = timezone.now() + timedelta(seconds=WS_TICKET_TTL_SECONDS)
 
@@ -231,13 +219,7 @@ def issue_ws_ticket(user: User) -> tuple[str, datetime]:
 
 
 def validate_and_consume_ws_ticket(ticket: str) -> uuid.UUID | None:
-    """
-    Atomically look up and invalidate a WebSocket ticket in one Redis round
-    trip (GETDEL) — the ticket is gone the instant it's read, valid or not,
-    so it can never be replayed no matter what the caller does with the
-    result afterward. Returns the owning user's id on success, or None if
-    the ticket is missing, expired, or already used.
-    """
+    # GETDEL: the ticket is gone the moment it's read, so it can't be replayed
     if not ticket:
         return None
 
@@ -253,18 +235,16 @@ def validate_and_consume_ws_ticket(ticket: str) -> uuid.UUID | None:
 
 
 class IncorrectPasswordError(Exception):
-    """Raised when the password given to confirm account deletion is wrong."""
+    pass
 
 
-class AccountDeletionBlockedError(Exception):
-    """Raised when the account still has tickets, events or money in flight."""
-
+class AccountDeletionBlockedError(ConflictError):
     def __init__(self, reasons: list[str]):
         self.reasons = reasons
-        super().__init__(" ".join(reasons))
+        super().__init__("Your account can't be deleted yet.")
 
-
-_UNFINISHED_EVENT_STATUSES = (Event.Status.APPROVED, Event.Status.PENDING_APPROVAL)
+    def extra(self) -> dict:
+        return {"reasons": self.reasons}
 
 
 def account_deletion_blockers(user: User) -> list[str]:
@@ -272,7 +252,7 @@ def account_deletion_blockers(user: User) -> list[str]:
     bookings = Booking.objects.filter(user=user)
     if bookings.filter(
         status=Booking.Status.CONFIRMED,
-        tickets__event_seat__event__status__in=_UNFINISHED_EVENT_STATUSES,
+        tickets__event_seat__event__status__in=UNFINISHED_STATUSES,
     ).exists():
         reasons.append(
             "You have tickets for events that haven't happened yet. "
@@ -287,23 +267,21 @@ def account_deletion_blockers(user: User) -> list[str]:
         Refund.objects.filter(
             booking__user=user, status__in=UNFINISHED_REFUND_STATUSES
         ).exists()
-        or bookings.filter(
-            status=Booking.Status.CONFIRMED,
-            tickets__event_seat__event__status=Event.Status.CANCELLED,
-        ).exists()
+        or Booking.objects.unrefunded().filter(user=user).exists()
     ):
         reasons.append("A refund to you is still being processed.")
 
     events = Event.all_objects.filter(organizer=user)
-    if events.filter(status__in=_UNFINISHED_EVENT_STATUSES).exists():
-        reasons.append(
-            "You have events that are on sale or in review. Cancel them, or wait "
-            "until they have finished and been paid out."
-        )
-    sold = Booking.objects.filter(
-        tickets__event_seat__event=models.OuterRef("pk"),
-        status=Booking.Status.CONFIRMED,
+    sold = Booking.objects.confirmed_for(models.OuterRef("pk"))
+    unfinished = events.filter(status__in=UNFINISHED_STATUSES).exclude(
+        models.Q(status=Event.Status.REJECTED) & ~models.Exists(sold)
     )
+    if unfinished.exists():
+        reasons.append(
+            "You have events that are on sale, in review, or sent back with "
+            "buyers. Cancel them, or wait until they have finished and been "
+            "paid out."
+        )
     settled = OrganizerPayout.objects.filter(
         event=models.OuterRef("pk"), status=OrganizerPayout.Status.SETTLED
     )
@@ -315,9 +293,9 @@ def account_deletion_blockers(user: User) -> list[str]:
         reasons.append("You have completed events that haven't been paid out yet.")
     cancelled = events.filter(status=Event.Status.CANCELLED)
     if (
-        Booking.objects.filter(
-            tickets__event_seat__event__in=cancelled, status=Booking.Status.CONFIRMED
-        ).exists()
+        Booking.objects.unrefunded()
+        .filter(tickets__event_seat__event__organizer=user)
+        .exists()
         or Refund.objects.filter(
             items__ticket__event_seat__event__in=cancelled,
             status__in=UNFINISHED_REFUND_STATUSES,
@@ -366,13 +344,7 @@ def delete_account(user: User, password: str) -> None:
         user.deleted_at = timezone.now()
         user.save()
 
-        BlacklistedToken.objects.bulk_create(
-            [
-                BlacklistedToken(token=outstanding)
-                for outstanding in OutstandingToken.objects.filter(user=user)
-            ],
-            ignore_conflicts=True,
-        )
+        _sign_out_everywhere(user)
 
         from .tasks import send_account_deleted_email_task
 
@@ -389,7 +361,7 @@ def send_account_exists_email(user: User) -> None:
         headline="Good news:",
         turn="you're already in.",
         paragraphs=[
-            f"Hi {user.first_name or user.email}, someone tried to sign up with this "
+            f"Hi {greeting_name(user)}, someone tried to sign up with this "
             "email address, but it already has an Eventra account. Sign in, or reset "
             "your password if it slipped your mind."
         ],
@@ -425,21 +397,11 @@ def flush_expired_tokens() -> int:
     return deleted
 
 
-_GMAIL_DOMAINS = ("gmail.com", "googlemail.com")
-
-
-def canonical_email(email: str) -> str:
-    local, _, domain = email.strip().lower().rpartition("@")
-    local = local.split("+", 1)[0]
-    if domain in _GMAIL_DOMAINS:
-        return f"{local.replace('.', '')}@gmail.com"
-    return f"{local}@{domain}"
-
-
 def account_for_mailbox(email: str) -> User | None:
+    mailbox = CanonicalEmail(models.Value(email.strip()))
     return (
         User.objects.annotate(canonical=CanonicalEmail("email"))
-        .filter(canonical=canonical_email(email))
+        .filter(canonical=mailbox)
         .first()
     )
 
