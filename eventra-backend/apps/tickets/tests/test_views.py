@@ -9,6 +9,7 @@ from apps.bookings.factories import BookingFactory
 from apps.bookings.models import Booking
 from apps.common.constants import Roles
 from apps.events.factories import EventFactory
+from apps.events.models import Event
 from apps.seating.factories import EventSeatFactory
 from apps.tickets.factories import TicketFactory
 from apps.users.factories import UserFactory
@@ -255,6 +256,9 @@ class TestTicketListView:
         refunded = _ticket_for_event(
             event_in(5), status=Ticket.Status.CANCELLED, attendee=user
         )
+        called_off = _ticket_for_event(
+            event_in(4, status=Event.Status.CANCELLED), attendee=user
+        )
         ended = _ticket_for_event(event_in(-3), attendee=user)
         older = _ticket_for_event(event_in(-30), attendee=user)
         client = auth_client(user)
@@ -265,7 +269,12 @@ class TestTicketListView:
             ]
 
         assert listed("upcoming") == [str(sooner.id), str(later.id)]
-        assert listed("past") == [str(refunded.id), str(ended.id), str(older.id)]
+        assert listed("past") == [
+            str(refunded.id),
+            str(called_off.id),
+            str(ended.id),
+            str(older.id),
+        ]
 
 
 @pytest.mark.parametrize(

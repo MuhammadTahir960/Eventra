@@ -20,6 +20,7 @@ class TicketFilterSet(django_filters.FilterSet):
         event = "event_seat__event__"
         over = (
             Q(status=Ticket.Status.CANCELLED)
+            | Q(**{f"{event}status": Event.Status.CANCELLED})
             | Q(**{f"{event}status": Event.Status.COMPLETED})
             | Q(**{f"{event}end_datetime__lt": timezone.now()})
         )
