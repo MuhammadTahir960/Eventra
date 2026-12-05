@@ -13,7 +13,7 @@ export function TableFrame({
   return (
     <div
       className={cn(
-        'relative overflow-x-auto rounded-lg border border-border bg-card',
+        'relative overflow-x-auto rounded-lg border border-border bg-card shadow-(--surface-shadow)',
         dimmed && 'opacity-60',
       )}
     >

@@ -10,6 +10,9 @@ const buttonVariants = cva(
       variant: {
         default: 'bg-ember-deep text-white hover:bg-ember-deeper',
         ink: 'bg-ink text-paper hover:bg-ink/85',
+        // The one main action of a workspace screen, with an ink label
+        primary:
+          'bg-flame text-ink shadow-[0_2px_6px_rgb(232_105_58/0.28)] hover:bg-flame-hover',
         outline:
           'border-hairline-strong bg-card text-foreground hover:bg-muted aria-expanded:bg-muted',
         ghost: 'text-foreground hover:bg-muted aria-expanded:bg-muted',

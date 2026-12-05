@@ -4,7 +4,7 @@ export function TotalRow({
   total,
   currency,
 }: {
-  total: string | number
+  total: string
   currency: string | null | undefined
 }) {
   return (

@@ -7,7 +7,10 @@ import { ROLE_HOME, WORKSPACE_LABEL } from '@/features/auth/role-routes'
 import { signOut } from '@/features/auth/session'
 import { UserAvatar } from './UserAvatar'
 
-const itemClass =
+export const menuPopupClass =
+  'origin-(--transform-origin) rounded-lg border border-border bg-popover p-1.5 shadow-overlay transition-[opacity,scale] duration-200 ease-out data-ending-style:scale-95 motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0'
+
+export const menuItemClass =
   'flex h-9 cursor-default items-center rounded-md px-2.5 text-sm text-foreground outline-none select-none data-highlighted:bg-muted'
 
 export function AccountMenu({ user }: { user: SessionUser }) {
@@ -28,11 +31,9 @@ export function AccountMenu({ user }: { user: SessionUser }) {
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner sideOffset={6} align="end" className="z-50">
-          <Menu.Popup className="w-60 origin-(--transform-origin) rounded-lg border border-border bg-popover p-1.5 shadow-overlay transition-[opacity,scale] duration-200 ease-out data-ending-style:scale-95 motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0">
+          <Menu.Popup className={`w-60 ${menuPopupClass}`}>
             <div className="px-2.5 pt-1.5 pb-2">
-              <p className="truncate text-sm font-medium">
-                {user.first_name} {user.last_name}
-              </p>
+              <p className="truncate text-sm font-medium">{user.full_name}</p>
               <p className="truncate text-[13px] text-muted-foreground">
                 {user.email}
               </p>
@@ -40,27 +41,27 @@ export function AccountMenu({ user }: { user: SessionUser }) {
             <Menu.Separator className="mx-1 my-1 h-px bg-border" />
             <Menu.LinkItem
               render={<Link to="/bookings" />}
-              className={itemClass}
+              className={menuItemClass}
             >
               My tickets
             </Menu.LinkItem>
             <Menu.LinkItem
               render={<Link to="/profile" />}
-              className={itemClass}
+              className={menuItemClass}
             >
               Profile
             </Menu.LinkItem>
             {workspace && (
               <Menu.LinkItem
                 render={<Link to={ROLE_HOME[workspace]} />}
-                className={itemClass}
+                className={menuItemClass}
               >
                 {WORKSPACE_LABEL[workspace]}
               </Menu.LinkItem>
             )}
             <Menu.Separator className="mx-1 my-1 h-px bg-border" />
             <Menu.Item
-              className={itemClass}
+              className={menuItemClass}
               onClick={() => {
                 void signOut().then(() => navigate('/'))
               }}

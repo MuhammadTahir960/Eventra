@@ -73,7 +73,7 @@ export function configureApiAuth(handlers: AuthHandlers) {
   authHandlers = handlers
 }
 
-type QueryValue = string | number | boolean | null | undefined
+type QueryValue = string | number | boolean | null | undefined | string[]
 
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
@@ -89,8 +89,11 @@ function buildUrl(path: string, query?: Record<string, QueryValue>): string {
   const url = new URL(`${API_BASE_URL}${path}`)
   if (query) {
     for (const [key, value] of Object.entries(query)) {
+      // A list repeats the key (?status=a&status=b)
+      if (Array.isArray(value))
+        for (const item of value) url.searchParams.append(key, item)
       // Skip empty filters so they don't become "?city="
-      if (value !== undefined && value !== null && value !== '') {
+      else if (value !== undefined && value !== null && value !== '') {
         url.searchParams.set(key, String(value))
       }
     }

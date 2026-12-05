@@ -1,8 +1,10 @@
 @import 'tailwindcss';
-@import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 @import '@fontsource-variable/geist';
 @import '@fontsource/instrument-serif/400.css';
+@import '@fontsource/instrument-serif/400-italic.css';
+@import '@fontsource-variable/bricolage-grotesque';
+@import '@fontsource-variable/inter';
 
 @theme inline {
   --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
@@ -35,6 +37,17 @@
   --color-ember-deeper: var(--ember-deeper);
   --color-ember-wash: var(--ember-wash);
   --color-hairline-strong: var(--hairline-strong);
+
+  /* Brand book (sand, ink, flame): the whole organizer and admin workspace */
+  --color-sand: var(--sand);
+  --color-flame: var(--flame);
+  --color-flame-hover: var(--flame-hover);
+  --color-flame-text: var(--flame-text);
+  --color-flame-tint: var(--flame-tint);
+  --color-ink-raised: var(--ink-raised);
+  --color-ink-tint: var(--ink-tint);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-line: var(--ink-line);
 
   --color-success: var(--success);
   --color-success-bg: var(--success-bg);
@@ -79,6 +92,30 @@
   --ember-deep: #c9431f;
   --ember-deeper: #b23a1a;
   --ember-wash: #fdf0eb;
+
+  /* Brand book: 60% sand, 30% ink, 10% flame. Flame never carries text on sand
+     (2.8:1); flame-text (5.1:1 on sand) does. Ink on flame is 5.9:1, flame on ink 5.9:1. */
+  --sand: #f3eee3;
+  --sand-raised: #e1dcd2;
+  --flame: #e8693a;
+  /* Hover lifts flame toward sand, so the ink label rises (6.7:1) */
+  --flame-hover: #ec7a4f;
+  --flame-text: #a84621;
+  --flame-tint: #f2d7c5;
+  /* Workspace panels and cards: a step lighter than the sand page, so they lift off it */
+  --panel: #fbf8f2;
+  /* Flat outside the workspace; the brand scope gives panels and cards a warm lift */
+  --surface-shadow: 0 0 #0000;
+  --card-shadow: 0 0 #0000;
+  /* States only, never a filled panel or a big number: moss 6.6:1 and wine 7.4:1 on sand */
+  --moss: #2f5d3a;
+  --moss-tint: #dfe6d3;
+  --wine: #8e2439;
+  --wine-tint: #f0d9d9;
+  --ink-raised: #1f1f1e;
+  --ink-tint: #3c2219;
+  --ink-muted: #aca8a1;
+  --ink-line: rgb(243 238 227 / 0.26);
 
   --success: #2b7549;
   --success-bg: #eaf4ee;
@@ -157,6 +194,14 @@
   letter-spacing: -0.01em;
 }
 
+/* The serif turn inside a brand heading: two or three words */
+@utility font-turn {
+  font-family: 'Instrument Serif', Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
 @utility tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -171,6 +216,25 @@
   }
 }
 
+/* Workspace text links in flame-text (5.1:1 on sand); link-block is a 44px target */
+@utility link {
+  @apply font-semibold text-flame-text underline-offset-4 hover:underline;
+}
+/* A list row's title button whose tap area covers the whole row (the row is
+   positioned by .data-table), so a phone user can tap anywhere on it */
+@utility row-button {
+  @apply text-left font-medium underline-offset-4 after:absolute after:inset-0 after:content-[''] hover:underline;
+}
+
+@utility link-block {
+  @apply link inline-flex min-h-11 items-center text-sm;
+}
+
+/* A workspace panel: paper on the sand page, lifted by the warm shadow */
+@utility panel {
+  @apply rounded-3xl border border-border bg-card shadow-(--surface-shadow);
+}
+
 /* Hatched fill for held seats and their legend chip */
 @utility hatch {
   background-image: repeating-linear-gradient(
@@ -178,6 +242,79 @@
     var(--hairline) 0 3px,
     var(--surface) 3px 6px
   );
+}
+
+/* Brand book scope: the shared components keep their markup and take sand,
+   paper panels, ink and flame from these roles. States: moss for success, flame tint for
+   "needs you", wine for errors and danger, each with an icon and a word. */
+@layer base {
+  .brand {
+    --background: var(--sand);
+    --foreground: #111111;
+    --card: var(--panel);
+    --card-foreground: #111111;
+    --popover: var(--panel);
+    --muted: var(--sand-raised);
+    --muted-foreground: #434240;
+    --accent: var(--sand-raised);
+    --border: rgb(17 17 17 / 0.16);
+    --input: rgb(17 17 17 / 0.16);
+    --hairline-strong: rgb(17 17 17 / 0.3);
+    --ring: #111111;
+    --ink: #111111;
+    --ember-deep: var(--flame);
+    --ember-deeper: var(--flame-hover);
+    --ember-wash: var(--flame-tint);
+    --success: var(--moss);
+    --success-bg: var(--moss-tint);
+    --warning: #111111;
+    --warning-bg: var(--flame-tint);
+    --danger: var(--wine);
+    --danger-bg: var(--wine-tint);
+    --danger-line: var(--wine);
+    --surface-shadow:
+      0 1px 2px rgb(60 40 20 / 0.06), 0 10px 28px rgb(60 40 20 / 0.09);
+    --card-shadow:
+      0 1px 2px rgb(60 40 20 / 0.05), 0 4px 12px rgb(60 40 20 / 0.06);
+    font-family: 'Inter Variable', system-ui, sans-serif;
+    font-size: 16px;
+    background-color: var(--sand);
+    color: #111111;
+  }
+  /* An ink surface (the workspace sidebar, the door's scanner): the same roles, flipped to sand on ink */
+  .ink-panel {
+    --foreground: var(--sand);
+    --card: var(--ink-raised);
+    --card-foreground: var(--sand);
+    --input: var(--ink-line);
+    --muted: var(--ink-raised);
+    --muted-foreground: var(--ink-muted);
+    --border: var(--ink-line);
+    --ring: var(--sand);
+    /* Moss and wine are too dark to read on ink, so states there are sand */
+    --success: var(--sand);
+    --success-bg: var(--ink-raised);
+    --warning: var(--sand);
+    --warning-bg: var(--ink-raised);
+    --danger: var(--sand);
+    --danger-bg: var(--ink-raised);
+    --danger-line: var(--sand);
+    background-color: #111111;
+    color: var(--sand);
+  }
+  .brand :focus-visible {
+    outline-color: #111111;
+    outline-offset: 3px;
+  }
+}
+
+/* Brand headings are Bricolage 700, set tight. Unlayered on purpose, so it
+   outranks the font-display utility (Tailwind inlines its font, so the
+   family is set here rather than through a variable). */
+.brand .font-display {
+  font-family: 'Bricolage Grotesque Variable', system-ui, sans-serif;
+  font-weight: 700;
+  letter-spacing: -0.03em;
 }
 
 /* Workspace tables: hairline rows, muted headers, numbers right-aligned */
@@ -200,6 +337,9 @@
     padding: 0.75rem 1rem;
     border-bottom: 1px solid var(--border);
     vertical-align: middle;
+  }
+  .data-table tbody tr {
+    position: relative;
   }
   .data-table tbody tr:last-child td {
     border-bottom: 0;
@@ -228,6 +368,13 @@
     html {
       scroll-padding-bottom: 6rem;
     }
+  }
+}
+
+/* The approve toast's Undo window running out */
+@keyframes undo-countdown {
+  to {
+    transform: scaleX(0);
   }
 }
 
