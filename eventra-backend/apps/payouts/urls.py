@@ -6,7 +6,8 @@ from .views import (
     AdminPayoutListView,
     AdminPayoutReadyListView,
     AdminPayoutSettleView,
-    OrganizerEventSalesView,
+    EventSalesView,
+    EventSoldTicketListView,
     OrganizerPayoutListView,
     OrganizerPayoutUpcomingListView,
     PayoutAccountNumberView,
@@ -20,9 +21,14 @@ urlpatterns = [
     ),
     path("admin/partners/", AdminPartnerListView.as_view(), name="admin-partner-list"),
     path(
-        "organizer/events/<uuid:event_id>/sales/",
-        OrganizerEventSalesView.as_view(),
-        name="organizer-event-sales",
+        "events/<uuid:event_id>/sales/",
+        EventSalesView.as_view(),
+        name="event-sales",
+    ),
+    path(
+        "events/<uuid:event_id>/sales/tickets/",
+        EventSoldTicketListView.as_view(),
+        name="event-sold-tickets",
     ),
     path(
         "organizer/payouts/",

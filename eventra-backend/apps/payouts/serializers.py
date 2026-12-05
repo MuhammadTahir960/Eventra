@@ -1,7 +1,9 @@
 from django.utils import timezone
 from rest_framework import serializers
 
+from apps.bookings.models import Booking
 from apps.common.serializers import RejectUnknownFieldsMixin
+from apps.tickets.models import Ticket
 
 from . import account_numbers
 from .models import OrganizerPayout, Partner, PayoutAccount
@@ -76,21 +78,61 @@ class OrganizerPayoutSerializer(serializers.ModelSerializer):
         return _paid_to(payout.event)
 
 
-class TicketSaleSerializer(serializers.Serializer):
-    ticket_id = serializers.UUIDField(read_only=True)
-    ticket_code = serializers.CharField(read_only=True)
-    amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+class TicketSaleSerializer(serializers.ModelSerializer):
+    buyer_name = serializers.CharField(source="booking.user.full_name", read_only=True)
+    seat = serializers.CharField(source="event_seat.seat.label", read_only=True)
+    bought_at = serializers.DateTimeField(source="booking.created_at", read_only=True)
     refunded = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
-    status = serializers.ChoiceField(choices=["confirmed", "refunded"], read_only=True)
+    status = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Ticket
+        fields = [
+            "id",
+            "ticket_code",
+            "buyer_name",
+            "seat",
+            "bought_at",
+            "used_at",
+            "status",
+            "price",
+            "refunded",
+        ]
+        read_only_fields = fields
+
+    def get_status(self, ticket) -> str:
+        if ticket.booking.status == Booking.Status.REFUNDED:
+            return "refunded"
+        return "used" if ticket.status == Ticket.Status.USED else "valid"
+
+
+class TicketTypeSalesSerializer(serializers.Serializer):
+    name = serializers.CharField(read_only=True)
+    price = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    sold = serializers.IntegerField(read_only=True)
+    capacity = serializers.IntegerField(read_only=True)
+    gross_revenue = serializers.DecimalField(
+        max_digits=18, decimal_places=2, read_only=True
+    )
 
 
 class EventSalesSerializer(serializers.Serializer):
     currency = serializers.CharField(read_only=True)
+    capacity = serializers.IntegerField(read_only=True)
     tickets_sold = serializers.IntegerField(read_only=True)
+    tickets_kept = serializers.IntegerField(read_only=True)
+    tickets_refunded = serializers.IntegerField(read_only=True)
+    attended = serializers.IntegerField(read_only=True)
     gross_revenue = serializers.DecimalField(
         max_digits=18, decimal_places=2, read_only=True
     )
-    tickets = TicketSaleSerializer(many=True, read_only=True)
+    refunded = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    net_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, read_only=True
+    )
+    payout_status = serializers.CharField(read_only=True)
+    failed_refunds = serializers.IntegerField(read_only=True)
+    tiers = TicketTypeSalesSerializer(many=True, read_only=True)
 
 
 class AwaitingPayoutSerializer(serializers.Serializer):
@@ -101,7 +143,7 @@ class AwaitingPayoutSerializer(serializers.Serializer):
         return {
             "event_id": str(event.id),
             "event_title": event.title,
-            "organizer_name": str(organizer).strip() or organizer.email,
+            "organizer_name": organizer.full_name or organizer.email,
             "venue_name": event.venue.name if event.venue else "",
             "currency": event.currency,
             "completed_at": serializers.DateTimeField().to_representation(

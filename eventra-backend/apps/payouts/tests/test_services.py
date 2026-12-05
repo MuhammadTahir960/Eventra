@@ -7,13 +7,14 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from apps.audit.models import AuditEntry
 from apps.bookings.factories import BookingFactory
 from apps.bookings.models import Booking
 from apps.common.constants import Roles
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.events.models import Event
 from apps.events.services import ensure_event_deletable
-from apps.payments.models import Refund
+from apps.payments.models import Refund, RefundItem
 from apps.payments.services import refund_part_of_event
 from apps.seating.factories import EventSeatFactory
 from apps.seating.models import EventSeat
@@ -32,23 +33,24 @@ from ..services import (
     InvalidAccountNumberError,
     PayoutNotAvailableError,
     PayoutNotSettleableError,
-    _sum_confirmed_booking_totals,
     awaiting_payout,
     compute_payout_amounts,
     create_payout,
     create_payout_account,
     ensure_account_number_free,
+    event_tickets,
     get_event_sales,
     pay_out_event,
     payee_account,
     request_payout_settlement,
+    search_tickets,
     settle_payout,
 )
 
 pytestmark = pytest.mark.django_db
 
 
-class TestSumConfirmedBookingTotals:
+class TestKeptAmount:
     def test_sums_only_confirmed_bookings(self):
         event = EventFactory(status=Event.Status.COMPLETED)
         confirmed_booking_with_ticket(event, Decimal("50.00"))
@@ -60,11 +62,11 @@ class TestSumConfirmedBookingTotals:
             booking=cancelled, event_seat=seat, status=Ticket.Status.CANCELLED
         )
 
-        assert _sum_confirmed_booking_totals(event) == Decimal("80.00")
+        assert compute_payout_amounts(event)[0] == Decimal("80.00")
 
     def test_zero_when_no_confirmed_bookings(self):
         event = EventFactory(status=Event.Status.COMPLETED)
-        assert _sum_confirmed_booking_totals(event) == Decimal("0.00")
+        assert compute_payout_amounts(event)[0] == Decimal("0.00")
 
 
 class TestComputePayoutAmounts:
@@ -96,28 +98,57 @@ class TestComputePayoutAmounts:
 
 
 class TestGetEventSales:
-    def test_counts_only_confirmed_tickets_and_matches_gross_revenue(self):
+    def test_totals_cover_paid_tickets_refunds_and_who_attended(self):
         event = EventFactory(status=Event.Status.COMPLETED)
-        confirmed_booking_with_ticket(event, Decimal("40.00"))
-        confirmed_booking_with_ticket(event, Decimal("60.00"))
+        stalls, balcony = TicketTierFactory(event=event), TicketTierFactory(event=event)
+        kept = paid_booking(event, (stalls, "40.00"), (balcony, "20.00"))
+        paid_booking(event, (stalls, "40.00"))
+        EventSeatFactory(event=event, ticket_tier=balcony)
+        kept.tickets.filter(price=Decimal("40.00")).update(status=Ticket.Status.USED)
 
         sales = get_event_sales(event)
 
-        assert sales["tickets_sold"] == 2
+        assert (sales["tickets_sold"], sales["attended"], sales["capacity"]) == (
+            3,
+            1,
+            4,
+        )
         assert sales["gross_revenue"] == Decimal("100.00")
-        assert {t["status"] for t in sales["tickets"]} == {"confirmed"}
+        assert sales["refunded"] == Decimal("0.00")
+        assert sales["net_amount"] == Decimal("90.00")
+        by_tier = {tier.pk: tier for tier in sales["tiers"]}
+        assert (by_tier[stalls.pk].sold, by_tier[stalls.pk].capacity) == (2, 2)
+        assert by_tier[stalls.pk].gross_revenue == Decimal("80.00")
+        assert (by_tier[balcony.pk].sold, by_tier[balcony.pk].capacity) == (1, 2)
 
-    def test_no_sales_returns_zeroed_empty_response(self):
+    def test_counts_failed_refunds_so_they_can_be_retried(self):
+        event = EventFactory(status=Event.Status.CANCELLED)
+        for key, state in (("a", Refund.Status.FAILED), ("b", Refund.Status.SUCCEEDED)):
+            booking = confirmed_booking_with_ticket(event, Decimal("20.00"))
+            refund = Refund.objects.create(
+                booking=booking,
+                reason=Refund.Reason.CANCELLED_EVENT,
+                key=key,
+                status=state,
+                attempts=1,
+            )
+            RefundItem.objects.create(
+                refund=refund, ticket=booking.tickets.get(), amount="20.00"
+            )
+
+        assert get_event_sales(event)["failed_refunds"] == 1
+
+    def test_no_sales_is_all_zero_with_nothing_to_pay_out(self):
         event = EventFactory(status=Event.Status.COMPLETED)
 
         sales = get_event_sales(event)
 
-        assert sales == {
-            "currency": "usd",
-            "tickets_sold": 0,
-            "gross_revenue": Decimal("0.00"),
-            "tickets": [],
-        }
+        assert (sales["tickets_sold"], sales["gross_revenue"], sales["net_amount"]) == (
+            0,
+            Decimal("0.00"),
+            Decimal("0.00"),
+        )
+        assert sales["payout_status"] == "free"
 
     def test_pending_and_cancelled_bookings_never_appear(self):
         event = EventFactory(status=Event.Status.COMPLETED)
@@ -132,6 +163,7 @@ class TestGetEventSales:
 
         assert sales["tickets_sold"] == 1
         assert sales["gross_revenue"] == Decimal("50.00")
+        assert event_tickets(event).count() == 1
 
     def test_only_includes_tickets_for_the_requested_event(self):
         event = EventFactory(status=Event.Status.COMPLETED)
@@ -144,79 +176,59 @@ class TestGetEventSales:
         assert sales["tickets_sold"] == 1
         assert sales["gross_revenue"] == Decimal("50.00")
 
-    def test_multi_seat_booking_lists_one_entry_per_ticket_and_all_share_the_refund_tag(
-        self,
-    ):
+    def test_a_refunded_booking_stays_listed_and_leaves_the_share(self):
         event = EventFactory(status=Event.Status.COMPLETED)
-        booking = BookingFactory(status=Booking.Status.CONFIRMED)
-        seat_a = EventSeatFactory(
-            event=event, status=EventSeat.Status.BOOKED, price_override=Decimal("40.00")
-        )
-        seat_b = EventSeatFactory(
-            event=event, status=EventSeat.Status.BOOKED, price_override=Decimal("50.00")
-        )
-        ticket_a = TicketFactory(booking=booking, event_seat=seat_a)
-        ticket_b = TicketFactory(booking=booking, event_seat=seat_b)
-
-        sales = get_event_sales(event)
-        assert sales["tickets_sold"] == 2
-        assert sales["gross_revenue"] == Decimal("90.00")
-        assert {t["status"] for t in sales["tickets"]} == {"confirmed"}
-
-        booking.status = Booking.Status.REFUNDED
-        booking.save(update_fields=["status"])
-
-        sales = get_event_sales(event)
-        assert sales["tickets_sold"] == 2
-        assert sales["gross_revenue"] == Decimal("0.00")
-        entries = {t["ticket_id"]: t for t in sales["tickets"]}
-        assert entries[ticket_a.id]["status"] == "refunded"
-        assert entries[ticket_b.id]["status"] == "refunded"
-
-    def test_refunded_ticket_stays_in_history_but_is_deducted_and_tagged(self):
-        event = EventFactory(status=Event.Status.COMPLETED)
-        kept = confirmed_booking_with_ticket(event, Decimal("40.00"))
+        confirmed_booking_with_ticket(event, Decimal("40.00"))
         refunded = confirmed_booking_with_ticket(event, Decimal("60.00"))
-
         refunded.status = Booking.Status.REFUNDED
         refunded.save(update_fields=["status"])
 
         sales = get_event_sales(event)
 
-        assert sales["tickets_sold"] == 2
-        assert sales["gross_revenue"] == Decimal("40.00")
-
-        by_status = {t["status"] for t in sales["tickets"]}
-        assert by_status == {"confirmed", "refunded"}
-
-        refunded_ticket_id = refunded.tickets.get().id
-        kept_ticket_id = kept.tickets.get().id
-        entries = {t["ticket_id"]: t for t in sales["tickets"]}
-        assert entries[refunded_ticket_id]["status"] == "refunded"
-        assert entries[refunded_ticket_id]["amount"] == Decimal("60.00")
-        assert entries[kept_ticket_id]["status"] == "confirmed"
         assert (
-            entries[refunded_ticket_id]["ticket_code"]
-            == refunded.tickets.get().ticket_code
-        )
+            sales["tickets_sold"],
+            sales["tickets_kept"],
+            sales["tickets_refunded"],
+        ) == (2, 1, 1)
+        assert sales["gross_revenue"] == Decimal("100.00")
+        assert sales["net_amount"] == Decimal("36.00")
+        assert event_tickets(event).count() == 2
 
-    def test_independent_of_any_existing_payout_snapshot(self):
+    def test_a_paid_out_event_reports_the_payout_it_was_paid(self):
         event = EventFactory(status=Event.Status.COMPLETED)
         booking = confirmed_booking_with_ticket(event, Decimal("100.00"))
         payout, _ = create_payout(event)
-
-        assert payout.gross_revenue == Decimal("100.00")
-
         booking.status = Booking.Status.REFUNDED
         booking.save(update_fields=["status"])
 
         sales = get_event_sales(event)
-        assert sales["gross_revenue"] == Decimal("0.00")
-        assert sales["tickets_sold"] == 1
-        assert sales["tickets"][0]["status"] == "refunded"
 
-        payout.refresh_from_db()
-        assert payout.gross_revenue == Decimal("100.00")
+        assert sales["net_amount"] == payout.net_amount == Decimal("90.00")
+        assert sales["payout_status"] == OrganizerPayout.Status.PENDING
+
+
+class TestEventTickets:
+    def test_search_finds_a_buyer_by_name_or_ticket_code(self):
+        event = EventFactory(status=Event.Status.COMPLETED)
+        tier = TicketTierFactory(event=event)
+        amelia = paid_booking(
+            event,
+            (tier, "10.00"),
+            user=UserFactory(first_name="Amelia", last_name="Hart"),
+        )
+        paid_booking(
+            event,
+            (tier, "10.00"),
+            user=UserFactory(first_name="Bilal", last_name="Khan"),
+        )
+        code = amelia.tickets.get().ticket_code
+
+        tickets = event_tickets(event)
+        assert [t.booking_id for t in search_tickets(tickets, "lia ha")] == [amelia.id]
+        assert [t.booking_id for t in search_tickets(tickets, code.lower())] == [
+            amelia.id
+        ]
+        assert search_tickets(tickets, "nobody").count() == 0
 
 
 class TestCreatePayout:
@@ -271,43 +283,55 @@ class TestPayOutEvent:
         event = self._completed(hours_ago=25)
 
         with django_capture_on_commit_callbacks(execute=True):
-            payout = pay_out_event(event)
+            payout = pay_out_event(event, actor=event.organizer)
 
         payout.refresh_from_db()
         assert payout.status == OrganizerPayout.Status.SETTLED
         assert payout.net_amount == Decimal("90.00")
+        entry = AuditEntry.objects.get()
+        assert (entry.action, entry.target_id, entry.person) == (
+            AuditEntry.Action.SENT_PAYOUT,
+            event.id,
+            event.organizer,
+        )
+        assert entry.details["amount"] == "90.00"
+        assert entry.details["account"].startswith("••••")
 
     def test_refused_before_the_wait_is_over(self):
         event = self._completed(hours_ago=PAYOUT_WAIT_HOURS - 1)
 
         with pytest.raises(PayoutNotAvailableError, match="isn.t available yet"):
-            pay_out_event(event)
+            pay_out_event(event, actor=event.organizer)
         assert not OrganizerPayout.objects.filter(event=event).exists()
+        assert not AuditEntry.objects.exists()
 
     def test_refused_when_already_paid_out(self):
         event = self._completed(hours_ago=25)
         OrganizerPayoutFactory(event=event)
 
         with pytest.raises(PayoutNotAvailableError, match="already"):
-            pay_out_event(event)
+            pay_out_event(event, actor=event.organizer)
 
     def test_refused_when_nothing_was_sold(self):
         event = self._completed(hours_ago=25, sold=False)
 
         with pytest.raises(PayoutNotAvailableError, match="nothing to pay"):
-            pay_out_event(event)
+            pay_out_event(event, actor=event.organizer)
 
     def test_refused_for_an_event_that_is_not_completed(self):
         event = EventFactory(status=Event.Status.APPROVED)
 
         with pytest.raises(PayoutNotAvailableError, match="completed"):
-            pay_out_event(event)
+            pay_out_event(event, actor=event.organizer)
 
     @pytest.mark.django_db(transaction=True)
     def test_concurrent_pay_outs_create_exactly_one_payout(self, monkeypatch):
         monkeypatch.setattr("apps.payouts.tasks.settle_payout", MagicMock())
         event = self._completed(hours_ago=25)
-        outcomes = race(lambda: pay_out_event(event), lambda: pay_out_event(event))
+        outcomes = race(
+            lambda: pay_out_event(event, actor=event.organizer),
+            lambda: pay_out_event(event, actor=event.organizer),
+        )
 
         assert sorted(type(outcome).__name__ for outcome in outcomes) == [
             "OrganizerPayout",
@@ -319,7 +343,7 @@ class TestPayOutEvent:
         event = self._completed(hours_ago=25)
         Event.all_objects.filter(pk=event.pk).update(is_active=False)
 
-        assert pay_out_event(event).event_id == event.id
+        assert pay_out_event(event, actor=event.organizer).event_id == event.id
 
 
 class TestAwaitingPayout:
@@ -341,7 +365,7 @@ class TestAwaitingPayout:
 
         assert not awaiting_payout(Event.all_objects.filter(pk=free.pk)).exists()
         with pytest.raises(PayoutNotAvailableError):
-            pay_out_event(free)
+            pay_out_event(free, actor=free.organizer)
 
 
 class TestRequestPayoutSettlement:
@@ -353,7 +377,7 @@ class TestRequestPayoutSettlement:
         payout = OrganizerPayoutFactory(status=OrganizerPayout.Status.PENDING)
 
         with django_capture_on_commit_callbacks(execute=True):
-            result = request_payout_settlement(payout)
+            result = request_payout_settlement(payout, actor=payout.event.organizer)
 
         assert result.status == OrganizerPayout.Status.PROCESSING
         payout.refresh_from_db()
@@ -369,19 +393,19 @@ class TestRequestPayoutSettlement:
         payout = OrganizerPayoutFactory(status=OrganizerPayout.Status.PENDING)
 
         with django_capture_on_commit_callbacks(execute=True):
-            request_payout_settlement(payout)
+            request_payout_settlement(payout, actor=payout.event.organizer)
 
         payout.refresh_from_db()
         assert payout.status == OrganizerPayout.Status.FAILED
         assert (
-            request_payout_settlement(payout).status
+            request_payout_settlement(payout, actor=payout.event.organizer).status
             == OrganizerPayout.Status.PROCESSING
         )
 
     def test_failed_can_be_re_settled(self):
         payout = OrganizerPayoutFactory(status=OrganizerPayout.Status.FAILED)
 
-        result = request_payout_settlement(payout)
+        result = request_payout_settlement(payout, actor=payout.event.organizer)
 
         assert result.status == OrganizerPayout.Status.PROCESSING
 
@@ -393,7 +417,7 @@ class TestRequestPayoutSettlement:
         payout = OrganizerPayoutFactory(status=status)
 
         with pytest.raises(PayoutNotSettleableError):
-            request_payout_settlement(payout)
+            request_payout_settlement(payout, actor=payout.event.organizer)
 
 
 class TestSettlePayout:
@@ -442,7 +466,7 @@ class TestSettlePayout:
             event=event, status=OrganizerPayout.Status.PENDING
         )
 
-        request_payout_settlement(payout)
+        request_payout_settlement(payout, actor=payout.event.organizer)
         settle_payout(payout.id)
         payout.refresh_from_db()
         assert payout.status == OrganizerPayout.Status.FAILED
@@ -450,7 +474,7 @@ class TestSettlePayout:
         organizer.is_active = True
         organizer.save(update_fields=["is_active"])
 
-        request_payout_settlement(payout)
+        request_payout_settlement(payout, actor=payout.event.organizer)
         settle_payout(payout.id)
         payout.refresh_from_db()
         assert payout.status == OrganizerPayout.Status.SETTLED
@@ -506,30 +530,32 @@ class TestPartialRefundsAndPayouts:
             completed_at=timezone.now() - timedelta(hours=PAYOUT_WAIT_HOURS + 1),
         )
         paid_booking(event, (TicketTierFactory(event=event), "100.00"))
-        refund_part_of_event(event, 25)
+        refund_part_of_event(event, 25, actor=event.organizer)
         return event
 
     def test_gross_and_sales_are_net_of_partial_refunds(self, monkeypatch):
         event = self._refunded(monkeypatch)
         Refund.objects.update(status=Refund.Status.SUCCEEDED)
 
-        assert _sum_confirmed_booking_totals(event) == Decimal("75.00")
+        assert compute_payout_amounts(event)[0] == Decimal("75.00")
         assert awaiting_payout(Event.all_objects.all()).get().gross_revenue == Decimal(
             "75.00"
         )
-        sale = get_event_sales(event)["tickets"][0]
-        assert (sale["amount"], sale["refunded"]) == (
+        sale = event_tickets(event).get()
+        assert (sale.price - sale.refunded, sale.refunded) == (
             Decimal("75.00"),
             Decimal("25.00"),
         )
-        assert pay_out_event(event).net_amount == Decimal("67.50")
+        assert pay_out_event(event, actor=event.organizer).net_amount == Decimal(
+            "67.50"
+        )
 
     def test_payout_waits_for_refunds_in_flight(self, monkeypatch):
         event = self._refunded(monkeypatch)
         Refund.objects.update(status=Refund.Status.PENDING)
 
         with pytest.raises(PayoutNotAvailableError, match="still being processed"):
-            pay_out_event(event)
+            pay_out_event(event, actor=event.organizer)
 
 
 class TestPayoutAccounts:
@@ -604,7 +630,7 @@ class TestPayee:
         assert payee_account(event) is None
         assert not awaiting_payout(Event.all_objects.filter(pk=event.pk)).exists()
         with pytest.raises(PayoutNotAvailableError):
-            pay_out_event(event)
+            pay_out_event(event, actor=event.organizer)
         ensure_event_deletable(event)
 
     def test_a_deactivated_partner_cant_be_paid(self):
@@ -613,7 +639,7 @@ class TestPayee:
         confirmed_booking_with_ticket(event, Decimal("100.00"))
 
         with pytest.raises(PayoutNotAvailableError, match="no active payout account"):
-            pay_out_event(event)
+            pay_out_event(event, actor=event.organizer)
 
     def test_partner_payouts_settle_without_an_email(
         self, monkeypatch, django_capture_on_commit_callbacks
@@ -626,7 +652,7 @@ class TestPayee:
         confirmed_booking_with_ticket(event, Decimal("100.00"))
 
         with django_capture_on_commit_callbacks(execute=True):
-            payout = pay_out_event(event)
+            payout = pay_out_event(event, actor=event.organizer)
 
         payout.refresh_from_db()
         assert payout.status == OrganizerPayout.Status.SETTLED

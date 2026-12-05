@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.db.models import OuterRef, Subquery, Sum
 
-from apps.common.admin import ReadOnlyRecordsMixin
+from apps.common.admin import ReadOnlyInlineMixin, ReadOnlyRecordsMixin
 from apps.tickets.models import Ticket
 
 from .models import Payment, Refund, RefundItem
@@ -43,15 +43,10 @@ class PaymentAdmin(ReadOnlyRecordsMixin, admin.ModelAdmin):
         return payment.event_title or "-"
 
 
-class RefundItemInline(admin.TabularInline):
+class RefundItemInline(ReadOnlyInlineMixin, admin.TabularInline):
     model = RefundItem
     fields = ("ticket", "amount")
     readonly_fields = fields
-    extra = 0
-    can_delete = False
-
-    def has_add_permission(self, request, obj=None):
-        return False
 
     def get_queryset(self, request):
         return super().get_queryset(request).select_related("ticket")

@@ -7,11 +7,15 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 import stripe
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import F, OuterRef, Q, Subquery, Sum
+from django.db.models import F, OuterRef, Q, QuerySet, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
 from apps.bookings.models import Booking
+from apps.common.constants import CENT, ZERO
+from apps.common.exceptions import ConflictError
 from apps.events.models import Event
 from apps.seating.models import EventSeat
 from apps.seating.services import broadcast_seat_update, release_seats
@@ -35,15 +39,15 @@ logger = logging.getLogger(__name__)
 
 
 class PaymentGatewayError(Exception):
-    """stripe.PaymentIntent.create() raised stripe.error.StripeError."""
+    pass
 
 
 class WebhookSignatureError(Exception):
-    """Raised when a webhook payload's signature can't be verified."""
+    pass
 
 
 class PaymentNotFoundError(Exception):
-    """Raised when a webhook references a payment_intent_id with no matching Payment row."""
+    pass
 
 
 def _to_cents(total_amount):
@@ -133,6 +137,8 @@ def fulfil_booking(booking: Booking, seats: list) -> None:
 def confirm_payment_from_webhook(
     payment_intent_id: str, *, amount_received: int, currency: str
 ) -> Booking:
+    from apps.events.services import locked_event
+
     payment = Payment.objects.filter(stripe_payment_intent_id=payment_intent_id).first()
     if payment is None:
         raise PaymentNotFoundError(
@@ -146,13 +152,7 @@ def confirm_payment_from_webhook(
 
         seats = booking.lock_held_seats()
 
-        event_status = (
-            Event.all_objects.select_for_update()
-            .values_list("status", flat=True)
-            .get(pk=seats[0].event_id)
-            if seats
-            else None
-        )
+        event_status = locked_event(seats[0].event_id).status if seats else None
         expected = _to_cents(booking.total_amount)
         expected_currency = booking.event.currency
         paid_in_full = amount_received == expected and currency == expected_currency
@@ -240,16 +240,17 @@ def _enqueue_confirmation_email(booking_id: str) -> None:
     send_confirmation_email.delay(booking_id)
 
 
+def round_money(value: Decimal, rounding=ROUND_HALF_UP) -> Decimal:
+    return value.quantize(CENT, rounding=rounding)
+
+
 def _split(total: Decimal, owed: dict) -> dict:
     tickets = list(owed)
     weights = [owed[t] for t in tickets]
     if not any(weights):
         weights = [Decimal(1)] * len(tickets)
     base = sum(weights)
-    shares = [
-        (total * w / base).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-        for w in weights[:-1]
-    ]
+    shares = [round_money(total * w / base, ROUND_DOWN) for w in weights[:-1]]
     shares.append(total - sum(shares))
     return dict(zip(tickets, shares, strict=True))
 
@@ -272,11 +273,11 @@ def refund_booking(booking: Booking, reason: str, *, total=None) -> bool:
 
 
 def refund_event_bookings(event_id) -> None:
-    bookings = Booking.objects.filter(
-        tickets__event_seat__event_id=event_id,
-        tickets__event_seat__event__status=Event.Status.CANCELLED,
-        status=Booking.Status.CONFIRMED,
-    ).distinct()
+    bookings = (
+        Booking.objects.unrefunded()
+        .filter(tickets__event_seat__event_id=event_id)
+        .distinct()
+    )
     for booking in bookings:
         try:
             refund_booking(booking, Refund.Reason.CANCELLED_EVENT)
@@ -288,10 +289,7 @@ def refund_event_bookings(event_id) -> None:
 
 def event_ids_with_unrefunded_bookings() -> list:
     return list(
-        Booking.objects.filter(
-            status=Booking.Status.CONFIRMED,
-            tickets__event_seat__event__status="cancelled",
-        )
+        Booking.objects.unrefunded()
         .values_list("tickets__event_seat__event_id", flat=True)
         .distinct()
     )
@@ -317,19 +315,22 @@ def refund_orphaned_payments() -> int:
     return refunded
 
 
-def retry_event_refunds(event_id) -> None:
-    failed = Refund.objects.filter(
+def event_failed_refunds(event_id) -> QuerySet:
+    return Refund.objects.filter(
         items__ticket__event_seat__event_id=event_id, status=Refund.Status.FAILED
     ).distinct()
-    ids = list(failed.values_list("id", flat=True))
+
+
+def retry_event_refunds(event_id) -> None:
+    ids = list(event_failed_refunds(event_id).values_list("id", flat=True))
     Refund.objects.filter(id__in=ids).update(attempts=0, updated_at=timezone.now())
     refund_event_bookings(event_id)
     for refund_id in ids:
         process_refund(refund_id)
 
 
-class RefundNotAllowedError(Exception):
-    """Raised when a partial refund doesn't apply to this event."""
+class RefundNotAllowedError(ConflictError):
+    pass
 
 
 def refunded_so_far():
@@ -340,12 +341,13 @@ def refunded_so_far():
         .annotate(total=Sum("amount"))
         .values("total")
     )
-    return Coalesce(Subquery(per_seat), Decimal("0.00"))
+    return Coalesce(Subquery(per_seat), ZERO)
 
 
 def _refundable_items(**filters):
     return (
-        Ticket.objects.filter(booking__status=Booking.Status.CONFIRMED, **filters)
+        Ticket.objects.kept()
+        .filter(**filters)
         .select_related("event_seat__ticket_tier")
         .annotate(refunded=refunded_so_far())
     )
@@ -372,8 +374,8 @@ def _create_refunds(reason, amounts) -> list:
     return refunds
 
 
-def refund_part_of_event(event: Event, percent: int) -> list:
-    from apps.events.services import lock_event
+def refund_part_of_event(event: Event, percent: int, *, actor) -> tuple[list, Decimal]:
+    from apps.events.services import has_payout, lock_event
 
     with transaction.atomic():
         lock_event(event)
@@ -381,7 +383,7 @@ def refund_part_of_event(event: Event, percent: int) -> list:
             raise RefundNotAllowedError(
                 "Only a completed event can be partly refunded."
             )
-        if Event.all_objects.filter(pk=event.pk, payout__isnull=False).exists():
+        if has_payout(event):
             raise RefundNotAllowedError("This event has already been paid out.")
         if Refund.objects.filter(
             reason=Refund.Reason.ABANDONED_EVENT,
@@ -389,15 +391,23 @@ def refund_part_of_event(event: Event, percent: int) -> list:
         ).exists():
             raise RefundNotAllowedError("This event has already been partly refunded.")
         share = Decimal(percent) / 100
-        return _create_refunds(
-            Refund.Reason.ABANDONED_EVENT,
-            {
-                item: ((item.price - item.refunded) * share).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
-                )
-                for item in _refundable_items(event_seat__event=event)
-            },
+        amounts = {
+            item: round_money((item.price - item.refunded) * share)
+            for item in _refundable_items(event_seat__event=event)
+        }
+        refunds = _create_refunds(Refund.Reason.ABANDONED_EVENT, amounts)
+        total = sum(amounts.values(), ZERO)
+        record(
+            actor=actor,
+            action=AuditEntry.Action.PARTIAL_REFUND,
+            target=event,
+            person=event.organizer,
+            percent=percent,
+            amount=total,
+            currency=event.currency,
+            buyers=len(refunds),
         )
+        return refunds, total
 
 
 def refund_price_drops(event: Event) -> list:
@@ -463,6 +473,12 @@ def retry_unfinished_refunds() -> int:
     return len(ids)
 
 
+def exhausted_refunds():
+    return Refund.objects.filter(
+        status=Refund.Status.FAILED, attempts__gte=REFUND_MAX_ATTEMPTS
+    )
+
+
 def _enqueue_process_refund(refund_id) -> None:
     from .tasks import process_refund_task
 
@@ -475,8 +491,8 @@ def _enqueue_refund_email(refund_id) -> None:
     send_refund_email.delay(str(refund_id))
 
 
-class BookingNotCancellableError(Exception):
-    """Raised when a buyer may not ask for a refund on this booking."""
+class BookingNotCancellableError(ConflictError):
+    pass
 
 
 def cancel_booking(booking: Booking) -> Booking:

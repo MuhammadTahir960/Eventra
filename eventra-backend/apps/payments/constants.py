@@ -1,6 +1,12 @@
+from apps.events.models import Event
+
 from .models import Refund
 
-UNFULFILLABLE_EVENT_STATUSES = ("cancelled", "completed", "rejected")
+UNFULFILLABLE_EVENT_STATUSES = (
+    Event.Status.CANCELLED,
+    Event.Status.COMPLETED,
+    Event.Status.REJECTED,
+)
 
 ORPHANED_PAYMENT_GRACE_MINUTES = 5
 
