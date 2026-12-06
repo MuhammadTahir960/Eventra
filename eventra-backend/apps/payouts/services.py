@@ -1,19 +1,29 @@
 import logging
 from datetime import timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from django.core import signing
 from django.db import IntegrityError, models, transaction
+from django.db.models import OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
 from apps.bookings.models import Booking
-from apps.common.constants import Roles
-from apps.events.models import Event
+from apps.common.constants import ZERO, Roles
+from apps.common.exceptions import ConflictError
+from apps.events.models import Event, TicketTier
 from apps.payments.constants import UNFINISHED_REFUND_STATUSES
 from apps.payments.models import Refund, RefundItem
-from apps.payments.services import refunded_so_far
+from apps.payments.services import (
+    event_failed_refunds,
+    refunded_so_far,
+    round_money,
+)
+from apps.seating.models import EventSeat
 from apps.tickets.models import Ticket
+from apps.users.models import full_name_of
 
 from . import account_numbers
 from .models import OrganizerPayout, PayoutAccount
@@ -24,17 +34,15 @@ PAYOUT_WAIT_HOURS = 24
 logger = logging.getLogger(__name__)
 
 
-class PayoutNotSettleableError(Exception):
-    """Raised when settle is attempted on a payout that isn't pending or failed."""
+class PayoutNotSettleableError(ConflictError):
+    pass
 
 
-class PayoutNotAvailableError(Exception):
-    """Raised when an event is not completed, too early, sold nothing or is paid."""
+class PayoutNotAvailableError(ConflictError):
+    pass
 
 
 class InvalidAccountNumberError(Exception):
-    """Raised when an account-number token is forged, altered or expired."""
-
     def __init__(self):
         super().__init__(
             "This account number has expired. Get a new one and try again."
@@ -42,8 +50,6 @@ class InvalidAccountNumberError(Exception):
 
 
 class AccountNumberTakenError(Exception):
-    """Raised when an issued number is already on another account (a reused token)."""
-
     def __init__(self):
         super().__init__(
             "This account number is already in use. Get a new one and try again."
@@ -95,66 +101,160 @@ def payee_account(event) -> PayoutAccount | None:
     return event_payout_account(event) if payee and payee.is_active else None
 
 
-def _partial_refunds(event) -> models.QuerySet:
-    return RefundItem.objects.filter(
-        ticket__event_seat__event=event,
-        refund__booking__status=Booking.Status.CONFIRMED,
-    )
-
-
-def _sum_confirmed_booking_totals(event: Event) -> Decimal:
-    total = Ticket.objects.filter(
-        event_seat__event=event, booking__status=Booking.Status.CONFIRMED
-    ).aggregate(total=models.Sum("price"))["total"]
-    refunded = _partial_refunds(event).aggregate(total=models.Sum("amount"))["total"]
-    return (total or Decimal("0.00")) - (refunded or Decimal("0.00"))
+def _partial_refund_lines() -> models.QuerySet:
+    return RefundItem.objects.filter(refund__booking__status=Booking.Status.CONFIRMED)
 
 
 def compute_payout_amounts(event: Event) -> tuple[Decimal, Decimal, Decimal]:
-    return split_gross_revenue(_sum_confirmed_booking_totals(event))
+    kept = (
+        Event.all_objects.filter(pk=event.pk)
+        .annotate(kept=_kept_amount())
+        .values_list("kept", flat=True)
+        .get()
+    )
+    return split_gross_revenue(kept)
 
 
 def split_gross_revenue(gross_revenue: Decimal) -> tuple[Decimal, Decimal, Decimal]:
-    platform_fee = (gross_revenue * PLATFORM_FEE_PERCENTAGE).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
-    )
+    platform_fee = round_money(gross_revenue * PLATFORM_FEE_PERCENTAGE)
     net_amount = gross_revenue - platform_fee
     return gross_revenue, platform_fee, net_amount
 
 
-def get_event_sales(event: Event) -> dict:
-    tickets = (
-        Ticket.objects.filter(
-            event_seat__event=event, booking__status__in=Booking.PAID_STATUSES
-        )
-        .select_related("booking")
-        .annotate(refunded=refunded_so_far())
-        .order_by("-created_at")
+def event_payout(event: Event) -> OrganizerPayout | None:
+    try:
+        return event.payout
+    except OrganizerPayout.DoesNotExist:
+        return None
+
+
+def eventra_keeps_all(event: Event) -> bool:
+    return _payee(event) is None
+
+
+def payout_window_open(event: Event, now) -> bool:
+    return event.status == Event.Status.COMPLETED and now >= payout_available_at(event)
+
+
+def payout_state(event: Event, now) -> str:
+    payout = event_payout(event)
+    if payout is not None:
+        return payout.status
+    if eventra_keeps_all(event):
+        return "eventra"
+    if event.gross <= 0:
+        return "free"
+    if event.kept_amount <= 0:
+        return "nothing"
+    return "ready" if payout_window_open(event, now) else "waiting"
+
+
+def _per_event(queryset, event_path: str, aggregate, empty):
+    return Coalesce(
+        Subquery(
+            queryset.filter(**{event_path: OuterRef("pk")})
+            .order_by()
+            .values(event_path)
+            .annotate(total=aggregate)
+            .values("total")
+        ),
+        empty,
     )
 
-    entries = []
-    gross_revenue = Decimal("0.00")
-    for ticket in tickets:
-        amount = ticket.price - ticket.refunded
-        is_refunded = ticket.booking.status == Booking.Status.REFUNDED
-        if not is_refunded:
-            gross_revenue += amount
-        entries.append(
-            {
-                "ticket_id": ticket.id,
-                "ticket_code": ticket.ticket_code,
-                "amount": amount,
-                "refunded": ticket.refunded,
-                "status": "refunded" if is_refunded else "confirmed",
-            }
-        )
 
+def _kept_amount():
+    return _per_event(
+        Ticket.objects.kept(),
+        "event_seat__event",
+        models.Sum("price"),
+        models.Value(ZERO),
+    ) - _per_event(
+        _partial_refund_lines(),
+        "ticket__event_seat__event",
+        models.Sum("amount"),
+        models.Value(ZERO),
+    )
+
+
+def with_sales(events: models.QuerySet) -> models.QuerySet:
+    count = models.Value(0, output_field=models.IntegerField())
+    paid = Ticket.objects.paid()
+    kept = Ticket.objects.kept()
+    seat_event = "event_seat__event"
+    return events.annotate(
+        gross=_per_event(paid, seat_event, models.Sum("price"), models.Value(ZERO)),
+        sold=_per_event(paid, seat_event, models.Count("id"), count),
+        kept=_per_event(kept, seat_event, models.Count("id"), count),
+        attended=_per_event(
+            kept.filter(status=Ticket.Status.USED),
+            seat_event,
+            models.Count("id"),
+            count,
+        ),
+        refunded=_per_event(
+            RefundItem.objects.all(),
+            "ticket__event_seat__event",
+            models.Sum("amount"),
+            models.Value(ZERO),
+        ),
+        capacity=_per_event(
+            EventSeat.objects.all(), "event", models.Count("id"), count
+        ),
+        kept_amount=_kept_amount(),
+    )
+
+
+def get_event_sales(event: Event) -> dict:
+    paid = models.Q(event_seats__tickets__booking__status__in=Booking.PAID_STATUSES)
+    tiers = list(
+        TicketTier.objects.filter(event=event)
+        .annotate(
+            capacity=models.Count("event_seats", distinct=True),
+            sold=models.Count("event_seats__tickets", filter=paid, distinct=True),
+            gross_revenue=Coalesce(
+                models.Sum("event_seats__tickets__price", filter=paid),
+                models.Value(ZERO),
+            ),
+        )
+        .order_by("-price", "name")
+    )
+    event = (
+        with_sales(Event.all_objects.filter(pk=event.pk))
+        .select_related("venue", "organizer", "payee_partner", "payout")
+        .get()
+    )
+    payout = event_payout(event)
+    share = payout.net_amount if payout else split_gross_revenue(event.kept_amount)[2]
     return {
         "currency": event.currency,
-        "tickets_sold": len(entries),
-        "gross_revenue": gross_revenue,
-        "tickets": entries,
+        "capacity": event.capacity,
+        "tickets_sold": event.sold,
+        "tickets_kept": event.kept,
+        "tickets_refunded": event.sold - event.kept,
+        "attended": event.attended,
+        "gross_revenue": event.gross,
+        "refunded": event.refunded,
+        "net_amount": share,
+        "payout_status": payout_state(event, timezone.now()),
+        "failed_refunds": event_failed_refunds(event.id).count(),
+        "tiers": tiers,
     }
+
+
+def event_tickets(event: Event) -> models.QuerySet:
+    return (
+        Ticket.objects.paid()
+        .filter(event_seat__event=event)
+        .select_related("booking__user", "event_seat__seat")
+        .annotate(refunded=refunded_so_far())
+        .order_by("-booking__created_at", "ticket_code")
+    )
+
+
+def search_tickets(tickets: models.QuerySet, search: str) -> models.QuerySet:
+    return tickets.annotate(buyer_name=full_name_of("booking__user")).filter(
+        models.Q(buyer_name__icontains=search) | models.Q(ticket_code__iexact=search)
+    )
 
 
 def create_payout(event: Event) -> tuple[OrganizerPayout, bool]:
@@ -184,31 +284,15 @@ def payout_available_at(event: Event):
     return event.completed_at + timedelta(hours=PAYOUT_WAIT_HOURS)
 
 
+def with_payout_window(events, *, is_open: bool, now) -> models.QuerySet:
+    cutoff = now - timedelta(hours=PAYOUT_WAIT_HOURS)
+    if is_open:
+        return events.filter(completed_at__lte=cutoff)
+    return events.filter(completed_at__gt=cutoff)
+
+
 def awaiting_payout(events) -> models.QuerySet:
-    sold = Booking.objects.filter(
-        tickets__event_seat__event=models.OuterRef("pk"),
-        status=Booking.Status.CONFIRMED,
-    )
-    gross = (
-        Ticket.objects.filter(
-            event_seat__event=models.OuterRef("pk"),
-            booking__status=Booking.Status.CONFIRMED,
-        )
-        .order_by()
-        .annotate(group=models.Value(1))
-        .values("group")
-        .annotate(total=models.Sum("price"))
-        .values("total")
-    )
-    refunded = (
-        _partial_refunds(models.OuterRef("pk"))
-        .order_by()
-        .annotate(group=models.Value(1))
-        .values("group")
-        .annotate(total=models.Sum("amount"))
-        .values("total")
-    )
-    zero = models.Value(Decimal("0.00"))
+    sold = Booking.objects.confirmed_for(models.OuterRef("pk"))
     return (
         events.filter(status=Event.Status.COMPLETED, payout__isnull=True)
         .filter(models.Exists(sold))
@@ -216,13 +300,26 @@ def awaiting_payout(events) -> models.QuerySet:
             models.Q(payee_partner__isnull=False)
             | ~models.Q(organizer__role=Roles.ADMIN)
         )
-        .annotate(
-            gross_revenue=Coalesce(models.Subquery(gross), zero)
-            - Coalesce(models.Subquery(refunded), zero)
-        )
+        .annotate(gross_revenue=_kept_amount())
         .filter(gross_revenue__gt=0)
         .select_related(*PAYEE_RELATED, "venue")
         .order_by("completed_at", "id")
+    )
+
+
+def _record_payout(payout: OrganizerPayout, actor) -> None:
+    event = payout.event
+    partner = event.payee_partner
+    account = event_payout_account(event)
+    record(
+        actor=actor,
+        action=AuditEntry.Action.SENT_PAYOUT,
+        target=event,
+        person=None if partner else _payee(event),
+        partner=partner.name if partner else "",
+        amount=payout.net_amount,
+        currency=event.currency,
+        account=account_numbers.masked(account.account_number) if account else "",
     )
 
 
@@ -232,12 +329,14 @@ def _start_settling(payout: OrganizerPayout) -> None:
     transaction.on_commit(lambda: _enqueue_settle_payout_or_fail(payout.id))
 
 
-def pay_out_event(event: Event) -> OrganizerPayout:
+def pay_out_event(event: Event, *, actor) -> OrganizerPayout:
+    from apps.events.services import has_payout, lock_event
+
     with transaction.atomic():
-        event = Event.all_objects.select_for_update(of=("self",)).get(pk=event.pk)
+        lock_event(event)
         if event.status != Event.Status.COMPLETED:
             raise PayoutNotAvailableError("Only a completed event can be paid out.")
-        if OrganizerPayout.objects.filter(event=event).exists():
+        if has_payout(event):
             raise PayoutNotAvailableError("This event has already been paid out.")
         if not awaiting_payout(Event.all_objects.filter(pk=event.pk)).exists():
             raise PayoutNotAvailableError(
@@ -259,11 +358,12 @@ def pay_out_event(event: Event) -> OrganizerPayout:
 
         payout, _ = create_payout(event)
         _start_settling(payout)
+        _record_payout(payout, actor)
 
     return payout
 
 
-def request_payout_settlement(payout: OrganizerPayout) -> OrganizerPayout:
+def request_payout_settlement(payout: OrganizerPayout, *, actor) -> OrganizerPayout:
     with transaction.atomic():
         payout = OrganizerPayout.objects.select_for_update(of=("self",)).get(
             id=payout.id
@@ -278,6 +378,7 @@ def request_payout_settlement(payout: OrganizerPayout) -> OrganizerPayout:
             )
 
         _start_settling(payout)
+        _record_payout(payout, actor)
 
     return payout
 

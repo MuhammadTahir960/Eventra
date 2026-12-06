@@ -4,14 +4,11 @@ from apps.common.serializers import (
     AllowedTextMixin,
     IntegrityErrorHandlingMixin,
     RejectUnknownFieldsMixin,
+    ensure_unique,
 )
 
 from .models import Category
-from .services import (
-    DuplicateCategoryError,
-    InactiveDuplicateCategoryError,
-    ensure_unique_category_name,
-)
+from .services import same_name
 
 
 class CategorySerializer(
@@ -31,11 +28,12 @@ class CategorySerializer(
     def validate(self, attrs):
         name = attrs.get("name", getattr(self.instance, "name", None))
         if name:
-            exclude_pk = self.instance.pk if self.instance is not None else None
-            try:
-                ensure_unique_category_name(name, exclude_pk=exclude_pk)
-            except InactiveDuplicateCategoryError as exc:
-                raise serializers.ValidationError({"name": str(exc)}) from exc
-            except DuplicateCategoryError as exc:
-                raise serializers.ValidationError({"name": str(exc)}) from exc
+            ensure_unique(
+                self,
+                Category.all_objects.filter(same_name(name)),
+                "name",
+                "A category with this name or slug already exists.",
+                "A category with this name or slug already exists (inactive). "
+                "Please restore the existing category.",
+            )
         return attrs

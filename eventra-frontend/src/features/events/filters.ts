@@ -1,4 +1,4 @@
-import { isUuid } from '@/lib/ids'
+import { isUuid, pageParam } from '@/lib/ids'
 import type { EventType } from './types'
 import { DAY_MS } from '@/lib/constants'
 import { DATE_PRESETS, MAX_TEXT_LENGTH } from './constants'
@@ -27,7 +27,6 @@ export interface EventFilters {
 export function parseFilters(params: URLSearchParams): EventFilters {
   const type = params.get('type')
   const category = params.get('category') ?? ''
-  const page = Number(params.get('page'))
   const dates = params.get('dates') ?? ''
   const country = params.get('country') ?? ''
   const hasCountry = /^[A-Z]{2}$/.test(country)
@@ -42,7 +41,7 @@ export function parseFilters(params: URLSearchParams): EventFilters {
     type: type === 'general' || type === 'sports_match' ? type : '',
     when: params.get('when') === 'past' ? 'past' : 'upcoming',
     dates: DATE_PRESETS.includes(dates) ? (dates as EventDates) : '',
-    page: Number.isInteger(page) && page > 1 ? page : 1,
+    page: pageParam(params.get('page')),
   }
 }
 
@@ -69,6 +68,8 @@ export function toApiQuery(filters: EventFilters, nowIso: string) {
     city: filters.city,
     event_type: filters.type,
     page: filters.page,
+    // The server orders the pages: soonest first ahead, newest first behind
+    ordering: filters.when === 'upcoming' ? 'start' : '-start',
     ...(filters.when === 'upcoming'
       ? {
           status: 'approved',

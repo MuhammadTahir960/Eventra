@@ -3,6 +3,9 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EmptyState } from '@/components/EmptyState'
+import { Pagination } from '@/components/Pagination'
+import { pageParam } from '@/lib/ids'
+import { listParams } from '@/lib/pagination'
 import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -10,7 +13,6 @@ import { TicketStub } from '@/components/TicketStub'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { PostponedFrom } from '@/features/events/components/PostponedFrom'
-import { useEventLookups } from '@/features/events/lookups'
 import { compareNatural } from '@/features/seating/layout/layout'
 import type { EventItem } from '@/features/events/types'
 import { errorMessage } from '@/lib/api-client'
@@ -71,17 +73,6 @@ function isRefunded(order: Order): boolean {
   return order.tickets.every((ticket) => ticket.status === 'cancelled')
 }
 
-function isPast(order: Order): boolean {
-  // The event couldn't be loaded (removed after a cancellation), so it is
-  // over for the buyer: list it under Past, not in Upcoming forever
-  if (!order.event) return true
-  return (
-    isRefunded(order) ||
-    order.event.status === 'completed' ||
-    new Date(order.event.end_datetime).getTime() < Date.now()
-  )
-}
-
 function isFree(order: Order): boolean {
   return order.tickets.every((ticket) => Number(ticket.price) === 0)
 }
@@ -140,31 +131,32 @@ function CancelBookingButton({ order }: { order: Order }) {
 
 export function MyTicketsPage() {
   usePageTitle('My tickets')
-  const tickets = useMyTickets()
+  // The tab is in the URL (?tab=past) so back and reload keep it
+  const [params, setParams] = useSearchParams()
+  const tab: Tab = params.get('tab') === 'past' ? 'past' : 'upcoming'
+  const page = pageParam(params.get('page'))
+  function show(nextTab: Tab, nextPage: number) {
+    setParams(listParams({ tab: nextTab === 'past' && 'past', page: nextPage }))
+  }
+  const setTab = (next: Tab) => show(next, 1)
+  const tickets = useMyTickets(tab, page)
   const list = useMemo(() => tickets.data?.results ?? [], [tickets.data])
   const eventIds = useMemo(
     () => [...new Set(list.map((t) => t.event_id))],
     [list],
   )
   const events = useEventsById(eventIds)
-  const { resolve } = useEventLookups([...events.byId.values()])
-  // The tab is in the URL (?tab=past) so back and reload keep it
-  const [params, setParams] = useSearchParams()
-  const tab: Tab = params.get('tab') === 'past' ? 'past' : 'upcoming'
-  const setTab = (next: Tab) =>
-    setParams(next === 'past' ? { tab: 'past' } : {})
 
   const orders = useMemo(
     () => groupByOrder(list, events.byId),
     [list, events.byId],
   )
-  const shown = orders
-    .filter((order) => (tab === 'past' ? isPast(order) : !isPast(order)))
-    .sort((a, b) => {
-      const at = a.event ? new Date(a.event.start_datetime).getTime() : 0
-      const bt = b.event ? new Date(b.event.start_datetime).getTime() : 0
-      return tab === 'past' ? bt - at : at - bt
-    })
+  // The server splits the tabs and orders them; grouping keeps that order
+  const shown = orders.sort((a, b) => {
+    const at = a.event ? new Date(a.event.start_datetime).getTime() : 0
+    const bt = b.event ? new Date(b.event.start_datetime).getTime() : 0
+    return tab === 'past' ? bt - at : at - bt
+  })
 
   return (
     <div className="gutter mx-auto flex max-w-[960px] flex-col gap-8 pt-10 sm:pt-14">
@@ -234,7 +226,7 @@ export function MyTicketsPage() {
       ) : (
         <ul className="flex flex-col gap-5">
           {shown.map((order) => {
-            const venue = order.event ? resolve(order.event).venue : undefined
+            const venue = order.event?.venue
             return (
               <li key={order.booking}>
                 <TicketStub
@@ -334,6 +326,15 @@ export function MyTicketsPage() {
             )
           })}
         </ul>
+      )}
+      {tickets.data && (
+        <Pagination
+          page={page}
+          count={tickets.data.count}
+          hasPrevious={Boolean(tickets.data.previous)}
+          hasNext={Boolean(tickets.data.next)}
+          onPage={(next) => show(tab, next)}
+        />
       )}
     </div>
   )

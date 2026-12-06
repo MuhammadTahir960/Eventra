@@ -69,12 +69,14 @@ describe('toApiQuery', () => {
     expect(toApiQuery(DEFAULT_FILTERS, now)).toMatchObject({
       status: 'approved',
       date_from: now,
+      // The server pages them soonest first, so page 1 holds what's next
+      ordering: 'start',
     })
   })
 
   it('asks for completed events when past, with no start bound', () => {
     const query = toApiQuery({ ...DEFAULT_FILTERS, when: 'past' }, now)
-    expect(query).toMatchObject({ status: 'completed' })
+    expect(query).toMatchObject({ status: 'completed', ordering: '-start' })
     expect(query).not.toHaveProperty('date_from')
   })
 

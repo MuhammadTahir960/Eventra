@@ -7,11 +7,11 @@ import { authStore, type Role } from './auth-store'
 // Renders an admin-only route plus a stand-in login page
 function renderAdminRoute() {
   render(
-    <MemoryRouter initialEntries={['/admin/moderation']}>
+    <MemoryRouter initialEntries={['/admin/events']}>
       <Routes>
         <Route path="/login" element={<p>Login page</p>} />
         <Route element={<RequireRole roles={['admin']} />}>
-          <Route path="/admin/moderation" element={<p>Moderation queue</p>} />
+          <Route path="/admin/events" element={<p>All events</p>} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -26,6 +26,7 @@ function signInAs(role: Role) {
       role,
       first_name: 'Test',
       last_name: 'User',
+      full_name: 'Test User',
       gender: 'other',
       avatar: null,
     },
@@ -48,18 +49,18 @@ describe('RequireRole', () => {
     signInAs('attendee')
     renderAdminRoute()
     expect(screen.getByRole('alert')).toHaveTextContent('Access restricted')
-    expect(screen.queryByText('Moderation queue')).not.toBeInTheDocument()
+    expect(screen.queryByText('All events')).not.toBeInTheDocument()
   })
 
   it('never shows admin screens to an organizer', () => {
     signInAs('organizer')
     renderAdminRoute()
-    expect(screen.queryByText('Moderation queue')).not.toBeInTheDocument()
+    expect(screen.queryByText('All events')).not.toBeInTheDocument()
   })
 
   it('lets an admin through', () => {
     signInAs('admin')
     renderAdminRoute()
-    expect(screen.getByText('Moderation queue')).toBeInTheDocument()
+    expect(screen.getByText('All events')).toBeInTheDocument()
   })
 })

@@ -16,11 +16,7 @@ class ActiveManager(models.Manager):
 
 
 class AllObjectsManager(models.Manager):
-    """
-    Unfiltered manager — functionally identical to models.Manager(),
-    just named so ruff's DJ012 check recognizes it as a manager
-    declaration instead of miscategorizing it.
-    """
+    """A plain Manager, named so ruff's DJ012 sees a manager declaration."""
 
 
 class SoftDeleteModel(UUIDBaseModel):

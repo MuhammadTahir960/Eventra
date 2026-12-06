@@ -19,7 +19,7 @@ from apps.bookings.services import (
 )
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.events.models import Event
-from apps.events.services import EventHasPaidBookingsError, reject_event
+from apps.events.services import reject_event
 from apps.seating.factories import EventSeatFactory
 from apps.seating.models import EventSeat
 from apps.seating.serializers import serialize_seats_for_ws
@@ -250,7 +250,9 @@ class TestConfirmPaymentFromWebhook:
         mock_broadcast.assert_called_once()
 
     @pytest.mark.django_db(transaction=True)
-    def test_reject_during_webhook_waits_and_sees_the_paid_booking(self, monkeypatch):
+    def test_send_back_during_webhook_waits_and_the_buyer_keeps_the_ticket(
+        self, monkeypatch
+    ):
         for target in (
             "apps.payments.services.generate_ticket_pdf.delay",
             "apps.payments.services._enqueue_confirmation_email",
@@ -286,7 +288,11 @@ class TestConfirmPaymentFromWebhook:
         )
         reject = threading.Thread(
             target=run,
-            args=(lambda: reject_event(Event.objects.get(pk=event.pk), "No"),),
+            args=(
+                lambda: reject_event(
+                    Event.objects.get(pk=event.pk), "No", actor=event.organizer
+                ),
+            ),
         )
         webhook.start()
         try:
@@ -299,10 +305,10 @@ class TestConfirmPaymentFromWebhook:
             webhook.join(10)
             reject.join(10)
 
-        assert [type(e) for e in errors] == [EventHasPaidBookingsError]
+        assert errors == []
         event.refresh_from_db()
         booking.refresh_from_db()
-        assert event.status == Event.Status.PENDING_APPROVAL
+        assert event.status == Event.Status.REJECTED
         assert booking.status == Booking.Status.CONFIRMED
 
     def test_unknown_payment_intent_raises(self):
@@ -365,7 +371,7 @@ class TestRefundBooking:
     def test_returns_only_what_earlier_refunds_left(self, stripe_refunds):
         event = EventFactory(status=Event.Status.COMPLETED)
         booking = paid_booking(event, (TicketTierFactory(event=event), "10.00"))
-        refund_part_of_event(event, 50)
+        refund_part_of_event(event, 50, actor=event.organizer)
 
         refund_booking(booking, Refund.Reason.CANCELLED_EVENT)
 
@@ -831,7 +837,7 @@ class TestPartialRefundOfAnAbandonedEvent:
         booking = paid_booking(event, (tier, "33.33"), (tier, "20.00"))
 
         with django_capture_on_commit_callbacks(execute=True):
-            refunds = refund_part_of_event(event, 50)
+            refunds, _ = refund_part_of_event(event, 50, actor=event.organizer)
 
         assert len(refunds) == 1
         assert _lines(booking) == [Decimal("10.00"), Decimal("16.67")]
@@ -844,11 +850,13 @@ class TestPartialRefundOfAnAbandonedEvent:
     def test_only_once_only_when_completed_and_only_before_payout(self, stripe_refunds):
         event = EventFactory(status=Event.Status.COMPLETED)
         paid_booking(event, (TicketTierFactory(event=event), "10.00"))
-        refund_part_of_event(event, 10)
+        refund_part_of_event(event, 10, actor=event.organizer)
         with pytest.raises(RefundNotAllowedError, match="already been partly"):
-            refund_part_of_event(event, 10)
+            refund_part_of_event(event, 10, actor=event.organizer)
         with pytest.raises(RefundNotAllowedError, match="completed"):
-            refund_part_of_event(EventFactory(status=Event.Status.APPROVED), 10)
+            refund_part_of_event(
+                EventFactory(status=Event.Status.APPROVED), 10, actor=event.organizer
+            )
 
     def test_a_share_of_what_is_left_after_an_earlier_refund(self, stripe_refunds):
         event = EventFactory(status=Event.Status.APPROVED)
@@ -862,7 +870,7 @@ class TestPartialRefundOfAnAbandonedEvent:
         )
         event.refresh_from_db()
 
-        refund_part_of_event(event, 50)
+        refund_part_of_event(event, 50, actor=event.organizer)
 
         assert _lines(booking) == [Decimal("10.00"), Decimal("20.00")]
 
@@ -911,7 +919,7 @@ class TestRefundRetries:
         event = EventFactory(status=Event.Status.COMPLETED)
         paid_booking(event, (TicketTierFactory(event=event), "10.00"))
         stripe_refunds.side_effect = stripe.error.APIConnectionError("down")
-        refund_part_of_event(event, 50)
+        refund_part_of_event(event, 50, actor=event.organizer)
         refund = Refund.objects.get()
         process_refund(refund.id)
         refund.refresh_from_db()

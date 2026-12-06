@@ -1,7 +1,12 @@
 import pytest
 from rest_framework.exceptions import Throttled
 
-from ..exceptions import _retry_message, api_exception_handler
+from ..exceptions import (
+    ConflictError,
+    InvalidRequestError,
+    _retry_message,
+    api_exception_handler,
+)
 
 
 @pytest.mark.parametrize(
@@ -25,3 +30,22 @@ def test_handler_replaces_the_detail_and_keeps_retry_after():
         response.data["detail"] == "Too many requests. Please try again in 2 minutes."
     )
     assert response["Retry-After"] == "120"
+
+
+class _SeatsTaken(ConflictError):
+    def extra(self):
+        return {"seat_ids": ["s1"]}
+
+
+def test_domain_errors_are_answered_with_their_status_and_extra_fields():
+    taken = api_exception_handler(_SeatsTaken("Seats already held."), {})
+    assert taken.status_code == 409
+    assert taken.data == {"detail": "Seats already held.", "seat_ids": ["s1"]}
+
+    invalid = api_exception_handler(InvalidRequestError("Pick a seat."), {})
+    assert invalid.status_code == 400
+    assert invalid.data == {"detail": "Pick a seat."}
+
+
+def test_other_errors_are_left_to_drf():
+    assert api_exception_handler(ValueError("bug"), {}) is None

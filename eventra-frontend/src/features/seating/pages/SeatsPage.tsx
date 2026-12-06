@@ -7,10 +7,9 @@ import { SwapLabel } from '@/components/SwapLabel'
 import { TicketStub } from '@/components/TicketStub'
 import { Button } from '@/components/ui/button'
 import { useEvent } from '@/features/events/hooks'
-import { useEventLookups } from '@/features/events/lookups'
 import { BLOCKER_MESSAGE, bookingBlocker } from '@/features/events/status'
 import { ApiError, errorMessage } from '@/lib/api-client'
-import { formatDateTime, formatMoney } from '@/lib/format'
+import { formatDateTime, formatMoney, plural } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
 import { sumPrices } from '@/lib/money'
 import { cn } from '@/lib/utils'
@@ -70,7 +69,6 @@ export function SeatsPage() {
   usePageTitle(
     event.data ? `Choose seats: ${event.data.title}` : 'Choose seats',
   )
-  const { resolve } = useEventLookups(event.data ? [event.data] : undefined)
   // Nothing to load when nothing can be booked: the page shows only the reason,
   // and the seat endpoints 404 for events that aren't public
   const liveSlug =
@@ -134,7 +132,7 @@ export function SeatsPage() {
         tone: 'warning',
         text:
           cap < MAX_SEATS_PER_HOLD
-            ? `This event allows ${cap} ${cap === 1 ? 'ticket' : 'tickets'} per person.`
+            ? `This event allows ${plural(cap, 'ticket')} per person.`
             : `You can book up to ${cap} seats at a time.`,
       })
       return
@@ -233,7 +231,7 @@ export function SeatsPage() {
   }
 
   const item = event.data
-  const { venue } = resolve(item)
+  const { venue } = item
   const blocker = bookingBlocker(item)
   const fieldLabel = item.event_type === 'sports_match' ? 'Pitch' : 'Stage'
 
@@ -241,7 +239,7 @@ export function SeatsPage() {
     <div className="gutter mx-auto max-w-[1200px] pt-6 pb-28 lg:pb-0">
       <Link
         to={`/events/${item.id}`}
-        className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+        className="-my-3 inline-flex items-center gap-1.5 py-3 text-sm text-muted-foreground hover:text-foreground"
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} size={16} aria-hidden />
         Event details
@@ -388,7 +386,7 @@ export function SeatsPage() {
         <div className="gutter fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-4 border-t border-border bg-card/95 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
           <div className="text-sm">
             <span className="block text-muted-foreground">
-              {cart.length} {cart.length === 1 ? 'seat' : 'seats'}
+              {plural(cart.length, 'seat')}
             </span>
             <span className="tabular font-semibold">
               {formatMoney(total, event.data?.currency)}

@@ -18,7 +18,8 @@ import { TicketStub } from '@/components/TicketStub'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { ApiError, errorMessage } from '@/lib/api-client'
-import { formatMoney } from '@/lib/format'
+import { formatDate, formatMoney } from '@/lib/format'
+import { TIME_OF_DAY } from '@/lib/constants'
 import { isUuid } from '@/lib/ids'
 import { ReceiptPrinter, type PrinterStage } from '../components/ReceiptPrinter'
 import {
@@ -31,16 +32,12 @@ import {
   formatCountdown,
   useBooking,
   useCheckout,
+  useHasPassed,
   useTimeLeft,
 } from '../hooks'
 import { usePageTitle } from '@/lib/use-page-title'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { TotalRow } from '@/components/TotalRow'
-
-const clockFormat = new Intl.DateTimeFormat(undefined, {
-  hour: 'numeric',
-  minute: '2-digit',
-})
 
 // Stripe's form drawn in the brand's tokens (it renders in its own iframe,
 // so CSS variables don't reach it and the values are repeated here)
@@ -207,6 +204,11 @@ function OrderSummary({
   )
 }
 
+// The only part of the page that changes every second
+function Countdown({ deadline }: { deadline: Date }) {
+  return <>{formatCountdown(useTimeLeft(deadline))}</>
+}
+
 export function CheckoutPage() {
   usePageTitle('Checkout')
   const { bookingId } = useParams()
@@ -233,14 +235,13 @@ export function CheckoutPage() {
     () => (booking.data && isPending ? bookingDeadline(booking.data) : null),
     [booking.data, isPending],
   )
-  const timeLeft = useTimeLeft(deadline)
   // Matches how long useBooking keeps polling for the webhook
   const confirmWindow = useMemo(
     () => (paidAt ? new Date(paidAt + CONFIRM_GIVE_UP_MS) : null),
     [paidAt],
   )
-  const stillConfirming = useTimeLeft(confirmWindow) > 0
-  const expired = Boolean(deadline) && timeLeft === 0 && !paid
+  const stillConfirming = !useHasPassed(confirmWindow)
+  const expired = useHasPassed(deadline) && !paid
   const checkout = useCheckout(bookingId, isPending && !paid && !expired)
 
   if (
@@ -385,10 +386,10 @@ export function CheckoutPage() {
                 <p role="timer" aria-live="off" className="text-[15px]">
                   Seats held until{' '}
                   <strong className="tabular font-semibold">
-                    {clockFormat.format(deadline)}
+                    {formatDate(deadline.toISOString(), TIME_OF_DAY)}
                   </strong>{' '}
                   <span className="tabular text-muted-foreground">
-                    ({formatCountdown(timeLeft)} left)
+                    (<Countdown deadline={deadline} /> left)
                   </span>
                 </p>
               )}

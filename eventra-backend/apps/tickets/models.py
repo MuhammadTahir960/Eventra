@@ -2,6 +2,7 @@ import secrets
 
 from django.db import models
 
+from apps.bookings.models import Booking
 from apps.common.models import UUIDBaseModel
 
 TICKET_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
@@ -17,12 +18,28 @@ def _generate_ticket_code() -> str:
     )
 
 
+class TicketQuerySet(models.QuerySet):
+    def paid(self):
+        return self.filter(booking__status__in=Booking.PAID_STATUSES)
+
+    def kept(self):
+        return self.filter(booking__status=Booking.Status.CONFIRMED)
+
+    def held(self):
+        return self.filter(status__in=[Ticket.Status.VALID, Ticket.Status.USED])
+
+
 class Ticket(UUIDBaseModel):
     class Status(models.TextChoices):
         PENDING = "pending", "Awaiting payment"
         VALID = "valid", "Valid"
         USED = "used", "Used"
         CANCELLED = "cancelled", "Cancelled"
+
+    # Not handed back: someone is paying for it, holds it or used it
+    OWNED_STATUSES = (Status.PENDING, Status.VALID, Status.USED)
+
+    objects = TicketQuerySet.as_manager()
 
     booking = models.ForeignKey(
         "bookings.Booking",
@@ -48,6 +65,7 @@ class Ticket(UUIDBaseModel):
         default=Status.PENDING,
         db_index=True,
     )
+    used_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

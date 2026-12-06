@@ -8,9 +8,9 @@ import { errorMessage } from '@/lib/api-client'
 import { MatchRow } from '../components/MatchRow'
 import { DEFAULT_FILTERS } from '../constants'
 import { useEvents } from '../hooks'
-import { bySoonest, useEventLookups } from '../lookups'
 import type { EventItem } from '../types'
 import { formatDate } from '@/lib/format'
+import { pageParam } from '@/lib/ids'
 import { usePageTitle } from '@/lib/use-page-title'
 
 const DAY_HEADING: Intl.DateTimeFormatOptions = {
@@ -33,16 +33,12 @@ function groupByDay(events: EventItem[]): [string, EventItem[]][] {
 export function SportsPage() {
   usePageTitle('Sports')
   const [params, setParams] = useSearchParams()
-  const pageParam = Number(params.get('page'))
-  const page = Number.isInteger(pageParam) && pageParam > 1 ? pageParam : 1
+  const page = pageParam(params.get('page'))
 
   const matches = useEvents({ ...DEFAULT_FILTERS, type: 'sports_match', page })
   const results = matches.data?.results
-  const { resolve } = useEventLookups(results)
-  const days = useMemo(
-    () => groupByDay([...(results ?? [])].sort(bySoonest)),
-    [results],
-  )
+  // The API pages them soonest first
+  const days = useMemo(() => groupByDay(results ?? []), [results])
 
   return (
     <div className="gutter mx-auto flex max-w-[1200px] flex-col gap-10 pt-10 sm:pt-14">
@@ -84,7 +80,7 @@ export function SportsPage() {
               <h2 className="pb-2 text-sm font-medium">{key}</h2>
               <ul className="border-t border-ink">
                 {items.map((item) => (
-                  <MatchRow key={item.id} event={item} refs={resolve(item)} />
+                  <MatchRow key={item.id} event={item} />
                 ))}
               </ul>
             </section>

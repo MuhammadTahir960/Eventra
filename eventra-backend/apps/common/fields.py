@@ -1,0 +1,37 @@
+from io import BytesIO
+from pathlib import Path
+
+from django.core.files.base import ContentFile
+from django.db import models
+from PIL import Image, ImageOps
+
+WEBP_QUALITY = 80
+
+
+def shrink_image(file, max_side: int) -> ContentFile:
+    with Image.open(file) as opened:
+        image = ImageOps.exif_transpose(opened)
+        image.thumbnail((max_side, max_side))
+        has_alpha = image.mode in ("RGBA", "LA", "P")
+        image = image.convert("RGBA" if has_alpha else "RGB")
+        out = BytesIO()
+        image.save(out, "WEBP", quality=WEBP_QUALITY)
+    return ContentFile(out.getvalue(), name=Path(file.name).with_suffix(".webp").name)
+
+
+class ShrunkImageField(models.ImageField):
+    def __init__(self, *args, max_side: int = 1600, **kwargs):
+        self.max_side = max_side
+        super().__init__(*args, **kwargs)
+
+    def deconstruct(self):
+        name, path, args, kwargs = super().deconstruct()
+        kwargs["max_side"] = self.max_side
+        return name, path, args, kwargs
+
+    def pre_save(self, model_instance, add):
+        file = getattr(model_instance, self.attname)
+        if file and not file._committed:
+            shrunk = shrink_image(file, self.max_side)
+            file.save(shrunk.name, shrunk, save=False)
+        return super().pre_save(model_instance, add)

@@ -2,6 +2,7 @@ import pytest
 
 from apps.common.constants import CURRENCY_PRICE_LIMITS
 from apps.events.factories import EventFactory
+from tests.helpers import venue_payload
 
 from ..constants import COUNTRY_CODES, COUNTRY_CURRENCIES, COUNTRY_TIME_ZONES
 from ..factories import SeatFactory, VenueFactory
@@ -15,25 +16,13 @@ from ..serializers import (
 pytestmark = pytest.mark.django_db
 
 
-def _venue_payload(**overrides):
-    payload = {
-        "name": "New Arena",
-        "address": "123 Main St",
-        "city": "Nairobi",
-        "country": "KE",
-        "capacity": 500,
-    }
-    payload.update(overrides)
-    return payload
-
-
 # ==================================================
 # VenueSerializer — happy path
 # ==================================================
 
 
 def test_valid_payload_creates_venue():
-    serializer = VenueSerializer(data=_venue_payload())
+    serializer = VenueSerializer(data=venue_payload())
     assert serializer.is_valid(), serializer.errors
     venue = serializer.save()
     assert venue.name == "New Arena"
@@ -41,7 +30,7 @@ def test_valid_payload_creates_venue():
 
 
 def test_id_created_at_updated_at_are_read_only():
-    serializer = VenueSerializer(data=_venue_payload())
+    serializer = VenueSerializer(data=venue_payload())
     serializer.is_valid()
     venue = serializer.save()
     assert "id" in VenueSerializer(venue).data
@@ -58,21 +47,21 @@ def test_id_created_at_updated_at_are_read_only():
 )
 def test_duplicate_active_name_and_city_rejected(name, city):
     VenueFactory(name="Arena One", city="Nairobi")
-    serializer = VenueSerializer(data=_venue_payload(name=name, city=city))
+    serializer = VenueSerializer(data=venue_payload(name=name, city=city))
     assert serializer.is_valid() is False
     assert "name" in serializer.errors
 
 
 def test_duplicate_against_soft_deleted_venue_gives_restore_hint():
     VenueFactory(name="Arena One", city="Nairobi", is_active=False)
-    serializer = VenueSerializer(data=_venue_payload(name="Arena One", city="Nairobi"))
+    serializer = VenueSerializer(data=venue_payload(name="Arena One", city="Nairobi"))
     assert serializer.is_valid() is False
     assert "restore" in str(serializer.errors["name"]).lower()
 
 
 def test_same_name_different_city_is_allowed():
     VenueFactory(name="Arena One", city="Nairobi")
-    serializer = VenueSerializer(data=_venue_payload(name="Arena One", city="Mombasa"))
+    serializer = VenueSerializer(data=venue_payload(name="Arena One", city="Mombasa"))
     assert serializer.is_valid(), serializer.errors
 
 
@@ -98,7 +87,7 @@ def test_race_condition_integrity_error_becomes_validation_error():
     VenueFactory(name="Arena One", city="Nairobi")
     serializer = VenueSerializer()
     with pytest.raises(drf_serializers.ValidationError):
-        serializer.create(_venue_payload(name="Arena One", city="Nairobi"))
+        serializer.create(venue_payload(name="Arena One", city="Nairobi"))
 
 
 def test_update_race_condition_integrity_error_becomes_validation_error():
@@ -117,19 +106,19 @@ def test_update_race_condition_integrity_error_becomes_validation_error():
 
 
 def test_name_shorter_than_two_chars_rejected():
-    serializer = VenueSerializer(data=_venue_payload(name="A"))
+    serializer = VenueSerializer(data=venue_payload(name="A"))
     assert serializer.is_valid() is False
     assert "name" in serializer.errors
 
 
 def test_capacity_zero_rejected():
-    serializer = VenueSerializer(data=_venue_payload(capacity=0))
+    serializer = VenueSerializer(data=venue_payload(capacity=0))
     assert serializer.is_valid() is False
     assert "capacity" in serializer.errors
 
 
 def test_capacity_negative_rejected():
-    serializer = VenueSerializer(data=_venue_payload(capacity=-1))
+    serializer = VenueSerializer(data=venue_payload(capacity=-1))
     assert serializer.is_valid() is False
     assert "capacity" in serializer.errors
 
@@ -298,7 +287,7 @@ def test_missing_sections_key_rejected():
     ],
 )
 def test_professional_venue_names_pass(name):
-    serializer = VenueSerializer(data=_venue_payload(name=name))
+    serializer = VenueSerializer(data=venue_payload(name=name))
     assert serializer.is_valid(), serializer.errors
 
 
@@ -306,7 +295,7 @@ def test_professional_venue_names_pass(name):
     "name", ["<Arena>", "Hall <3", "Stadium 😀", "[VIP] Hall", "Hall!!!"]
 )
 def test_unprofessional_venue_names_fail_in_venues_and_requests(name):
-    venue = VenueSerializer(data=_venue_payload(name=name))
+    venue = VenueSerializer(data=venue_payload(name=name))
     request = VenueRequestSerializer(
         data={"venue_name": name, "city": "Riverside", "country": "GB"}
     )
@@ -329,7 +318,7 @@ def test_every_offered_country_has_a_time_zone_and_a_priced_currency():
 
 
 def test_a_one_zone_country_fills_in_its_time_zone():
-    serializer = VenueSerializer(data=_venue_payload(country="PK", city="Lahore"))
+    serializer = VenueSerializer(data=venue_payload(country="PK", city="Lahore"))
     assert serializer.is_valid(), serializer.errors
     assert serializer.validated_data["time_zone"] == "Asia/Karachi"
 
@@ -345,14 +334,14 @@ def test_a_one_zone_country_fills_in_its_time_zone():
     ],
 )
 def test_country_and_time_zone_come_from_the_allow_lists(place, field):
-    serializer = VenueSerializer(data=_venue_payload(**place))
+    serializer = VenueSerializer(data=venue_payload(**place))
     assert serializer.is_valid() is False
     assert field in serializer.errors
 
 
 def test_a_multi_zone_country_takes_one_of_its_own_zones():
     serializer = VenueSerializer(
-        data=_venue_payload(country="US", time_zone="America/Chicago")
+        data=venue_payload(country="US", time_zone="America/Chicago")
     )
     assert serializer.is_valid(), serializer.errors
 

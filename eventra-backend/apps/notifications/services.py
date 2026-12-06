@@ -3,9 +3,10 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.template.defaultfilters import pluralize
 from django.utils import timezone
 
-from apps.bookings.models import Booking
+from apps.events.models import Event
 from apps.payments.constants import REFUND_REQUEST_CUTOFF_HOURS
 from apps.payments.models import Refund
 from apps.payouts import account_numbers
@@ -21,14 +22,10 @@ from .constants import (
     REMINDER_MAX_ATTEMPTS,
     REMINDER_WINDOW_HOURS,
 )
-from .emails import build_email
+from .emails import build_email, greeting_name
 from .models import Notification
 
 logger = logging.getLogger(__name__)
-
-
-def _name(user) -> str:
-    return user.first_name or user.email
 
 
 def _send_and_record(
@@ -61,14 +58,9 @@ def _money(amount, currency) -> str:
     return f"{currency.upper()} {amount:,.2f}"
 
 
-def _venue_date(event, moment, *, year=True) -> str:
-    local = event.local_time(moment)
-    return f"{local:%a} {local.day} {local:%b}" + (f" {local:%Y}" if year else "")
-
-
 def _venue_time(event, moment) -> str:
     city = event.time_zone.rsplit("/", 1)[-1].replace("_", " ")
-    return f"{_venue_date(event, moment)}, {event.local_time(moment):%H:%M} {city} time"
+    return f"{event.venue_date(moment)}, {event.local_time(moment):%H:%M} {city} time"
 
 
 def _where(event) -> str:
@@ -95,21 +87,16 @@ def _seats(tickets) -> str:
     return "; ".join(parts)
 
 
-def _ticket_count(n) -> str:
-    return f"{n} ticket" if n == 1 else f"{n} tickets"
-
-
 def _bookings_url() -> str:
     return f"{settings.FRONTEND_URL}/bookings"
 
 
 def _has_paid_tickets(event, user) -> bool:
-    return Ticket.objects.filter(
-        booking__user=user,
-        booking__status__in=Booking.PAID_STATUSES,
-        event_seat__event=event,
-        price__gt=0,
-    ).exists()
+    return (
+        Ticket.objects.paid()
+        .filter(booking__user=user, event_seat__event=event, price__gt=0)
+        .exists()
+    )
 
 
 def send_booking_confirmation_email(booking) -> None:
@@ -129,9 +116,9 @@ def send_booking_confirmation_email(booking) -> None:
         Notification.NotificationType.BOOKING_CONFIRMATION,
         f"Your tickets for {event.title}",
         {
-            "pill": _ticket_count(len(tickets)),
+            "pill": f"{len(tickets)} ticket{pluralize(len(tickets))}",
             "headline": "You're in,",
-            "turn": f"{_name(booking.user)}!",
+            "turn": f"{greeting_name(booking.user)}!",
             "paragraphs": [
                 f"Your tickets are booked. {pdfs}, and they're in your Eventra "
                 "account too."
@@ -183,7 +170,7 @@ def send_payout_settled_email(payout) -> None:
             "pill": _money(payout.net_amount, currency),
             "headline": "Your payout has been sent",
             "paragraphs": [
-                f"Hi {_name(event.organizer)}, {event.title} wrapped up and an "
+                f"Hi {greeting_name(event.organizer)}, {event.title} wrapped up and an "
                 "Eventra admin has sent your payout. Here is how it adds up."
             ],
             "ticket": {
@@ -231,7 +218,7 @@ def send_event_updated_notice(event, user) -> None:
             "headline": "Same event,",
             "turn": "new details.",
             "paragraphs": [
-                f"Hi {_name(user)}, a quick heads-up: the organizer has made some "
+                f"Hi {greeting_name(user)}, a quick heads-up: the organizer has made some "
                 f"changes to {event.title}, and Eventra has approved them. Here is "
                 "where and when it is now."
             ],
@@ -258,7 +245,7 @@ def send_event_running_late_notice(event, user) -> None:
             "headline": "It runs",
             "turn": "a little longer.",
             "paragraphs": [
-                f"Hi {_name(user)}, {event.title} is finishing later than planned. "
+                f"Hi {greeting_name(user)}, {event.title} is finishing later than planned. "
                 f"The new end time is {end}."
             ],
             "ticket": {
@@ -293,11 +280,11 @@ def send_event_postponed_notice(event, user) -> None:
         Notification.NotificationType.EVENT_UPDATED,
         f"{event.title} has a new date",
         {
-            "pill": _venue_date(event, event.start_datetime, year=False),
+            "pill": event.venue_date(event.start_datetime, year=False),
             "headline": "New date.",
             "turn": "Same tickets.",
             "paragraphs": [
-                f"Change of plan, {_name(user)}: {event.title} has moved. Your "
+                f"Change of plan, {greeting_name(user)}: {event.title} has moved. Your "
                 "tickets are valid for it; download them again to see the new date.",
                 refund_line,
             ],
@@ -328,7 +315,7 @@ def send_refund_notice(refund) -> None:
             "headline": f"{amount},",
             "turn": "heading home.",
             "paragraphs": [
-                f"Hi {_name(user)}, {REFUND_LINES[refund.reason]}",
+                f"Hi {greeting_name(user)}, {REFUND_LINES[refund.reason]}",
                 "It goes back to the card you paid with. Your bank usually shows it "
                 "within 5 to 10 working days.",
             ],
@@ -355,8 +342,8 @@ def send_event_cancelled_notice(event, user) -> None:
             "headline": "Bad news:",
             "turn": "it's cancelled.",
             "paragraphs": [
-                f"Hi {_name(user)}, we're sorry: {event.title} on "
-                f"{_venue_date(event, event.start_datetime)} has been cancelled.",
+                f"Hi {greeting_name(user)}, we're sorry: {event.title} on "
+                f"{event.venue_date(event.start_datetime)} has been cancelled.",
                 (
                     "You'll get a full refund to your original payment method. "
                     "We'll email you once it's done. You don't need to do anything."
@@ -408,7 +395,7 @@ def _reminder_email(user, event, tickets):
         headline="Nearly time.",
         turn="Bring your QR code.",
         paragraphs=[
-            f"Hi {_name(user)}, a reminder that {event.title} starts on {start}."
+            f"Hi {greeting_name(user)}, a reminder that {event.title} starts on {start}."
         ],
         ticket={
             "title": event.title,
@@ -426,7 +413,7 @@ def send_event_reminders_batch() -> int:
     now = timezone.now()
     tickets = Ticket.objects.filter(
         status=Ticket.Status.VALID,
-        event_seat__event__status="approved",
+        event_seat__event__status=Event.Status.APPROVED,
         event_seat__event__start_datetime__gt=now,
         event_seat__event__start_datetime__lte=now
         + timedelta(hours=REMINDER_WINDOW_HOURS),

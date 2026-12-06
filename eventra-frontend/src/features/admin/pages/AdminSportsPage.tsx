@@ -1,39 +1,26 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
+import { QueueItem, Workbench } from '@/components/Workbench'
+import { useSelection } from '@/lib/use-selection'
 import { FormField } from '@/components/FormField'
 import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { NativeSelect } from '@/components/ui/native-select'
-import { useLeagues, useTeams } from '@/features/catalog/hooks'
-import type { League, Team } from '@/features/catalog/types'
+import { useLeagues, useSports, useTeams } from '@/features/catalog/hooks'
+import type { League, Sport, Team } from '@/features/catalog/types'
+import { MAX_PHOTO_MB, PHOTO_TYPES } from '../constants'
 import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
-import { fetchAllPages } from '@/lib/pagination'
 import { ImageWithFallback } from '@/components/ImageWithFallback'
+import { plural } from '@/lib/format'
 import { initial } from '@/lib/initial'
 import { usePageTitle } from '@/lib/use-page-title'
-
-interface Sport {
-  id: string
-  name: string
-}
-
-const LOGO_TYPES = 'image/jpeg,image/png,image/webp'
-const MAX_LOGO_BYTES = 5 * 1024 * 1024
 
 // The first field's message, else the general one
 const messageOf = (caught: unknown, fallback: string) =>
   Object.values(firstFieldErrors(caught))[0] ?? errorMessage(caught, fallback)
 
-function useSports() {
-  return useQuery({
-    queryKey: ['catalog', 'sports'],
-    queryFn: ({ signal }) => fetchAllPages<Sport>('/sports/', {}, signal),
-  })
-}
-
-function SportsPanel({ sports }: { sports: Sport[] }) {
+function AddSport() {
   const client = useQueryClient()
   const [name, setName] = useState('')
   const add = useMutation({
@@ -49,23 +36,7 @@ function SportsPanel({ sports }: { sports: Sport[] }) {
   })
 
   return (
-    <section
-      aria-labelledby="sports-heading"
-      className="flex flex-col gap-4 rounded-lg border border-border bg-card p-5"
-    >
-      <h2 id="sports-heading" className="text-lg font-semibold tracking-tight">
-        Sports
-      </h2>
-      <ul className="flex flex-wrap gap-2">
-        {sports.map((sport) => (
-          <li
-            key={sport.id}
-            className="rounded-full border border-border px-3 py-1 text-sm"
-          >
-            {sport.name}
-          </li>
-        ))}
-      </ul>
+    <>
       <form
         className="flex items-end gap-2"
         onSubmit={(event) => {
@@ -73,16 +44,18 @@ function SportsPanel({ sports }: { sports: Sport[] }) {
           if (name.trim()) add.mutate()
         }}
       >
-        <FormField id="new-sport" label="Add a sport">
-          {(control) => (
-            <Input
-              {...control}
-              maxLength={100}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          )}
-        </FormField>
+        <div className="flex-1">
+          <FormField id="new-sport" label="Add a sport">
+            {(control) => (
+              <Input
+                {...control}
+                maxLength={100}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            )}
+          </FormField>
+        </div>
         <Button
           type="submit"
           variant="outline"
@@ -96,7 +69,7 @@ function SportsPanel({ sports }: { sports: Sport[] }) {
           {messageOf(add.error, 'The sport could not be added.')}
         </Notice>
       )}
-    </section>
+    </>
   )
 }
 
@@ -112,22 +85,20 @@ function ClubLetter({ name }: { name: string }) {
 }
 
 // Leagues and teams share one shape: a name, a sport and an optional logo
-function ClubPanel({
+function ClubList({
   kind,
   items,
-  sports,
+  sport,
 }: {
   kind: 'leagues' | 'teams'
   items: (League | Team)[]
-  sports: Sport[]
+  sport: Sport
 }) {
   const client = useQueryClient()
   const label = kind === 'leagues' ? 'League' : 'Team'
   const [name, setName] = useState('')
-  const [sport, setSport] = useState('')
   const [logo, setLogo] = useState<File | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const sportName = new Map(sports.map((s) => [s.id, s.name]))
 
   const refresh = () =>
     void client.invalidateQueries({ queryKey: ['catalog', kind] })
@@ -136,7 +107,7 @@ function ClubPanel({
     mutationFn: () => {
       const body = new FormData()
       body.append('name', name.trim())
-      body.append('sport', sport)
+      body.append('sport', sport.id)
       if (logo) body.append('logo', logo)
       return apiFetch(`/${kind}/`, { method: 'POST', body })
     },
@@ -165,32 +136,33 @@ function ClubPanel({
   function pickLogo(file: File | undefined, onOk: (file: File) => void) {
     setError(null)
     if (!file) return
-    if (file.size > MAX_LOGO_BYTES) return setError('Use an image under 5 MB.')
+    if (file.size > MAX_PHOTO_MB * 1024 * 1024)
+      return setError(`Use an image under ${MAX_PHOTO_MB} MB.`)
     onOk(file)
   }
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
     setError(null)
-    if (!name.trim() || !sport)
-      return setError(
-        `Enter a name and choose a sport for the ${label.toLowerCase()}.`,
-      )
+    if (!name.trim())
+      return setError(`Enter a name for the ${label.toLowerCase()}.`)
     add.mutate()
   }
 
   return (
     <section
       aria-labelledby={`${kind}-heading`}
-      className="flex flex-col gap-4 rounded-lg border border-border bg-card p-5"
+      className="flex min-w-0 flex-col gap-3"
     >
-      <h2
-        id={`${kind}-heading`}
-        className="text-lg font-semibold tracking-tight"
-      >
+      <h3 id={`${kind}-heading`} className="font-display text-xl">
         {kind === 'leagues' ? 'Leagues' : 'Teams'}
-      </h2>
+      </h3>
       {error && <Notice tone="error">{error}</Notice>}
+      {items.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          No {kind} for {sport.name} yet.
+        </p>
+      )}
       <ul className="flex flex-col">
         {items.map((item) => (
           <li
@@ -207,17 +179,14 @@ function ClubPanel({
             ) : (
               <ClubLetter name={item.name} />
             )}
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{item.name}</span>
-              <span className="block text-[13px] text-muted-foreground">
-                {sportName.get(item.sport) ?? ''}
-              </span>
+            <span className="min-w-0 flex-1 font-medium break-words">
+              {item.name}
             </span>
-            <label className="cursor-pointer rounded-md px-2.5 py-1.5 text-[13px] font-medium text-ember-deep hover:bg-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
+            <label className="cursor-pointer rounded-md px-2.5 py-1.5 text-[13px] font-semibold text-flame-text hover:bg-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
               {item.logo ? 'Replace logo' : 'Add logo'}
               <input
                 type="file"
-                accept={LOGO_TYPES}
+                accept={PHOTO_TYPES}
                 className="sr-only"
                 onChange={(e) =>
                   pickLogo(e.target.files?.[0], (file) =>
@@ -235,36 +204,19 @@ function ClubPanel({
         className="flex flex-col gap-3 border-t border-border pt-4"
       >
         <span className="text-sm font-medium">Add a {label.toLowerCase()}</span>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label htmlFor={`${kind}-name`} className="sr-only">
-            Name
-          </label>
-          <Input
-            id={`${kind}-name`}
-            placeholder="Name"
-            maxLength={100}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <label htmlFor={`${kind}-sport`} className="sr-only">
-            Sport
-          </label>
-          <NativeSelect
-            id={`${kind}-sport`}
-            value={sport}
-            onChange={(e) => setSport(e.target.value)}
-          >
-            <option value="">Sport</option>
-            {sports.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </div>
+        <label htmlFor={`${kind}-name`} className="sr-only">
+          {label} name
+        </label>
+        <Input
+          id={`${kind}-name`}
+          placeholder="Name"
+          maxLength={100}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
         <input
           type="file"
-          accept={LOGO_TYPES}
+          accept={PHOTO_TYPES}
           aria-label={`${label} logo (optional)`}
           onChange={(e) => pickLogo(e.target.files?.[0], setLogo)}
           className="text-sm file:mr-3 file:h-9 file:rounded-md file:border file:border-hairline-strong file:bg-card file:px-3 file:text-sm file:font-medium hover:file:bg-muted"
@@ -288,7 +240,14 @@ export function AdminSportsPage() {
   const leagues = useLeagues()
   const teams = useTeams()
   const sportList = sports.data ?? []
-
+  const allLeagues = [...(leagues.data?.values() ?? [])]
+  const allTeams = [...(teams.data?.values() ?? [])]
+  const { selected, chosen, open, select, close } = useSelection(
+    sportList,
+    (s) => s.id,
+  )
+  const of = <T extends League | Team>(items: T[], id: string) =>
+    items.filter((item) => item.sport === id)
   return (
     <div className="flex flex-col gap-8">
       <PageHeader
@@ -299,21 +258,58 @@ export function AdminSportsPage() {
       {sports.isError ? (
         <Notice tone="error">{sports.error.message}</Notice>
       ) : (
-        <div className="grid gap-5 lg:grid-cols-2">
-          <SportsPanel sports={sportList} />
-          <ClubPanel
-            kind="leagues"
-            items={[...(leagues.data?.values() ?? [])]}
-            sports={sportList}
-          />
-          <div className="lg:col-span-2">
-            <ClubPanel
-              kind="teams"
-              items={[...(teams.data?.values() ?? [])]}
-              sports={sportList}
-            />
-          </div>
-        </div>
+        <Workbench
+          panelKey={selected}
+          label="Sport"
+          open={open}
+          onBack={close}
+          backLabel="Sports"
+          listClassName="lg:w-80 lg:shrink-0"
+          panelClassName="lg:flex-1"
+          panel={
+            chosen && (
+              <>
+                <h2 className="font-display text-3xl">{chosen.name}</h2>
+                <div className="grid gap-8 xl:grid-cols-2">
+                  <ClubList
+                    key={`leagues-${chosen.id}`}
+                    kind="leagues"
+                    items={of(allLeagues, chosen.id)}
+                    sport={chosen}
+                  />
+                  <ClubList
+                    key={`teams-${chosen.id}`}
+                    kind="teams"
+                    items={of(allTeams, chosen.id)}
+                    sport={chosen}
+                  />
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  Teams belong to the sport, so any two can meet in any of its
+                  leagues.
+                </p>
+              </>
+            )
+          }
+          list={
+            <>
+              <ol className="flex flex-col gap-1.5">
+                {sportList.map((sport) => (
+                  <QueueItem
+                    key={sport.id}
+                    selected={sport.id === selected}
+                    onSelect={() => select(sport.id)}
+                    title={sport.name}
+                    lines={[
+                      `${plural(of(allLeagues, sport.id).length, 'league')} · ${plural(of(allTeams, sport.id).length, 'team')}`,
+                    ]}
+                  />
+                ))}
+              </ol>
+              <AddSport />
+            </>
+          }
+        />
       )}
     </div>
   )

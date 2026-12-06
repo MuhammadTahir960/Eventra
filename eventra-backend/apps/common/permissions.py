@@ -10,6 +10,12 @@ def has_role(user, role) -> bool:
     return bool(user and user.is_authenticated and user.role == role)
 
 
+def is_owner_or_admin(user, owner_id) -> bool:
+    if has_role(user, Roles.ADMIN):
+        return True
+    return bool(user and user.is_authenticated) and owner_id == user.id
+
+
 class IsOrganizer(BasePermission):
     def has_permission(self, request, view):
         return has_role(request.user, Roles.ORGANIZER)
@@ -35,11 +41,9 @@ class IsOwnerOrAdmin(permissions.IsAuthenticated):
     owner_field = "user_id"
 
     def has_object_permission(self, request, view, obj):
-        if has_role(request.user, Roles.ADMIN):
-            return True
         owner_field = getattr(view, "owner_field", self.owner_field)
         try:
             owner_id = attrgetter(owner_field)(obj)
         except AttributeError:
-            return False
-        return owner_id is not None and owner_id == request.user.id
+            owner_id = None
+        return is_owner_or_admin(request.user, owner_id)

@@ -1,10 +1,23 @@
-from decimal import Decimal
-
 from django.conf import settings
 from django.db import models
 
+from apps.common.constants import ZERO
 from apps.common.models import UUIDBaseModel
+from apps.events.models import Event
 from apps.seating.models import EventSeat
+
+
+class BookingQuerySet(models.QuerySet):
+    def confirmed_for(self, event):
+        return self.filter(
+            tickets__event_seat__event=event, status=Booking.Status.CONFIRMED
+        )
+
+    def unrefunded(self):
+        return self.filter(
+            status=Booking.Status.CONFIRMED,
+            tickets__event_seat__event__status=Event.Status.CANCELLED,
+        )
 
 
 class Booking(UUIDBaseModel):
@@ -15,6 +28,8 @@ class Booking(UUIDBaseModel):
         REFUNDED = "refunded", "Refunded"
 
     PAID_STATUSES = (Status.CONFIRMED, Status.REFUNDED)
+
+    objects = BookingQuerySet.as_manager()
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -42,7 +57,7 @@ class Booking(UUIDBaseModel):
 
     @property
     def total_amount(self):
-        return sum((ticket.price for ticket in self.tickets.all()), Decimal("0.00"))
+        return sum((ticket.price for ticket in self.tickets.all()), ZERO)
 
     def held_seats(self):
         return EventSeat.objects.filter(

@@ -3,7 +3,8 @@ import { useEffect, useRef, type ReactElement, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 
 // For actions that can't be undone (cancel an event, reject, settle).
-// `trigger` is the button that opens it; `onConfirm` runs the action and the
+// `trigger` is the button that opens it (none when a parent opens it, e.g.
+// from a menu); `onConfirm` runs the action and the
 // dialog stays open (showing `pending`) until the caller closes it.
 export function ConfirmDialog({
   trigger,
@@ -18,7 +19,7 @@ export function ConfirmDialog({
   children,
   confirmControl,
 }: {
-  trigger: ReactElement
+  trigger?: ReactElement
   title: string
   description: ReactNode
   confirmLabel: string
@@ -46,7 +47,7 @@ export function ConfirmDialog({
 
   return (
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
-      <AlertDialog.Trigger render={trigger} />
+      {trigger && <AlertDialog.Trigger render={trigger} />}
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className="fixed inset-0 z-40 bg-ink/30 transition-opacity duration-200 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0" />
         <AlertDialog.Popup className="fixed overscroll-contain top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-6 shadow-overlay transition-[opacity,scale] duration-200 ease-out data-ending-style:scale-[0.96] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 data-ending-style:opacity-0 data-starting-style:scale-[0.96] data-starting-style:opacity-0">

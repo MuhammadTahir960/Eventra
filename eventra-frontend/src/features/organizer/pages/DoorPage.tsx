@@ -1,34 +1,110 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router-dom'
-import { FormField } from '@/components/FormField'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { Notice } from '@/components/Notice'
-import { PageHeader } from '@/components/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { EventNotFound } from '@/features/events/components/EventNotFound'
 import { useEvent } from '@/features/events/hooks'
 import { ApiError, errorMessage } from '@/lib/api-client'
+import { TIME_OF_DAY } from '@/lib/constants'
+import { formatDate } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
 import { usePageTitle } from '@/lib/use-page-title'
-import { useCheckIn } from '../api'
+import { cn } from '@/lib/utils'
+import { useCheckIn, useEventSales } from '../api'
+import { DoorCamera } from '../components/DoorCamera'
 
-// The code is shown too, so two refusals in a row still look different
-type Result = { code: string } & (
+type Result = { code: string; at: string } & (
   | { admitted: true; seat: string; name: string }
   | { admitted: false; reason: string }
 )
 
-// Staff type the code under the QR, or use a USB or Bluetooth scanner, which
-// types it and presses Enter. The server decides; this page only reports.
+const RECENT = 10
+// An admission clears itself; a refusal stays until staff tap, to show the guest
+const ADMITTED_MS = 4000
+
+function Mark({ admitted, size }: { admitted: boolean; size: number }) {
+  return (
+    <svg
+      aria-hidden
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={admitted ? 'm5 12 5 5 9-10' : 'M6 6l12 12M18 6 6 18'} />
+    </svg>
+  )
+}
+
+// Flame when admitted, ink when not. Full screen on phones, a card beside the
+// scanner on wide screens.
+function Outcome({ result, onNext }: { result: Result; onNext: () => void }) {
+  return (
+    <div
+      role={result.admitted ? 'status' : 'alert'}
+      className={cn(
+        'fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 p-8 text-center lg:static lg:z-auto lg:items-start lg:rounded-3xl lg:text-left',
+        result.admitted ? 'bg-flame text-ink' : 'ink-panel',
+      )}
+    >
+      <span
+        className={cn(
+          'flex size-24 items-center justify-center rounded-full lg:size-14',
+          result.admitted ? 'bg-ink text-flame' : 'border-4 border-current',
+        )}
+      >
+        <Mark admitted={result.admitted} size={44} />
+      </span>
+      <p className="font-display mt-2 text-[3.25rem] leading-[0.95] lg:text-[2.75rem]">
+        {result.admitted ? 'Admitted' : 'Not admitted'}
+      </p>
+      <p className="max-w-sm text-xl font-semibold">
+        {result.admitted ? result.seat : result.reason}
+      </p>
+      {result.admitted && result.name && (
+        <p className="text-lg">{result.name}</p>
+      )}
+      <p className="tabular text-sm opacity-80">{result.code}</p>
+      <Button
+        type="button"
+        onClick={onNext}
+        className={cn(
+          'mt-6 h-14 w-full max-w-sm rounded-full text-base lg:hidden',
+          result.admitted
+            ? 'bg-ink text-sand hover:bg-ink/90'
+            : 'bg-flame text-ink hover:bg-flame-hover',
+        )}
+      >
+        Scan next
+      </Button>
+    </div>
+  )
+}
+
+// Staff scan with the camera, type the code under the QR, or use a USB or
+// Bluetooth scanner (it types the code and presses Enter). The server decides.
 export function DoorPage() {
   const { id } = useParams()
   const event = useEvent(id)
   usePageTitle(event.data ? `Door: ${event.data.title}` : 'Door')
   const checkIn = useCheckIn(id ?? '')
+  const sales = useEventSales(id, true)
   const [code, setCode] = useState('')
   const [result, setResult] = useState<Result | null>(null)
+  const [recent, setRecent] = useState<Result[]>([])
   const input = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!result?.admitted) return
+    const timer = setTimeout(() => setResult(null), ADMITTED_MS)
+    return () => clearTimeout(timer)
+  }, [result])
 
   if (
     !isUuid(id) ||
@@ -43,25 +119,32 @@ export function DoorPage() {
     return <Notice tone="error">{event.error.message}</Notice>
   }
 
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    const scanned = code.trim()
+  function show(next: Result) {
+    setResult(next)
+    setRecent((list) => [next, ...list].slice(0, RECENT))
+    navigator.vibrate?.(next.admitted ? 80 : [80, 60, 80])
+  }
+
+  function check(raw: string) {
+    const scanned = raw.trim()
     if (!scanned || checkIn.isPending) return
+    const at = new Date().toISOString()
     checkIn.mutate(scanned, {
       onSuccess: (ticket) =>
-        setResult({
+        show({
           code: scanned,
+          at,
           admitted: true,
           seat: `${ticket.section}, row ${ticket.row_label}, seat ${ticket.seat_number}`,
           name: ticket.attendee_name,
         }),
       onError: (caught) =>
-        setResult({
+        show({
           code: scanned,
+          at,
           admitted: false,
           reason: errorMessage(caught, 'The ticket could not be checked.'),
         }),
-      // Ready for the next person straight away
       onSettled: () => {
         setCode('')
         input.current?.focus()
@@ -69,55 +152,123 @@ export function DoorPage() {
     })
   }
 
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    check(code)
+  }
+
+  const count = sales.data
+
   return (
-    <div className="flex max-w-xl flex-col gap-8">
-      <PageHeader
-        size="md"
-        title="Door"
-        description={`Check tickets in for ${event.data.title}. Each ticket gets in once.`}
-      />
-
-      <form
-        onSubmit={submit}
-        className="flex flex-col gap-3 sm:flex-row sm:items-end"
+    <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
+      <section
+        aria-label="Scan tickets"
+        className="ink-panel flex min-w-0 flex-col gap-5 rounded-3xl p-5 sm:p-6"
       >
-        <div className="flex-1">
-          <FormField id="door-code" label="Ticket code">
-            {(control) => (
-              <Input
-                {...control}
-                ref={input}
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                maxLength={32}
-                autoFocus
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-              />
-            )}
-          </FormField>
-        </div>
-        <Button type="submit" variant="ink" disabled={checkIn.isPending}>
-          {checkIn.isPending ? 'Checking…' : 'Check in'}
-        </Button>
-      </form>
+        <header className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="font-display text-[1.75rem] leading-tight">Door</h1>
+            <p className="text-sm text-muted-foreground">
+              {event.data.title}. Each ticket gets in once.
+            </p>
+          </div>
+          {count && (
+            <span className="tabular shrink-0 rounded-full bg-muted px-3 py-1.5 text-sm font-semibold lg:hidden">
+              {count.attended} / {count.tickets_kept} in
+            </span>
+          )}
+        </header>
 
-      {result &&
-        (result.admitted ? (
-          <Notice tone="success">
-            <strong className="block text-lg">Admitted: {result.code}</strong>
-            {result.seat}
-            {result.name && ` · ${result.name}`}
-          </Notice>
-        ) : (
-          <Notice tone="error">
-            <strong className="block text-lg">
-              Not admitted: {result.code}
-            </strong>
-            {result.reason}
-          </Notice>
-        ))}
+        <DoorCamera onCode={check} autoStart />
+
+        <form onSubmit={submit} className="flex gap-2">
+          <label htmlFor="door-code" className="sr-only">
+            Ticket code
+          </label>
+          <Input
+            id="door-code"
+            ref={input}
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="Or type the code"
+            maxLength={32}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            className="h-12 min-w-0 rounded-full px-5"
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            className="h-12 rounded-full px-5"
+            disabled={checkIn.isPending}
+          >
+            {checkIn.isPending ? 'Checking…' : 'Check in'}
+          </Button>
+        </form>
+      </section>
+
+      <div className="flex min-w-0 flex-col gap-6">
+        {count && (
+          <p className="hidden items-baseline gap-3 lg:flex">
+            <span className="font-display tabular text-[4rem] leading-none text-flame-text">
+              {count.attended}
+            </span>
+            <span className="text-lg font-semibold">
+              of {count.tickets_kept} checked in
+            </span>
+          </p>
+        )}
+
+        {result && (
+          <Outcome
+            result={result}
+            onNext={() => {
+              setResult(null)
+              input.current?.focus()
+            }}
+          />
+        )}
+
+        {recent.length > 0 && (
+          <section aria-labelledby="recent-title" className="flex flex-col">
+            <h2
+              id="recent-title"
+              className="mb-1.5 text-sm font-semibold text-muted-foreground"
+            >
+              Last scans on this device
+            </h2>
+            <ol>
+              {recent.map((scan) => (
+                <li
+                  key={`${scan.code}-${scan.at}`}
+                  className="flex items-center gap-3 border-t border-border py-2.5 text-sm"
+                >
+                  <span
+                    className={cn(
+                      'flex size-6 shrink-0 items-center justify-center rounded-full',
+                      scan.admitted ? 'bg-flame text-ink' : 'bg-ink text-sand',
+                    )}
+                  >
+                    <Mark admitted={scan.admitted} size={13} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="font-semibold">
+                      {scan.admitted ? 'Admitted' : 'Not admitted'}
+                    </span>{' '}
+                    <span className="text-muted-foreground">
+                      {scan.admitted ? scan.name : scan.reason}
+                    </span>
+                  </span>
+                  <span className="tabular text-muted-foreground">
+                    {formatDate(scan.at, TIME_OF_DAY)}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+      </div>
     </div>
   )
 }

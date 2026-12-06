@@ -6,14 +6,12 @@ import { StatusBadge } from '@/components/StatusBadge'
 import { TicketStub } from '@/components/TicketStub'
 import { ButtonLink } from '@/components/ui/button-link'
 import { useAuth } from '@/features/auth/auth-store'
-import { useLeagues } from '@/features/catalog/hooks'
 import { ApiError, errorMessage } from '@/lib/api-client'
 import { countryName, formatDateTimeLong, formatMoney } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
 import { toCents } from '@/lib/money'
 import { EventMedia } from '../components/EventMedia'
 import { useEvent, useTicketTiers } from '../hooks'
-import { useEventLookups } from '../lookups'
 import { BLOCKER_MESSAGE, EVENT_STATUS, bookingBlocker } from '../status'
 import type { TicketTier } from '../types'
 import { usePageTitle } from '@/lib/use-page-title'
@@ -33,9 +31,6 @@ export function EventDetailPage() {
   const { user } = useAuth()
   usePageTitle(event.data?.title)
   const tiers = useTicketTiers(id)
-  const { resolve } = useEventLookups(event.data ? [event.data] : undefined)
-  const isMatch = event.data?.event_type === 'sports_match'
-  const leagues = useLeagues(isMatch)
 
   // Malformed ids never reach the API; the query is disabled for them
   if (!isUuid(id)) return <EventNotFound />
@@ -74,9 +69,8 @@ export function EventDetailPage() {
   }
 
   const item = event.data
-  const refs = resolve(item)
-  const { venue, category, home, away } = refs
-  const league = item.league ? leagues.data?.get(item.league) : undefined
+  const { venue, category, league, home_team: home, away_team: away } = item
+  const isMatch = item.event_type === 'sports_match'
   const status = EVENT_STATUS[item.status]
   const blocker = bookingBlocker(item)
   const from = tiers.data ? lowestPrice(tiers.data) : null
@@ -91,7 +85,7 @@ export function EventDetailPage() {
     <article className="gutter mx-auto max-w-[1200px] pt-6 pb-24 lg:pb-0">
       <Link
         to="/events"
-        className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+        className="-my-3 inline-flex items-center gap-1.5 py-3 text-sm text-muted-foreground hover:text-foreground"
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} size={16} aria-hidden />
         All events
@@ -99,7 +93,6 @@ export function EventDetailPage() {
 
       <EventMedia
         event={item}
-        refs={refs}
         eager
         className="mt-4 aspect-[4/3] sm:aspect-[21/8]"
       />

@@ -8,6 +8,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
 from django.utils.text import slugify
+from django.utils.timezone import now
 
 from apps.common.constants import Roles
 from apps.common.models import SoftDeleteModel, UUIDBaseModel
@@ -26,7 +27,7 @@ class Event(SoftDeleteModel):
     class Status(models.TextChoices):
         PENDING_APPROVAL = "pending_approval", "Pending Approval"
         APPROVED = "approved", "Approved"
-        REJECTED = "rejected", "Rejected"
+        REJECTED = "rejected", "Sent back"
         CANCELLED = "cancelled", "Cancelled"
         COMPLETED = "completed", "Completed"
 
@@ -147,6 +148,10 @@ class Event(SoftDeleteModel):
     def currency(self) -> str | None:
         return self.venue.currency if self.venue_id else None
 
+    @property
+    def on_sale(self) -> bool:
+        return self.status == Event.Status.APPROVED and self.start_datetime > now()
+
     def clean(self):
         if self.payee_partner_id and self.organizer.role != Roles.ADMIN:
             raise ValidationError(
@@ -155,6 +160,10 @@ class Event(SoftDeleteModel):
 
     def local_time(self, moment):
         return moment.astimezone(ZoneInfo(self.time_zone))
+
+    def venue_date(self, moment, *, year=True) -> str:
+        local = self.local_time(moment)
+        return f"{local:%a} {local.day} {local:%b}" + (f" {local:%Y}" if year else "")
 
     def save(self, *args, **kwargs):
         is_new = self._state.adding

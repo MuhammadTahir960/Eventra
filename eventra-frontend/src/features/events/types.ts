@@ -1,26 +1,34 @@
+import type { Category, League, Team, Venue } from '@/features/catalog/types'
+
 export type EventType = 'general' | 'sports_match'
 
 export type EventStatus =
   'pending_approval' | 'approved' | 'rejected' | 'cancelled' | 'completed'
 
-// Shape of the backend's EventSerializer. Relations are bare IDs: names and
-// photos come from the catalog lists. `rejection_reason` is only sent to the
-// event's own organizer and to admins.
+// Shape of the backend's EventSerializer. Venue, category, league and teams
+// come back whole (they are written as ids); organizer is an id.
+// `rejection_reason` is only sent to the event's own organizer and to admins.
 export interface EventItem {
   id: string
   organizer: string
-  venue: string | null
-  category: string | null
-  league: string | null
-  home_team: string | null
-  away_team: string | null
+  venue: Venue | null
+  category: Category | null
+  league: League | null
+  home_team: Team | null
+  away_team: Team | null
   title: string
   // Used only for the seat-map WebSocket URL; pages are addressed by `id`
   slug: string
   description: string
   event_type: EventType
   status: EventStatus
+  // Only for the event's organizer and admins
   rejection_reason?: string
+  organizer_name?: string
+  // Workspace lists only: tickets people hold (valid or used)
+  tickets_held?: number | null
+  sent_back_at?: string | null
+  door_opens_at?: string
   is_seated: boolean
   max_tickets_per_buyer: number
   // Instants (UTC). Shown, and written, as the wall-clock time in `time_zone`

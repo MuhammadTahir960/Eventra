@@ -167,6 +167,7 @@ _AVATAR_ASSET_KEYS = {
 
 class UserSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
     avatar = serializers.SerializerMethodField()
+    full_name = serializers.CharField(read_only=True)
     payout_account = PayoutAccountSerializer(required=False)
 
     class Meta:
@@ -177,6 +178,7 @@ class UserSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
             "role",
             "first_name",
             "last_name",
+            "full_name",
             "gender",
             "avatar",
             "payout_account",
@@ -188,14 +190,6 @@ class UserSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
 
     def get_avatar(self, obj) -> str | None:
         return _AVATAR_ASSET_KEYS.get(obj.gender)
-
-    def to_representation(self, instance):
-        data = super().to_representation(instance)
-        account = getattr(instance, "payout_account", None)
-        data["payout_account"] = (
-            PayoutAccountSerializer(account).data if account else None
-        )
-        return data
 
     def update(self, instance, validated_data):
         changes = validated_data.pop("payout_account", None)

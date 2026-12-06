@@ -9,9 +9,7 @@ export interface EventSeat {
   seat_number: number
   ticket_tier: string
   tier_name: string
-  // A JSON number from this endpoint (45.0), unlike the decimal strings
-  // elsewhere; only use it through lib/money and formatMoney
-  price: string | number
+  price: string
   status: SeatStatus
 }
 

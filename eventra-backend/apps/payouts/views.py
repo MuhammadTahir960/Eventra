@@ -2,22 +2,23 @@ from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.common.permissions import IsAdmin, IsEventOwnerStrict, IsOrganizer
+from apps.common.permissions import IsAdmin, IsOrganizer, IsOwnerOrAdmin
 from apps.events.models import Event
 
 from . import account_numbers
+from .filters import AwaitingPayoutFilterSet, SoldTicketFilterSet
 from .models import OrganizerPayout, Partner
 from .serializers import (
     AwaitingPayoutSerializer,
     EventSalesSerializer,
     OrganizerPayoutSerializer,
     PartnerSerializer,
+    TicketSaleSerializer,
 )
 from .services import (
     PAYEE_RELATED,
-    PayoutNotAvailableError,
-    PayoutNotSettleableError,
     awaiting_payout,
+    event_tickets,
     get_event_sales,
     pay_out_event,
     request_payout_settlement,
@@ -26,8 +27,9 @@ from .services import (
 _PAYOUT_RELATED = ("event__venue", *(f"event__{path}" for path in PAYEE_RELATED))
 
 
-class OrganizerEventSalesView(APIView):
-    permission_classes = [permissions.IsAuthenticated, IsEventOwnerStrict]
+class EventSalesView(APIView):
+    permission_classes = [IsOwnerOrAdmin]
+    owner_field = "organizer_id"
 
     def get(self, request, event_id):
         event = generics.get_object_or_404(Event.all_objects, pk=event_id)
@@ -35,6 +37,20 @@ class OrganizerEventSalesView(APIView):
 
         sales = get_event_sales(event)
         return Response(EventSalesSerializer(sales).data)
+
+
+class EventSoldTicketListView(generics.ListAPIView):
+    serializer_class = TicketSaleSerializer
+    permission_classes = [IsOwnerOrAdmin]
+    owner_field = "organizer_id"
+    filterset_class = SoldTicketFilterSet
+
+    def get_queryset(self):
+        event = generics.get_object_or_404(
+            Event.all_objects, pk=self.kwargs["event_id"]
+        )
+        self.check_object_permissions(self.request, event)
+        return event_tickets(event)
 
 
 class OrganizerPayoutListView(generics.ListAPIView):
@@ -62,10 +78,7 @@ class AdminPayoutSettleView(APIView):
     def post(self, request, payout_id):
         payout = generics.get_object_or_404(OrganizerPayout, pk=payout_id)
 
-        try:
-            payout = request_payout_settlement(payout)
-        except PayoutNotSettleableError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        payout = request_payout_settlement(payout, actor=request.user)
 
         return Response(
             OrganizerPayoutSerializer(payout).data, status=status.HTTP_202_ACCEPTED
@@ -75,6 +88,7 @@ class AdminPayoutSettleView(APIView):
 class AdminPayoutReadyListView(generics.ListAPIView):
     serializer_class = AwaitingPayoutSerializer
     permission_classes = [permissions.IsAuthenticated, IsAdmin]
+    filterset_class = AwaitingPayoutFilterSet
 
     def get_queryset(self):
         return awaiting_payout(Event.all_objects.all())
@@ -83,6 +97,7 @@ class AdminPayoutReadyListView(generics.ListAPIView):
 class OrganizerPayoutUpcomingListView(generics.ListAPIView):
     serializer_class = AwaitingPayoutSerializer
     permission_classes = [permissions.IsAuthenticated, IsOrganizer]
+    filterset_class = AwaitingPayoutFilterSet
 
     def get_queryset(self):
         return awaiting_payout(
@@ -96,10 +111,7 @@ class AdminEventPayOutView(APIView):
     def post(self, request, event_id):
         event = generics.get_object_or_404(Event.all_objects, pk=event_id)
 
-        try:
-            payout = pay_out_event(event)
-        except PayoutNotAvailableError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        payout = pay_out_event(event, actor=request.user)
 
         return Response(
             OrganizerPayoutSerializer(payout).data, status=status.HTTP_201_CREATED

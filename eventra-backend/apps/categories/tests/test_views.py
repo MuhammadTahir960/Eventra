@@ -5,18 +5,12 @@ from rest_framework import status
 
 from apps.common.constants import Roles
 from apps.users.factories import UserFactory
-from tests.helpers import auth_client, results
+from tests.helpers import auth_client, category_payload, results
 
 from ..factories import CategoryFactory
 from ..models import Category
 
 pytestmark = pytest.mark.django_db
-
-
-def _payload(**overrides):
-    payload = {"name": "New Category", "icon": "music", "sort_order": 0}
-    payload.update(overrides)
-    return payload
 
 
 # ==================================================
@@ -63,30 +57,30 @@ class TestCreateCategory:
 
     def test_admin_can_create(self, admin_user):
         client = auth_client(admin_user)
-        response = client.post(self.url, _payload())
+        response = client.post(self.url, category_payload())
         assert response.status_code == status.HTTP_201_CREATED
         assert Category.objects.filter(name="New Category").exists()
 
     def test_anonymous_cannot_create(self, api_client):
-        response = api_client.post(self.url, _payload())
+        response = api_client.post(self.url, category_payload())
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
     @pytest.mark.parametrize("role", [Roles.ATTENDEE, Roles.ORGANIZER])
     def test_non_admin_cannot_create(self, role):
         user = UserFactory(role=role)
         client = auth_client(user)
-        response = client.post(self.url, _payload())
+        response = client.post(self.url, category_payload())
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_duplicate_name_rejected(self, admin_user):
         CategoryFactory(name="Music")
         client = auth_client(admin_user)
-        response = client.post(self.url, _payload(name="Music"))
+        response = client.post(self.url, category_payload(name="Music"))
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_blank_name_rejected(self, admin_user):
         client = auth_client(admin_user)
-        response = client.post(self.url, _payload(name=""))
+        response = client.post(self.url, category_payload(name=""))
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
 
@@ -127,7 +121,7 @@ class TestUpdateCategory:
     def test_put_is_not_allowed_even_for_admin(self, admin_user):
         category = CategoryFactory(name="Old Name")
         client = auth_client(admin_user)
-        response = client.put(f"/categories/{category.pk}/", _payload())
+        response = client.put(f"/categories/{category.pk}/", category_payload())
         assert response.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
 
 

@@ -21,7 +21,7 @@ from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
 from apps.venues.factories import SeatFactory, VenueFactory
-from tests.helpers import race
+from tests.helpers import auth_client, race
 
 from ..constants import MAX_ACTIVE_SEATS_PER_USER
 from ..factories import EventSeatFactory, SeatHoldFactory
@@ -505,8 +505,7 @@ class TestHoldLimits:
         user = UserFactory()
         event = EventFactory(status=Event.Status.APPROVED, max_tickets_per_buyer=1)
         seats = [_seat(event), _seat(event)]
-        client = APIClient()
-        client.force_authenticate(user)
+        client = auth_client(user)
 
         response = client.post(
             f"/events/{event.id}/seats/hold/",
@@ -553,6 +552,18 @@ class TestHoldLimits:
         Event.objects.filter(id=event.id).update(
             start_datetime=timezone.now() - timedelta(hours=5),
             end_datetime=timezone.now() - timedelta(hours=1),
+        )
+        event.refresh_from_db()
+        seat = _seat(event)
+
+        with pytest.raises(EventNotHoldableError):
+            hold_seats(event=event, seat_ids=[seat.id], user=UserFactory())
+
+    def test_cannot_hold_seats_once_the_event_has_started(self):
+        event = EventFactory(status=Event.Status.APPROVED)
+        Event.objects.filter(id=event.id).update(
+            start_datetime=timezone.now() - timedelta(minutes=5),
+            end_datetime=timezone.now() + timedelta(hours=2),
         )
         event.refresh_from_db()
         seat = _seat(event)

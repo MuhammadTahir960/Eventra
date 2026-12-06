@@ -6,11 +6,12 @@ import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { ApiError, errorMessage } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
+import { plural } from '@/lib/format'
 import { EventCard, EventCardSkeleton } from '../components/EventCard'
 import { EventFiltersBar } from '../components/EventFiltersBar'
 import { parseFilters, toSearchParams, type EventFilters } from '../filters'
 import { useEventLocations, useEvents } from '../hooks'
-import { bySoonest, useEventLookups } from '../lookups'
+import { useCategories } from '@/features/catalog/hooks'
 import { usePageTitle } from '@/lib/use-page-title'
 
 export function EventsPage() {
@@ -20,14 +21,11 @@ export function EventsPage() {
 
   const events = useEvents(filters)
   const results = events.data?.results
-  const { resolve, categories } = useEventLookups(results)
+  const categories = useCategories()
   const locations = useEventLocations()
 
-  // Upcoming reads soonest first; past keeps the API's newest-first order
-  const ordered = useMemo(() => {
-    if (!results) return []
-    return filters.when === 'past' ? results : [...results].sort(bySoonest)
-  }, [results, filters.when])
+  // The API orders them: soonest first ahead, newest first behind
+  const ordered = useMemo(() => results ?? [], [results])
 
   function updateFilters(changes: Partial<EventFilters>) {
     // Any filter change goes back to page 1; paging changes keep their page
@@ -44,9 +42,7 @@ export function EventsPage() {
       <PageHeader
         title={filters.when === 'past' ? 'Past events' : 'Events'}
         description={
-          events.data
-            ? `${events.data.count.toLocaleString()} ${events.data.count === 1 ? 'event' : 'events'}`
-            : undefined
+          events.data ? plural(events.data.count, 'event') : undefined
         }
       />
 
@@ -104,7 +100,7 @@ export function EventsPage() {
             )}
           >
             {ordered.map((item) => (
-              <EventCard key={item.id} event={item} refs={resolve(item)} />
+              <EventCard key={item.id} event={item} />
             ))}
           </div>
           <Pagination
