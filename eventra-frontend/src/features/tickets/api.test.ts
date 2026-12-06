@@ -43,10 +43,14 @@ describe('canReturnFree', () => {
     expect(canReturnFree(event('approved', null), start)).toBe(false)
   })
 
-  it.each(['cancelled', 'completed', 'pending_approval'] as const)(
-    'is not offered once the event is %s',
+  it('is not offered once the event is cancelled', () => {
+    expect(canReturnFree(event('cancelled', null), start - HOUR)).toBe(false)
+  })
+
+  it.each(['pending_approval', 'rejected'] as const)(
+    'is offered while the event is %s',
     (status) => {
-      expect(canReturnFree(event(status, null), start - HOUR)).toBe(false)
+      expect(canReturnFree(event(status, null), start - HOUR)).toBe(true)
     },
   )
 })

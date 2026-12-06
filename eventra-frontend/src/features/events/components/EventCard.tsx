@@ -1,9 +1,9 @@
 import { Link } from 'react-router-dom'
 import { StatusBadge } from '@/components/StatusBadge'
 import { formatDateTime } from '@/lib/format'
+import { usePrefetchEvent } from '../hooks'
 import { EVENT_STATUS } from '../status'
 import type { EventItem } from '../types'
-import type { EventRefs } from '../lookups'
 import { EventMedia } from './EventMedia'
 import { PostponedFrom } from './PostponedFrom'
 
@@ -11,20 +11,19 @@ import { PostponedFrom } from './PostponedFrom'
 // stretched ::after, so keyboard and screen reader users get one stop.
 export function EventCard({
   event,
-  refs,
   heading: Heading = 'h2',
 }: {
   event: EventItem
-  refs: EventRefs
   // One level below the heading the grid sits under
   heading?: 'h2' | 'h3'
 }) {
   const status = EVENT_STATUS[event.status]
-  const { venue } = refs
+  const { venue } = event
+  const prefetch = usePrefetchEvent()
 
   return (
     <article className="group relative flex min-w-0 flex-col gap-3">
-      <EventMedia event={event} refs={refs} className="aspect-[4/3]" />
+      <EventMedia event={event} className="aspect-[4/3]" />
 
       <div className="flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -44,6 +43,8 @@ export function EventCard({
           <Link
             to={`/events/${event.id}`}
             title={event.title}
+            onPointerEnter={() => prefetch(event.id)}
+            onFocus={() => prefetch(event.id)}
             className="decoration-1 underline-offset-4 outline-none group-hover:underline after:absolute after:inset-0 after:rounded-lg focus-visible:after:outline-2 focus-visible:after:outline-offset-4 focus-visible:after:outline-ring"
           >
             {event.title}

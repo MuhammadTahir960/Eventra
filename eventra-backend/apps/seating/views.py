@@ -13,17 +13,6 @@ from .serializers import (
     SeatHoldRequestSerializer,
 )
 from .services import (
-    AlreadyInstantiatedError,
-    EmptySeatSelectionError,
-    EventNotHoldableError,
-    NotSeatedEventError,
-    SeatLockConflictError,
-    SeatsNotFoundError,
-    SeatsUnavailableError,
-    TicketLimitReachedError,
-    TooManyActiveSeatsError,
-    TooManySeatsError,
-    UncoveredSectionsError,
     hold_seats,
     instantiate_event_seats,
 )
@@ -47,17 +36,7 @@ class EventSeatInstantiateView(APIView):
         event = get_visible_event_or_404(request.user, event_id)
         self.check_object_permissions(request, event)
 
-        try:
-            created = instantiate_event_seats(event)
-        except NotSeatedEventError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        except UncoveredSectionsError as exc:
-            return Response(
-                {"detail": str(exc), "sections": exc.sections},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        except AlreadyInstantiatedError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        created = instantiate_event_seats(event)
 
         return Response(
             EventSeatSerializer(created, many=True).data,
@@ -77,32 +56,11 @@ class EventSeatHoldView(APIView):
 
         release_pending_bookings_for_event(user=request.user, event=event)
 
-        try:
-            group_id, expires_at, held_seats = hold_seats(
-                event=event,
-                seat_ids=payload_serializer.validated_data["seat_ids"],
-                user=request.user,
-            )
-        except (EmptySeatSelectionError, TooManySeatsError, NotSeatedEventError) as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        except SeatsNotFoundError as exc:
-            return Response(
-                {"detail": str(exc), "seat_ids": exc.seat_ids},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        except EventNotHoldableError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        except SeatsUnavailableError as exc:
-            return Response(
-                {"detail": str(exc), "seat_ids": exc.seat_ids},
-                status=status.HTTP_409_CONFLICT,
-            )
-        except (
-            SeatLockConflictError,
-            TooManyActiveSeatsError,
-            TicketLimitReachedError,
-        ) as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        group_id, expires_at, held_seats = hold_seats(
+            event=event,
+            seat_ids=payload_serializer.validated_data["seat_ids"],
+            user=request.user,
+        )
 
         return Response(
             {

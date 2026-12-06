@@ -11,6 +11,10 @@ from .constants import EMAIL_REVIEW_LINE, EMAIL_TAGLINE
 LOGO_PNG = (Path(__file__).parent / "assets" / "eventra-logo-on-ink.png").read_bytes()
 
 
+def greeting_name(user) -> str:
+    return user.first_name or user.email
+
+
 def build_email(
     to: str,
     subject: str,

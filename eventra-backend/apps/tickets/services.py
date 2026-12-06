@@ -1,23 +1,41 @@
 import base64
-import html
+from datetime import timedelta
 from io import BytesIO
 
 import qrcode
 import weasyprint
 from django.core.cache import cache
 from django.db import transaction
+from django.template.loader import render_to_string
+from django.utils import timezone
+
+from apps.common.exceptions import ConflictError
+from apps.events.models import Event
 
 from .models import Ticket
 
 TICKET_PDF_CACHE_TTL_SECONDS = 600
+CHECK_IN_OPENS_BEFORE = timedelta(hours=4)
 
 
-class TicketAlreadyUsedError(Exception):
-    """Raised when a valid-status check finds the ticket already used."""
+class TicketAlreadyUsedError(ConflictError):
+    pass
 
 
-class TicketNotValidError(Exception):
-    """Raised when a valid-status check finds the ticket cancelled."""
+class TicketNotValidError(ConflictError):
+    pass
+
+
+class CheckInClosedError(ConflictError):
+    pass
+
+
+def door_opens_at(event):
+    return event.start_datetime - CHECK_IN_OPENS_BEFORE
+
+
+def _at_venue(event, moment) -> str:
+    return f"{event.venue_date(moment, year=False)}, {event.local_time(moment):%H:%M}"
 
 
 def render_ticket_pdf(ticket: Ticket) -> bytes:
@@ -28,43 +46,16 @@ def render_ticket_pdf(ticket: Ticket) -> bytes:
     ).decode("ascii")
 
     event = ticket.event_seat.event
-    seat = ticket.event_seat.seat
-
-    event_title = html.escape(event.title)
-    attendee_name = html.escape(ticket.attendee_name) if ticket.attendee_name else ""
-    seat_location = html.escape(
-        f"{seat.section} · Row {seat.row_label} · Seat {seat.seat_number}"
+    ticket_html = render_to_string(
+        "tickets/ticket.html",
+        {
+            "ticket": ticket,
+            "event": event,
+            "seat": ticket.event_seat.seat,
+            "starts": f"{event.local_time(event.start_datetime):%A, %B %d, %Y — %I:%M %p %Z}",
+            "qr_data_uri": qr_data_uri,
+        },
     )
-    ticket_code = html.escape(ticket.ticket_code)
-    status_label = html.escape(ticket.get_status_display())
-
-    ticket_html = f"""
-    <html>
-      <head>
-        <style>
-          body {{ font-family: sans-serif; padding: 32px; }}
-          .ticket {{ border: 2px solid #333; border-radius: 8px; padding: 24px; max-width: 480px; }}
-          h1 {{ font-size: 20px; margin: 0 0 4px 0; }}
-          .meta {{ color: #555; margin: 2px 0; }}
-          .code {{ font-family: monospace; font-size: 15px; letter-spacing: 1px; margin: 4px 0 0; }}
-          .code-label {{ color: #555; font-size: 11px; margin: 12px 0 0; }}
-          img {{ margin-top: 16px; }}
-        </style>
-      </head>
-      <body>
-        <div class="ticket">
-          <h1>{event_title}</h1>
-          <p class="meta">{event.local_time(event.start_datetime):%A, %B %d, %Y — %I:%M %p %Z}</p>
-          <p class="meta">{seat_location}</p>
-          {f'<p class="meta">Attendee: {attendee_name}</p>' if attendee_name else ""}
-          <p class="meta">Status: {status_label}</p>
-          <img src="{qr_data_uri}" width="160" height="160" alt="QR code" />
-          <p class="code-label">Ticket code</p>
-          <p class="code">{ticket_code}</p>
-        </div>
-      </body>
-    </html>
-    """
     return weasyprint.HTML(string=ticket_html).write_pdf()
 
 
@@ -92,18 +83,33 @@ def validate_ticket(*, ticket: Ticket) -> Ticket:
     with transaction.atomic():
         locked_ticket = (
             Ticket.objects.select_for_update(of=("self",))
-            .select_related("event_seat__event", "event_seat__seat", "booking__user")
+            .select_related(
+                "event_seat__event__venue", "event_seat__seat", "booking__user"
+            )
             .get(pk=ticket.pk)
         )
+        event = locked_ticket.event_seat.event
+        now = timezone.now()
 
         if locked_ticket.status == Ticket.Status.USED:
-            raise TicketAlreadyUsedError("Ticket already used")
+            raise TicketAlreadyUsedError(
+                f"Already checked in on {_at_venue(event, locked_ticket.used_at)}."
+                if locked_ticket.used_at
+                else "Already checked in."
+            )
         if locked_ticket.status != Ticket.Status.VALID:
             raise TicketNotValidError(
                 "This ticket isn't valid: it was cancelled or never paid for."
             )
 
+        if event.status == Event.Status.COMPLETED:
+            raise CheckInClosedError("This event has ended, so check-in is closed.")
+        opens = door_opens_at(event)
+        if now < opens:
+            raise CheckInClosedError(f"Check-in opens on {_at_venue(event, opens)}.")
+
         locked_ticket.status = Ticket.Status.USED
-        locked_ticket.save(update_fields=["status", "updated_at"])
+        locked_ticket.used_at = now
+        locked_ticket.save(update_fields=["status", "used_at", "updated_at"])
 
     return locked_ticket

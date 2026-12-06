@@ -1,28 +1,28 @@
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
+from apps.common.exceptions import ConflictError
 from apps.seating.models import EventSeat
 
 from .models import Seat, Venue, VenueRequest
 
 
-class DuplicateSeatError(Exception):
-    """Raised when a bulk seat-template payload collides with existing seats for this venue."""
+class DuplicateSeatError(ConflictError):
+    pass
 
 
-class SeatTemplateExistsError(Exception):
-    """Raised when a venue already has a seat template and the caller isn't allowed to modify it."""
+class SeatTemplateExistsError(ConflictError):
+    pass
 
 
-class CapacityExceededError(Exception):
-    """Raised when a payload would put the venue's seat count over its declared capacity."""
+class CapacityExceededError(ConflictError):
+    pass
 
 
-class SeatTemplateInUseError(Exception):
-    """
-    Raised when a reseed (?hard reseed via allow_reseed=True) is attempted, but one or more of
-    the venue's existing seats already has event_seats instantiated against it.
-    """
+class SeatTemplateInUseError(ConflictError):
+    pass
 
 
 @transaction.atomic
@@ -78,12 +78,14 @@ def bulk_create_seat_template(
         ) from exc
 
 
-class VenueRequestNotPendingError(Exception):
-    """Raised when reject/fulfil is attempted on a request no longer pending."""
+class VenueRequestNotPendingError(ConflictError):
+    pass
 
 
 @transaction.atomic
-def _review(venue_request: VenueRequest, status, verb: str, **fields) -> VenueRequest:
+def _review(
+    venue_request: VenueRequest, status, verb: str, *, actor, action, **fields
+) -> VenueRequest:
     venue_request.refresh_from_db(
         from_queryset=VenueRequest.objects.select_for_update()
     )
@@ -97,14 +99,35 @@ def _review(venue_request: VenueRequest, status, verb: str, **fields) -> VenueRe
     venue_request.status = status
     venue_request.reviewed_at = timezone.now()
     venue_request.save(update_fields=["status", "reviewed_at", *fields])
+    record(
+        actor=actor,
+        action=action,
+        target=venue_request,
+        person=venue_request.requested_by,
+        city=venue_request.city,
+        note=fields.get("admin_notes", ""),
+    )
     return venue_request
 
 
-def reject_venue_request(venue_request: VenueRequest, admin_notes: str) -> VenueRequest:
+def reject_venue_request(
+    venue_request: VenueRequest, admin_notes: str, *, actor
+) -> VenueRequest:
     return _review(
-        venue_request, VenueRequest.Status.REJECTED, "rejected", admin_notes=admin_notes
+        venue_request,
+        VenueRequest.Status.REJECTED,
+        "rejected",
+        actor=actor,
+        action=AuditEntry.Action.TURNED_DOWN_VENUE_REQUEST,
+        admin_notes=admin_notes,
     )
 
 
-def fulfil_venue_request(venue_request: VenueRequest) -> VenueRequest:
-    return _review(venue_request, VenueRequest.Status.FULFILLED, "fulfilled")
+def fulfil_venue_request(venue_request: VenueRequest, *, actor) -> VenueRequest:
+    return _review(
+        venue_request,
+        VenueRequest.Status.FULFILLED,
+        "fulfilled",
+        actor=actor,
+        action=AuditEntry.Action.FULFILLED_VENUE_REQUEST,
+    )

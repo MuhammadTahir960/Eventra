@@ -1,7 +1,7 @@
 import { apiFetch, ApiError } from '@/lib/api-client'
 import type { Country } from '@/features/catalog/types'
 import type { EventItem, TicketTier } from '@/features/events/types'
-import { HOUR_MS } from '@/lib/constants'
+import { DAY_MS, HOUR_MS } from '@/lib/constants'
 import {
   MAX_LEAD_DAYS,
   MAX_LENGTH_DAYS,
@@ -65,6 +65,61 @@ export function isDisplayName(value: string): boolean {
   )
 }
 
+export type EventDetails = Pick<
+  EventDraft,
+  'title' | 'description' | 'categoryId' | 'start' | 'end' | 'maxTickets'
+>
+
+// The event's own fields, shared by the create and edit forms
+export function validateDetails(
+  values: EventDetails,
+  now: Date,
+  noticeHours: number,
+): DraftErrors {
+  const errors: DraftErrors = {}
+
+  const title = values.title.trim()
+  if (!title) errors.title = 'Enter a title.'
+  else if (title.length > 100) errors.title = 'Use 100 characters or fewer.'
+
+  if (!values.categoryId) errors.category = 'Choose a category.'
+
+  const description = values.description.trim()
+  if (!description) errors.description = 'Describe the event.'
+  else if (description.length > 5000) {
+    errors.description = 'Use 5000 characters or fewer.'
+  }
+
+  const start = values.start ? new Date(values.start) : null
+  const end = values.end ? new Date(values.end) : null
+  if (!start || Number.isNaN(start.getTime()))
+    errors.start = 'Choose a start time.'
+  else if (start <= now) errors.start = 'The start time must be in the future.'
+  else if (start.getTime() < now.getTime() + noticeHours * HOUR_MS)
+    errors.start = `The event must start at least ${noticeHours} hours from now, so it can be reviewed in time.`
+  else if (start.getTime() > now.getTime() + MAX_LEAD_DAYS * DAY_MS)
+    errors.start = 'An event can start at most 2 years from now.'
+  if (!end || Number.isNaN(end.getTime())) errors.end = 'Choose an end time.'
+  else if (start && !Number.isNaN(start.getTime()) && end <= start) {
+    errors.end = 'The end time must be after the start.'
+  } else if (
+    start &&
+    end.getTime() - start.getTime() > MAX_LENGTH_DAYS * DAY_MS
+  ) {
+    errors.end = `An event can last at most ${MAX_LENGTH_DAYS} days.`
+  }
+
+  const maxTickets = Number(values.maxTickets)
+  if (
+    !Number.isInteger(maxTickets) ||
+    maxTickets < 1 ||
+    maxTickets > MAX_TICKETS_PER_BUYER
+  )
+    errors.maxTickets = `Enter a whole number from 1 to ${MAX_TICKETS_PER_BUYER}.`
+
+  return errors
+}
+
 // `limits`: the venue's currency and its paid price range (from /countries/).
 // `noticeHours`: organizers need 24h so an admin can review the event in time
 export function validateDraft(
@@ -75,38 +130,7 @@ export function validateDraft(
   now: Date = new Date(),
   noticeHours = 0,
 ): DraftErrors {
-  const errors: DraftErrors = {}
-
-  const title = draft.title.trim()
-  if (!title) errors.title = 'Enter a title.'
-  else if (title.length > 100) errors.title = 'Use 100 characters or fewer.'
-
-  if (!draft.categoryId) errors.category = 'Choose a category.'
-
-  const description = draft.description.trim()
-  if (!description) errors.description = 'Describe the event.'
-  else if (description.length > 5000) {
-    errors.description = 'Use 5000 characters or fewer.'
-  }
-
-  const start = draft.start ? new Date(draft.start) : null
-  const end = draft.end ? new Date(draft.end) : null
-  if (!start || Number.isNaN(start.getTime()))
-    errors.start = 'Choose a start time.'
-  else if (start <= now) errors.start = 'The start time must be in the future.'
-  else if (start.getTime() < now.getTime() + noticeHours * HOUR_MS)
-    errors.start = `The event must start at least ${noticeHours} hours from now, so it can be reviewed in time.`
-  else if (start.getTime() > now.getTime() + MAX_LEAD_DAYS * 24 * HOUR_MS)
-    errors.start = 'An event can start at most 2 years from now.'
-  if (!end || Number.isNaN(end.getTime())) errors.end = 'Choose an end time.'
-  else if (start && !Number.isNaN(start.getTime()) && end <= start) {
-    errors.end = 'The end time must be after the start.'
-  } else if (
-    start &&
-    end.getTime() - start.getTime() > MAX_LENGTH_DAYS * 24 * HOUR_MS
-  ) {
-    errors.end = `An event can last at most ${MAX_LENGTH_DAYS} days.`
-  }
+  const errors = validateDetails(draft, now, noticeHours)
 
   if (draft.match) {
     if (!draft.match.homeTeamId) errors.home_team = 'Choose the home team.'
@@ -115,14 +139,6 @@ export function validateDraft(
       errors.away_team = 'Pick two different teams.'
     }
   }
-
-  const maxTickets = Number(draft.maxTickets)
-  if (
-    !Number.isInteger(maxTickets) ||
-    maxTickets < 1 ||
-    maxTickets > MAX_TICKETS_PER_BUYER
-  )
-    errors.maxTickets = `Enter a whole number from 1 to ${MAX_TICKETS_PER_BUYER}.`
 
   if (draft.tiers.length === 0) errors.tiers = 'Add at least one ticket tier.'
 

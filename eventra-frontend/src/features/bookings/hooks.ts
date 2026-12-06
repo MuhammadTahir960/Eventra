@@ -56,6 +56,26 @@ export function useTimeLeft(deadline: Date | null): number {
   return deadline ? Math.max(0, deadline.getTime() - now) : 0
 }
 
+// True once `deadline` has passed. One timer, so the caller re-renders when
+// it flips, not every second.
+export function useHasPassed(deadline: Date | null): boolean {
+  const [passed, setPassed] = useState<Date | null>(null)
+  useEffect(() => {
+    if (!deadline) return
+    const timer = setTimeout(
+      () => setPassed(deadline),
+      Math.max(0, deadline.getTime() - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [deadline])
+  // A deadline already gone when the page opened counts from the first render,
+  // before the timer has fired
+  const [openedAt] = useState(() => Date.now())
+  return (
+    deadline !== null && (passed === deadline || deadline.getTime() <= openedAt)
+  )
+}
+
 export function formatCountdown(ms: number): string {
   const total = Math.ceil(ms / 1_000)
   const minutes = Math.floor(total / 60)

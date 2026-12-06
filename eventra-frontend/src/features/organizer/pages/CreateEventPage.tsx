@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ErrorSummary, type ErrorItem } from '@/components/ErrorSummary'
 import { FormField } from '@/components/FormField'
 import { Notice } from '@/components/Notice'
+import { Steps } from '@/components/Steps'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { Input } from '@/components/ui/input'
@@ -21,7 +22,14 @@ import { VenueMapPreview } from '@/features/seating/components/VenueMapPreview'
 import { useVenueTemplate } from '@/features/seating/hooks'
 import { summarizeSections } from '@/features/seating/layout/summary'
 import { ApiError, errorMessage, firstFieldErrors } from '@/lib/api-client'
-import { countryName, nowAt, toLocalInput } from '@/lib/format'
+import {
+  countryName,
+  formatMoney,
+  nowAt,
+  formatAsTyped,
+  toLocalInput,
+} from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { isUuid } from '@/lib/ids'
 import { TierEditor } from '../components/TierEditor'
 import {
@@ -36,16 +44,17 @@ import {
   type EventDraft,
   type TierDraft,
 } from '../create-event'
-import { MAX_TIERS, tierColor } from '../tier-colors'
-import { DEFAULT_TICKETS_PER_BUYER, MAX_TICKETS_PER_BUYER } from '../constants'
+import { MAX_TIERS, tierColor } from '@/lib/tier-colors'
+import {
+  CREATE_EVENT_STEPS,
+  CREATE_STAGE_LABEL,
+  DEFAULT_TICKETS_PER_BUYER,
+  DETAILS_STEP_FIELDS,
+  EVENT_SERVER_FIELD,
+  MAX_TICKETS_PER_BUYER,
+  ORGANIZER_NOTICE_HOURS,
+} from '../constants'
 import { usePageTitle } from '@/lib/use-page-title'
-
-const STEP_LABEL = {
-  event: 'creating the event',
-  tiers: 'adding the ticket tiers',
-  sections: 'assigning sections to tiers',
-  seats: 'generating the seats',
-} as const
 
 // Where each validation message lives on the page, for the error summary
 function fieldIdFor(key: string): string {
@@ -64,17 +73,7 @@ function fieldIdFor(key: string): string {
   return fixed[key] ?? key
 }
 
-// Backend field names -> this form's field names
-const SERVER_FIELD: Record<string, string> = {
-  title: 'title',
-  description: 'description',
-  max_tickets_per_buyer: 'maxTickets',
-  category: 'category',
-  start_datetime: 'start',
-  end_datetime: 'end',
-  home_team: 'home_team',
-  away_team: 'away_team',
-}
+const stepOf = (key: string) => (DETAILS_STEP_FIELDS.has(key) ? 1 : 2)
 
 function blankDraft(): EventDraft {
   return {
@@ -120,6 +119,8 @@ export function CreateEventPage() {
   const progress = useRef<CreateProgress>(emptyProgress())
   // True once the event exists on the server; the form is then locked
   const [created, setCreated] = useState(false)
+  const [step, setStep] = useState(0)
+  const [reached, setReached] = useState(0)
   // Shown on the "Event created" screen; the progress ref is only for retries
   const [createdEvent, setCreatedEvent] = useState<{
     id: string
@@ -253,11 +254,12 @@ export function CreateEventPage() {
       ) {
         const server = firstFieldErrors(inner)
         const serverErrors: DraftErrors = {}
-        for (const [backend, field] of Object.entries(SERVER_FIELD)) {
+        for (const [backend, field] of Object.entries(EVENT_SERVER_FIELD)) {
           if (server[backend]) serverErrors[field] = server[backend]
         }
         if (Object.keys(serverErrors).length > 0) {
           setErrors(serverErrors)
+          setStep(1)
           setFocusKey((key) => key + 1)
           return
         }
@@ -266,22 +268,51 @@ export function CreateEventPage() {
     }
   }
 
+  function check(): DraftErrors {
+    return validateDraft(
+      draft,
+      sectionNames,
+      countries.data?.find((country) => country.code === venue?.country),
+      venue ? nowAt(venue.time_zone) : new Date(),
+      isAdmin ? 0 : ORGANIZER_NOTICE_HOURS,
+    )
+  }
+
+  function go(next: number) {
+    setStep(next)
+    setReached((most) => Math.max(most, next))
+    window.scrollTo?.(0, 0)
+  }
+
+  // Continue checks only the step being left
+  function next() {
+    if (step === 0) {
+      if (venue && seatCount > 0) go(1)
+      return
+    }
+    const mine = Object.fromEntries(
+      Object.entries(check()).filter(([key]) => stepOf(key) === step),
+    )
+    setErrors(mine)
+    if (Object.keys(mine).length > 0) {
+      setFocusKey((key) => key + 1)
+      return
+    }
+    go(step + 1)
+  }
+
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
+    if (step < CREATE_EVENT_STEPS.length - 1) return next()
     // After a partial failure, retry continues from the failed step
     if (created) {
       void run()
       return
     }
-    const found = validateDraft(
-      draft,
-      sectionNames,
-      countries.data?.find((country) => country.code === venue?.country),
-      venue ? nowAt(venue.time_zone) : new Date(),
-      isAdmin ? 0 : 24,
-    )
+    const found = check()
     setErrors(found)
     if (Object.keys(found).length > 0) {
+      setStep(Math.min(...Object.keys(found).map(stepOf)))
       setFocusKey((key) => key + 1)
       return
     }
@@ -298,12 +329,16 @@ export function CreateEventPage() {
     setCreated(false)
     setCreatedEvent(null)
     setPhase('idle')
+    setStep(0)
+    setReached(0)
   }
 
-  const summary: ErrorItem[] = Object.entries(errors).map(([key, message]) => ({
-    fieldId: fieldIdFor(key),
-    message,
-  }))
+  const summary: ErrorItem[] = Object.entries(errors)
+    .filter(([key]) => stepOf(key) === step)
+    .map(([key, message]) => ({
+      fieldId: fieldIdFor(key),
+      message,
+    }))
 
   if (phase === 'done' && createdEvent) {
     const live = createdEvent.live
@@ -318,7 +353,11 @@ export function CreateEventPage() {
             : 'Your event was submitted for admin approval. It goes on sale once approved.'}
         </Notice>
         <div className="flex flex-wrap gap-3">
-          <ButtonLink variant="ink" size="lg" to={`/events/${createdEvent.id}`}>
+          <ButtonLink
+            variant="primary"
+            size="lg"
+            to={`/events/${createdEvent.id}`}
+          >
             View event
           </ButtonLink>
           <Button variant="outline" size="lg" onClick={startAnother}>
@@ -330,67 +369,176 @@ export function CreateEventPage() {
   }
 
   const noSeats = template.isSuccess && seatCount === 0
+  const currency = countries.data?.find(
+    (country) => country.code === venue?.country,
+  )?.currency
+  const typeSwitch = isAdmin && (
+    <fieldset className="flex flex-col gap-2" disabled={locked}>
+      <legend className="mb-1.5 text-sm font-medium">Type</legend>
+      <div className="inline-flex w-fit rounded-full border border-border bg-card p-1">
+        {(['general', 'match'] as const).map((type) => {
+          const active = (type === 'match') === Boolean(draft.match)
+          return (
+            <button
+              key={type}
+              type="button"
+              aria-pressed={active}
+              onClick={() =>
+                patch({
+                  match:
+                    type === 'match'
+                      ? { leagueId: '', homeTeamId: '', awayTeamId: '' }
+                      : null,
+                })
+              }
+              className={
+                active
+                  ? 'h-8 rounded-full bg-ink px-4 text-sm text-sand'
+                  : 'h-8 rounded-full px-4 text-sm text-muted-foreground hover:text-foreground'
+              }
+            >
+              {type === 'general' ? 'Event' : 'Sports match'}
+            </button>
+          )
+        })}
+      </div>
+      <p className="text-sm text-muted-foreground">
+        Only admins can list matches.
+      </p>
+    </fieldset>
+  )
+  const review: [string, string, number][] = venue
+    ? [
+        ['Venue', `${venue.name}, ${venue.city}`, 0],
+        [
+          'Title',
+          [
+            draft.title,
+            categories.data?.list.find((c) => c.id === draft.categoryId)?.name,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          1,
+        ],
+        [
+          'When',
+          `${formatAsTyped(draft.start)} to ${formatAsTyped(draft.end)}, at the venue`,
+          1,
+        ],
+        [
+          'Tickets',
+          draft.tiers
+            .map(
+              (tier, index) =>
+                `${tier.name || `Tier ${index + 1}`} ${tier.price && currency ? formatMoney(tier.price, currency) : tier.price}`,
+            )
+            .join(' · '),
+          2,
+        ],
+        ['Per buyer', `Up to ${draft.maxTickets} tickets`, 1],
+      ]
+    : []
 
   return (
-    <section className="flex flex-col gap-8">
-      <h1 className="font-display text-[clamp(2rem,4vw,2.5rem)] leading-tight">
-        Create event
-      </h1>
-
-      <div className="max-w-md">
-        <FormField
-          id="event-venue"
-          label="Venue"
-          hint="Its seat map appears as soon as you choose it."
-        >
-          {(control) => (
-            <NativeSelect
-              {...control}
-              value={venue?.id ?? ''}
-              onChange={(event) => chooseVenue(event.target.value)}
-              disabled={venues.isPending || locked}
+    <form onSubmit={handleSubmit} noValidate>
+      <Steps
+        title={
+          <>
+            Create <span className="font-turn">an event.</span>
+          </>
+        }
+        steps={CREATE_EVENT_STEPS}
+        current={step}
+        reached={created ? 3 : reached}
+        onJump={(target) => !locked && setStep(target)}
+        note="Nothing is public until an admin approves it."
+        footer={
+          <>
+            {step > 0 && !locked ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setStep(step - 1)}
+              >
+                Back
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={
+                phase === 'working' ||
+                (step === 0 && (!venue || seatCount === 0))
+              }
             >
-              <option value="">
-                {venues.isPending ? 'Loading venues…' : 'Select a venue'}
-              </option>
-              {venues.data?.list.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}, {item.city}
-                </option>
-              ))}
-            </NativeSelect>
-          )}
-        </FormField>
-      </div>
+              {step < CREATE_EVENT_STEPS.length - 1
+                ? `Continue to ${CREATE_EVENT_STEPS[step + 1].toLowerCase()}`
+                : phase === 'working'
+                  ? 'Creating…'
+                  : created
+                    ? 'Retry'
+                    : isAdmin
+                      ? 'Create event'
+                      : 'Submit for review'}
+            </Button>
+          </>
+        }
+      >
+        <ErrorSummary errors={summary} focusKey={focusKey} />
 
-      {venues.isError && (
-        <Notice tone="error">
-          Could not load venues. Reload to try again.
-        </Notice>
-      )}
-
-      {venue && (
-        <div className="grid gap-8 lg:grid-cols-2">
-          {/* Map first on phones; pinned beside the form on wide screens */}
-          <div className="space-y-4 lg:sticky lg:top-6 lg:order-2 lg:self-start">
-            <div>
-              <h2 className="text-lg font-semibold tracking-tight">
-                {venue.name}
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                {venue.address}, {venue.city}, {countryName(venue.country)}
+        {step === 0 && (
+          <>
+            <h2 className="font-display text-3xl">Where is it?</h2>
+            {typeSwitch}
+            {venues.isError && (
+              <Notice tone="error">
+                Could not load venues. Reload to try again.
+              </Notice>
+            )}
+            <ul aria-label="Venue" className="grid gap-2.5 sm:grid-cols-2">
+              {venues.data?.list.map((item) => {
+                const chosen = item.id === venue?.id
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      aria-pressed={chosen}
+                      onClick={() => chooseVenue(item.id)}
+                      className={cn(
+                        'flex w-full flex-col gap-0.5 rounded-2xl border px-4 py-3.5 text-left',
+                        chosen
+                          ? 'border-transparent bg-flame-tint shadow-[inset_4px_0_0_var(--flame)]'
+                          : 'border-border bg-card shadow-(--card-shadow) hover:bg-muted',
+                      )}
+                    >
+                      <span className="font-semibold">{item.name}</span>
+                      <span className="tabular text-[13px] text-muted-foreground">
+                        {item.city}, {countryName(item.country)} ·{' '}
+                        {item.capacity.toLocaleString()} seats
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+            {venues.isPending && (
+              <p role="status" className="text-sm text-muted-foreground">
+                Loading venues…
               </p>
-              {template.isSuccess && seatCount > 0 && (
-                <p className="mt-1 text-sm">
-                  <span className="tabular-nums">{seatCount}</span> seats in{' '}
-                  <span className="tabular-nums">{sections.length}</span>{' '}
-                  {sections.length === 1 ? 'section' : 'sections'}, capacity{' '}
-                  <span className="tabular-nums">{venue.capacity}</span>
-                </p>
-              )}
-            </div>
-
-            {template.isPending && (
+            )}
+            <p className="text-sm text-muted-foreground">
+              Not listed?{' '}
+              <Link
+                to={isAdmin ? '/admin/venues/new' : '/organizer/venue-requests'}
+                className="link"
+              >
+                {isAdmin ? 'Add a venue' : 'Ask for a venue'}
+              </Link>
+              . Prices are in the venue’s currency.
+            </p>
+            {template.isPending && venue && (
               <p role="status" className="text-sm text-muted-foreground">
                 Loading seat map…
               </p>
@@ -409,346 +557,340 @@ export function CreateEventPage() {
                 assigned seating. Ask an admin to set up its seats first.
               </Notice>
             )}
-
-            {template.isSuccess && seatCount > 0 && (
+            {venue && template.isSuccess && seatCount > 0 && (
               <>
+                <p className="text-sm">
+                  {venue.address}, {venue.city} ·{' '}
+                  <span className="tabular">{seatCount}</span> seats in{' '}
+                  <span className="tabular">{sections.length}</span>{' '}
+                  {sections.length === 1 ? 'section' : 'sections'}
+                </p>
                 <VenueMapPreview
                   seats={template.data}
                   shape={venue.layout_shape}
-                  sectionColors={sectionColors}
-                  sectionHints={sectionHints}
-                  onSectionSelect={locked ? undefined : handleMapClick}
                   showTable={false}
                 />
-                <ul
-                  aria-label="Tier colours"
-                  className="flex flex-wrap gap-x-4 gap-y-1 text-sm"
-                >
-                  {draft.tiers.map((tier, index) => (
-                    <li key={tier.key} className="flex items-center gap-1.5">
-                      <span
-                        aria-hidden="true"
-                        className="size-3 rounded-full border"
-                        style={{ background: tierColor(index) }}
-                      />
-                      {tier.name || `Tier ${index + 1}`}
-                    </li>
-                  ))}
-                </ul>
               </>
             )}
-          </div>
+          </>
+        )}
 
-          {template.isSuccess && seatCount > 0 && (
-            <form
-              onSubmit={handleSubmit}
-              noValidate
-              className="space-y-6 lg:order-1"
-            >
-              <ErrorSummary errors={summary} focusKey={focusKey} />
-
-              {created && !failure && <Notice>Finishing setup…</Notice>}
-              {failure && (
-                <Notice tone="error">
-                  {failure.step === 'event'
-                    ? `The event could not be created: ${failure.message}`
-                    : `The event was created, but ${STEP_LABEL[failure.step]} failed: ${failure.message} Retry to finish; nothing will be duplicated.`}
-                </Notice>
+        {step === 1 && (
+          <>
+            <h2 className="font-display text-3xl">What is it, and when?</h2>
+            <FormField id="event-title" label="Title" error={errors.title}>
+              {(control) => (
+                <Input
+                  {...control}
+                  value={draft.title}
+                  maxLength={100}
+                  disabled={locked}
+                  onChange={(event) => patch({ title: event.target.value })}
+                />
               )}
+            </FormField>
 
-              <div className="space-y-4">
-                <h2 className="text-lg font-semibold tracking-tight">
-                  Event details
-                </h2>
-
-                <FormField id="event-title" label="Title" error={errors.title}>
-                  {(control) => (
-                    <Input
-                      {...control}
-                      value={draft.title}
-                      maxLength={100}
-                      disabled={locked}
-                      onChange={(event) => patch({ title: event.target.value })}
-                    />
-                  )}
-                </FormField>
-
-                {isAdmin && (
-                  <fieldset className="flex flex-col gap-4" disabled={locked}>
-                    <legend className="mb-1.5 text-sm font-medium">Type</legend>
-                    <div className="inline-flex w-fit rounded-full border border-border bg-card p-1">
-                      {(['general', 'match'] as const).map((type) => {
-                        const active =
-                          (type === 'match') === Boolean(draft.match)
-                        return (
-                          <button
-                            key={type}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() =>
-                              patch({
-                                match:
-                                  type === 'match'
-                                    ? {
-                                        leagueId: '',
-                                        homeTeamId: '',
-                                        awayTeamId: '',
-                                      }
-                                    : null,
-                              })
-                            }
-                            className={
-                              active
-                                ? 'h-8 rounded-full bg-ink px-4 text-sm text-paper'
-                                : 'h-8 rounded-full px-4 text-sm text-muted-foreground hover:text-foreground'
-                            }
-                          >
-                            {type === 'general' ? 'Event' : 'Sports match'}
-                          </button>
-                        )
-                      })}
-                    </div>
-                    {draft.match && (
-                      <div className="grid gap-4 sm:grid-cols-3">
-                        <FormField id="event-league" label="League (optional)">
-                          {(control) => (
-                            <NativeSelect
-                              {...control}
-                              value={draft.match?.leagueId ?? ''}
-                              onChange={(event) =>
-                                draft.match &&
-                                patch({
-                                  match: {
-                                    ...draft.match,
-                                    leagueId: event.target.value,
-                                  },
-                                })
-                              }
-                            >
-                              <option value="">No league</option>
-                              {[...(leagues.data?.values() ?? [])].map(
-                                (league) => (
-                                  <option key={league.id} value={league.id}>
-                                    {league.name}
-                                  </option>
-                                ),
-                              )}
-                            </NativeSelect>
-                          )}
-                        </FormField>
-                        {(['homeTeamId', 'awayTeamId'] as const).map((side) => (
-                          <FormField
-                            key={side}
-                            id={
-                              side === 'homeTeamId'
-                                ? 'event-home-team'
-                                : 'event-away-team'
-                            }
-                            label={
-                              side === 'homeTeamId' ? 'Home team' : 'Away team'
-                            }
-                            error={
-                              side === 'homeTeamId'
-                                ? errors.home_team
-                                : errors.away_team
-                            }
-                          >
-                            {(control) => (
-                              <NativeSelect
-                                {...control}
-                                value={draft.match?.[side] ?? ''}
-                                onChange={(event) =>
-                                  draft.match &&
-                                  patch({
-                                    match: {
-                                      ...draft.match,
-                                      [side]: event.target.value,
-                                    },
-                                  })
-                                }
-                              >
-                                <option value="">Select a team</option>
-                                {[...(teams.data?.values() ?? [])].map(
-                                  (team) => (
-                                    <option key={team.id} value={team.id}>
-                                      {team.name}
-                                    </option>
-                                  ),
-                                )}
-                              </NativeSelect>
-                            )}
-                          </FormField>
-                        ))}
-                      </div>
-                    )}
-                    <FormField
-                      id="event-payee"
-                      label="Who gets paid"
-                      hint="With no Partner, Eventra keeps the ticket money."
-                    >
+            {isAdmin && (
+              <fieldset className="flex flex-col gap-4" disabled={locked}>
+                <legend className="sr-only">Match and payment</legend>
+                {draft.match && (
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <FormField id="event-league" label="League (optional)">
                       {(control) => (
                         <NativeSelect
                           {...control}
-                          value={draft.payeePartnerId ?? ''}
+                          value={draft.match?.leagueId ?? ''}
                           onChange={(event) =>
-                            patch({ payeePartnerId: event.target.value })
+                            draft.match &&
+                            patch({
+                              match: {
+                                ...draft.match,
+                                leagueId: event.target.value,
+                              },
+                            })
                           }
                         >
-                          <option value="">No one (Eventra keeps it)</option>
-                          {partners.data?.map((partner) => (
-                            <option key={partner.id} value={partner.id}>
-                              {partner.name}
+                          <option value="">No league</option>
+                          {[...(leagues.data?.values() ?? [])].map((league) => (
+                            <option key={league.id} value={league.id}>
+                              {league.name}
                             </option>
                           ))}
                         </NativeSelect>
                       )}
                     </FormField>
-                  </fieldset>
+                    {(['homeTeamId', 'awayTeamId'] as const).map((side) => (
+                      <FormField
+                        key={side}
+                        id={
+                          side === 'homeTeamId'
+                            ? 'event-home-team'
+                            : 'event-away-team'
+                        }
+                        label={
+                          side === 'homeTeamId' ? 'Home team' : 'Away team'
+                        }
+                        error={
+                          side === 'homeTeamId'
+                            ? errors.home_team
+                            : errors.away_team
+                        }
+                      >
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            value={draft.match?.[side] ?? ''}
+                            onChange={(event) =>
+                              draft.match &&
+                              patch({
+                                match: {
+                                  ...draft.match,
+                                  [side]: event.target.value,
+                                },
+                              })
+                            }
+                          >
+                            <option value="">Select a team</option>
+                            {[...(teams.data?.values() ?? [])].map((team) => (
+                              <option key={team.id} value={team.id}>
+                                {team.name}
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        )}
+                      </FormField>
+                    ))}
+                  </div>
                 )}
-
                 <FormField
-                  id="event-category"
-                  label="Category"
-                  error={errors.category}
+                  id="event-payee"
+                  label="Who gets paid"
+                  hint="With no Partner, Eventra keeps the ticket money."
                 >
                   {(control) => (
                     <NativeSelect
                       {...control}
-                      value={draft.categoryId}
-                      disabled={locked}
+                      value={draft.payeePartnerId ?? ''}
                       onChange={(event) =>
-                        patch({ categoryId: event.target.value })
+                        patch({ payeePartnerId: event.target.value })
                       }
                     >
-                      <option value="">Select a category</option>
-                      {categories.data?.list
-                        .filter((category) => isAdmin || !category.admin_only)
-                        .map((category) => (
-                          <option key={category.id} value={category.id}>
-                            {category.name}
-                          </option>
-                        ))}
+                      <option value="">No one (Eventra keeps it)</option>
+                      {partners.data?.map((partner) => (
+                        <option key={partner.id} value={partner.id}>
+                          {partner.name}
+                        </option>
+                      ))}
                     </NativeSelect>
                   )}
                 </FormField>
+              </fieldset>
+            )}
 
-                <FormField
-                  id="event-description"
-                  label="Description"
-                  error={errors.description}
+            <FormField
+              id="event-category"
+              label="Category"
+              error={errors.category}
+            >
+              {(control) => (
+                <NativeSelect
+                  {...control}
+                  value={draft.categoryId}
+                  disabled={locked}
+                  onChange={(event) =>
+                    patch({ categoryId: event.target.value })
+                  }
                 >
-                  {(control) => (
-                    <Textarea
-                      {...control}
-                      value={draft.description}
-                      maxLength={5000}
-                      disabled={locked}
-                      onChange={(event) =>
-                        patch({ description: event.target.value })
-                      }
-                    />
-                  )}
-                </FormField>
-
-                <FormField
-                  id="event-max-tickets"
-                  label="Tickets per buyer"
-                  hint={`The most one account can buy for this event (1 to ${MAX_TICKETS_PER_BUYER}).`}
-                  error={errors.maxTickets}
-                >
-                  {(control) => (
-                    <Input
-                      {...control}
-                      type="number"
-                      inputMode="numeric"
-                      min={1}
-                      max={MAX_TICKETS_PER_BUYER}
-                      className="sm:w-40"
-                      value={draft.maxTickets}
-                      disabled={locked}
-                      onChange={(event) =>
-                        patch({ maxTickets: event.target.value })
-                      }
-                    />
-                  )}
-                </FormField>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <FormField
-                    id="event-start"
-                    label="Starts"
-                    error={errors.start}
-                  >
-                    {(control) => (
-                      <Input
-                        {...control}
-                        type="datetime-local"
-                        value={draft.start}
-                        min={venueNow}
-                        disabled={locked}
-                        onChange={(event) =>
-                          patch({ start: event.target.value })
-                        }
-                      />
-                    )}
-                  </FormField>
-                  <FormField id="event-end" label="Ends" error={errors.end}>
-                    {(control) => (
-                      <Input
-                        {...control}
-                        type="datetime-local"
-                        value={draft.end}
-                        min={draft.start || venueNow}
-                        disabled={locked}
-                        onChange={(event) => patch({ end: event.target.value })}
-                      />
-                    )}
-                  </FormField>
-                </div>
-                {venue && (
-                  <p className="text-sm text-muted-foreground">
-                    Times are local to the venue ({venue.time_zone}).
-                  </p>
-                )}
-              </div>
-
-              <TierEditor
-                tiers={draft.tiers}
-                activeKey={activeKey}
-                assignments={draft.assignments}
-                sections={sections}
-                errors={errors}
-                disabled={locked}
-                onSuggest={suggestion && pristine ? applySuggestion : null}
-                onActiveChange={setActiveKey}
-                onTierChange={updateTier}
-                onAddTier={addTier}
-                onRemoveTier={removeTier}
-                onAssign={assign}
-              />
-              {draft.tiers.length >= MAX_TIERS && (
-                <p className="text-xs text-muted-foreground">
-                  You can add up to {MAX_TIERS} tiers.
-                </p>
+                  <option value="">Select a category</option>
+                  {categories.data?.list
+                    .filter((category) => isAdmin || !category.admin_only)
+                    .map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                </NativeSelect>
               )}
+            </FormField>
 
-              <Button
-                type="submit"
-                variant="ink"
-                size="lg"
-                className="w-full"
-                disabled={phase === 'working'}
-              >
-                {phase === 'working'
-                  ? 'Creating…'
-                  : created
-                    ? 'Retry'
-                    : 'Create event'}
-              </Button>
-            </form>
-          )}
-        </div>
-      )}
-    </section>
+            <FormField
+              id="event-description"
+              label="Description"
+              error={errors.description}
+            >
+              {(control) => (
+                <Textarea
+                  {...control}
+                  value={draft.description}
+                  maxLength={5000}
+                  disabled={locked}
+                  onChange={(event) =>
+                    patch({ description: event.target.value })
+                  }
+                />
+              )}
+            </FormField>
+
+            <FormField
+              id="event-max-tickets"
+              label="Tickets per buyer"
+              hint={`The most one account can buy for this event (1 to ${MAX_TICKETS_PER_BUYER}).`}
+              error={errors.maxTickets}
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={MAX_TICKETS_PER_BUYER}
+                  className="sm:w-40"
+                  value={draft.maxTickets}
+                  disabled={locked}
+                  onChange={(event) =>
+                    patch({ maxTickets: event.target.value })
+                  }
+                />
+              )}
+            </FormField>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField id="event-start" label="Starts" error={errors.start}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="datetime-local"
+                    value={draft.start}
+                    min={venueNow}
+                    disabled={locked}
+                    onChange={(event) => patch({ start: event.target.value })}
+                  />
+                )}
+              </FormField>
+              <FormField id="event-end" label="Ends" error={errors.end}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="datetime-local"
+                    value={draft.end}
+                    min={draft.start || venueNow}
+                    disabled={locked}
+                    onChange={(event) => patch({ end: event.target.value })}
+                  />
+                )}
+              </FormField>
+            </div>
+            {venue && (
+              <p className="text-sm text-muted-foreground">
+                Times are local to the venue ({venue.time_zone}).
+              </p>
+            )}
+            {venue && (
+              <p className="text-sm text-muted-foreground">
+                Times are local to the venue ({venue.time_zone}).
+              </p>
+            )}
+          </>
+        )}
+
+        {step === 2 && venue && template.isSuccess && (
+          <>
+            <h2 className="font-display text-3xl">Price each section</h2>
+            <p className="text-muted-foreground">
+              {venue.name} has {sections.length}{' '}
+              {sections.length === 1 ? 'section' : 'sections'}. Put each in a
+              tier; one tier can cover several. Click a section on the map to
+              give it the selected tier.
+            </p>
+            <VenueMapPreview
+              seats={template.data}
+              shape={venue.layout_shape}
+              sectionColors={sectionColors}
+              sectionHints={sectionHints}
+              onSectionSelect={locked ? undefined : handleMapClick}
+              showTable={false}
+            />
+            <ul
+              aria-label="Tier colours"
+              className="flex flex-wrap gap-x-4 gap-y-1 text-sm"
+            >
+              {draft.tiers.map((tier, index) => (
+                <li key={tier.key} className="flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="size-3 rounded-full border"
+                    style={{ background: tierColor(index) }}
+                  />
+                  {tier.name || `Tier ${index + 1}`}
+                </li>
+              ))}
+            </ul>
+            <TierEditor
+              currency={currency}
+              tiers={draft.tiers}
+              activeKey={activeKey}
+              assignments={draft.assignments}
+              sections={sections}
+              errors={errors}
+              disabled={locked}
+              onSuggest={suggestion && pristine ? applySuggestion : null}
+              onActiveChange={setActiveKey}
+              onTierChange={updateTier}
+              onAddTier={addTier}
+              onRemoveTier={removeTier}
+              onAssign={assign}
+            />
+            {draft.tiers.length >= MAX_TIERS && (
+              <p className="text-xs text-muted-foreground">
+                You can add up to {MAX_TIERS} tiers.
+              </p>
+            )}
+          </>
+        )}
+
+        {step === 3 && (
+          <>
+            <h2 className="font-display text-3xl">Check it, then send it in</h2>
+            {created && !failure && <Notice>Finishing setup…</Notice>}
+            {failure && (
+              <Notice tone="error">
+                {failure.step === 'event'
+                  ? `The event could not be created: ${failure.message}`
+                  : `The event was created, but ${CREATE_STAGE_LABEL[failure.step]} failed: ${failure.message} Retry to finish; nothing will be duplicated.`}
+              </Notice>
+            )}
+            <dl className="flex flex-col">
+              {review.map(([term, value, target]) => (
+                <div
+                  key={term}
+                  className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t border-border py-3"
+                >
+                  <dt className="w-32 shrink-0 text-sm font-semibold">
+                    {term}
+                  </dt>
+                  <dd className="min-w-0 flex-1">{value || '—'}</dd>
+                  {!locked && (
+                    <button
+                      type="button"
+                      onClick={() => setStep(target)}
+                      className="link text-sm"
+                    >
+                      Change
+                      <span className="sr-only"> {term.toLowerCase()}</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </dl>
+            {!isAdmin && (
+              <p className="border-l-[3px] border-flame pl-3 text-sm text-muted-foreground">
+                An Eventra admin reviews it, usually within a day. Submit at
+                least {ORGANIZER_NOTICE_HOURS} hours before it starts.
+              </p>
+            )}
+          </>
+        )}
+      </Steps>
+    </form>
   )
 }

@@ -1,20 +1,15 @@
 from django.contrib import admin
 
-from apps.common.admin import KeepRecordsMixin
+from apps.common.admin import KeepRecordsMixin, ReadOnlyInlineMixin
 from apps.tickets.models import Ticket
 
 from .models import Booking
 
 
-class BookingTicketInline(admin.TabularInline):
+class BookingTicketInline(ReadOnlyInlineMixin, admin.TabularInline):
     model = Ticket
     fields = ("event_seat", "price", "status", "ticket_code", "created_at")
     readonly_fields = fields
-    extra = 0
-    can_delete = False
-
-    def has_add_permission(self, request, obj=None):
-        return False
 
     def get_queryset(self, request):
         return (

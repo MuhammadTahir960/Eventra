@@ -4,6 +4,12 @@ import { useSyncExternalStore } from 'react'
 // every request, so this is only used to choose which screens to show.
 export type Role = 'attendee' | 'organizer' | 'admin'
 
+export const ROLE_LABEL: Record<Role, string> = {
+  attendee: 'Attendee',
+  organizer: 'Organizer',
+  admin: 'Admin',
+}
+
 // Shape of GET /auth/me/ (the backend's UserSerializer)
 export interface SessionUser {
   id: string
@@ -11,6 +17,8 @@ export interface SessionUser {
   role: Role
   first_name: string
   last_name: string
+  // The two names joined, as the backend's User.full_name
+  full_name: string
   gender: 'male' | 'female' | 'other' | ''
   // Static asset key derived from gender; null when gender was never set
   avatar: string | null

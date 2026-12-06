@@ -3,8 +3,8 @@ import type { Role } from './auth-store'
 // Where each role lands after login
 export const ROLE_HOME: Record<Role, string> = {
   attendee: '/events',
-  organizer: '/organizer/events',
-  admin: '/admin/moderation',
+  organizer: '/organizer',
+  admin: '/admin',
 }
 
 export interface NavItem {
@@ -17,6 +17,7 @@ export interface NavItem {
 // Sidebar links of the workspace shell. Server permissions remain the real gate.
 export const WORKSPACE_NAV: Record<'organizer' | 'admin', NavItem[]> = {
   organizer: [
+    { to: '/organizer', label: 'Dashboard', end: true },
     { to: '/organizer/events', label: 'My events', end: true },
     { to: '/organizer/events/new', label: 'Create event' },
     { to: '/organizer/payouts', label: 'Payouts' },
@@ -24,15 +25,16 @@ export const WORKSPACE_NAV: Record<'organizer' | 'admin', NavItem[]> = {
     { to: '/organizer/trash', label: 'Trash' },
   ],
   admin: [
-    { to: '/admin/moderation', label: 'Moderation' },
+    { to: '/admin', label: 'Dashboard', end: true },
     { to: '/admin/events', label: 'Events' },
+    { to: '/organizer/events/new', label: 'Create event' },
     { to: '/admin/users', label: 'Users' },
     { to: '/admin/payouts', label: 'Payouts' },
     { to: '/admin/venues', label: 'Venues' },
     { to: '/admin/sports', label: 'Sports' },
     { to: '/admin/venue-requests', label: 'Venue requests' },
+    { to: '/admin/audit-log', label: 'Audit log' },
     { to: '/admin/trash', label: 'Trash' },
-    { to: '/organizer/events/new', label: 'Create event' },
   ],
 }
 

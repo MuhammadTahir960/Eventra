@@ -9,7 +9,7 @@ import {
   useNavigate,
   useSearchParams,
 } from 'react-router-dom'
-import { AccountMenu } from '@/components/AccountMenu'
+import { LazyAccountMenu } from '@/components/LazyAccountMenu'
 import { OfflineBanner } from '@/components/OfflineBanner'
 import { Logo } from '@/components/Logo'
 import { SkipLink } from '@/components/SkipLink'
@@ -110,7 +110,7 @@ export function AppShell() {
             {status === 'restoring' ? (
               <span className="size-10" aria-hidden />
             ) : user ? (
-              <AccountMenu user={user} />
+              <LazyAccountMenu user={user} />
             ) : (
               <>
                 <ButtonLink
@@ -158,16 +158,16 @@ export function AppShell() {
             aria-label="Footer"
             className="flex gap-5 text-sm text-muted-foreground"
           >
-            <Link to="/events" className="hover:text-foreground">
+            <Link to="/events" className="py-3 hover:text-foreground">
               Events
             </Link>
-            <Link to="/sports" className="hover:text-foreground">
+            <Link to="/sports" className="py-3 hover:text-foreground">
               Sports
             </Link>
             {!user && (
               <Link
                 to="/register?role=organizer"
-                className="hover:text-foreground"
+                className="py-3 hover:text-foreground"
               >
                 Sell tickets
               </Link>

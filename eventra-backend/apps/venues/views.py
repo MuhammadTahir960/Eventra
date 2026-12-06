@@ -2,18 +2,21 @@ import django_filters
 from django.db import transaction
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_control
-from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
 from apps.common.constants import Roles
+from apps.common.exceptions import ConflictError
 from apps.common.mixins import SoftDeleteDestroyMixin, SoftDeleteRestoreMixin
 from apps.common.permissions import IsAdmin, IsAdminForWrite, IsOrganizer, has_role
 
 from .constants import COUNTRIES
+from .filters import VenueRequestFilterSet
 from .models import Venue, VenueRequest
 from .serializers import (
     BulkSeatTemplateSerializer,
@@ -23,11 +26,6 @@ from .serializers import (
     VenueSerializer,
 )
 from .services import (
-    CapacityExceededError,
-    DuplicateSeatError,
-    SeatTemplateExistsError,
-    SeatTemplateInUseError,
-    VenueRequestNotPendingError,
     bulk_create_seat_template,
     fulfil_venue_request,
     reject_venue_request,
@@ -53,33 +51,27 @@ class VenueFilterSet(django_filters.FilterSet):
 class VenueViewSet(
     SoftDeleteDestroyMixin, SoftDeleteRestoreMixin, viewsets.ModelViewSet
 ):
-    """
-    Handles:
-      GET    /venues/            -> list (filterable by city, case-insensitive)
-      POST   /venues/            -> create (admin only)
-      GET    /venues/{id}/       -> retrieve
-      PATCH  /venues/{id}/       -> update (admin only)
-      DELETE /venues/{id}/       -> soft-delete by default; ?hard=true for permanent (admin only)
-      POST   /venues/{id}/restore/ -> reverse a soft-delete (admin only)
-      GET    /venues/{id}/seats/ -> list this venue's seat template (organizer/admin)
-      POST   /venues/{id}/seats/ -> bulk-create this venue's seat template (organizer/admin,
-                                    first time only — admin required to re-seed afterward)
-    """
-
     serializer_class = VenueSerializer
     permission_classes = [IsAdminForWrite]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    filter_backends = [DjangoFilterBackend]
     filterset_class = VenueFilterSet
     http_method_names = ["get", "post", "patch", "delete"]
     hard_delete_blocked_message = (
         "This venue has events, so it can't be deleted forever. It stays in the trash."
     )
 
-    def get_queryset(self):
-        if self.include_inactive():
-            return Venue.all_objects.all()
-        return Venue.objects.all()
+    queryset = Venue.objects.all()
+
+    def perform_create(self, serializer):
+        with transaction.atomic():
+            venue = serializer.save()
+            record(
+                actor=self.request.user,
+                action=AuditEntry.Action.ADDED_VENUE,
+                target=venue,
+                city=venue.city,
+                country=venue.country,
+            )
 
     @transaction.atomic
     def update(self, request, *args, **kwargs):
@@ -89,15 +81,9 @@ class VenueViewSet(
         if Venue.objects.filter(
             name__iexact=instance.name, city__iexact=instance.city
         ).exists():
-            return Response(
-                {
-                    "detail": (
-                        "Cannot restore: an active venue with this name already exists in this city"
-                    )
-                },
-                status=status.HTTP_409_CONFLICT,
+            raise ConflictError(
+                "Cannot restore: an active venue with this name already exists in this city"
             )
-        return None
 
     @action(detail=True, methods=["get", "post"], url_path="seats")
     def seats(self, request, pk=None):
@@ -111,20 +97,11 @@ class VenueViewSet(
         payload_serializer = BulkSeatTemplateSerializer(data=request.data)
         payload_serializer.is_valid(raise_exception=True)
 
-        try:
-            created_seats = bulk_create_seat_template(
-                venue=venue,
-                sections=payload_serializer.validated_data["sections"],
-                allow_reseed=has_role(request.user, Roles.ADMIN),
-            )
-        except SeatTemplateExistsError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        except SeatTemplateInUseError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        except CapacityExceededError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        except DuplicateSeatError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        created_seats = bulk_create_seat_template(
+            venue=venue,
+            sections=payload_serializer.validated_data["sections"],
+            allow_reseed=has_role(request.user, Roles.ADMIN),
+        )
 
         return Response(
             SeatSerializer(created_seats, many=True).data,
@@ -145,6 +122,7 @@ class VenueViewSet(
 
 class VenueRequestListCreateView(generics.ListCreateAPIView):
     serializer_class = VenueRequestSerializer
+    filterset_class = VenueRequestFilterSet
 
     def get_permissions(self):
         if self.request.method == "POST":
@@ -173,10 +151,9 @@ class VenueRequestRejectView(APIView):
         venue_request = generics.get_object_or_404(VenueRequest, pk=request_id)
         payload = VenueRequestRejectionSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
-        try:
-            reject_venue_request(venue_request, payload.validated_data["admin_notes"])
-        except VenueRequestNotPendingError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        reject_venue_request(
+            venue_request, payload.validated_data["admin_notes"], actor=request.user
+        )
         return Response(VenueRequestSerializer(venue_request).data)
 
 
@@ -185,8 +162,5 @@ class VenueRequestFulfilView(APIView):
 
     def post(self, request, request_id):
         venue_request = generics.get_object_or_404(VenueRequest, pk=request_id)
-        try:
-            fulfil_venue_request(venue_request)
-        except VenueRequestNotPendingError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        fulfil_venue_request(venue_request, actor=request.user)
         return Response(VenueRequestSerializer(venue_request).data)

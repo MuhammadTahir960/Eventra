@@ -13,8 +13,8 @@ import {
 import { EventMedia } from '@/features/events/components/EventMedia'
 import { MatchRow } from '@/features/events/components/MatchRow'
 import { DEFAULT_FILTERS } from '@/features/events/constants'
-import { useEvents } from '@/features/events/hooks'
-import { bySoonest, useEventLookups } from '@/features/events/lookups'
+import { useEvents, usePrefetchEvent } from '@/features/events/hooks'
+import { useCategories } from '@/features/catalog/hooks'
 import { formatDateTimeLong } from '@/lib/format'
 import { usePageTitle } from '@/lib/use-page-title'
 import { CategoryIcon } from '@/features/catalog/CategoryIcon'
@@ -40,7 +40,7 @@ function SectionHeading({
       </h2>
       <Link
         to={to}
-        className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-ember-deep underline-offset-4 hover:underline"
+        className="-my-3 inline-flex shrink-0 items-center gap-1 py-3 text-sm font-medium text-ember-deep underline-offset-4 hover:underline"
       >
         {linkLabel}
         <HugeiconsIcon icon={ArrowRight01Icon} size={16} aria-hidden />
@@ -54,28 +54,19 @@ export function HomePage() {
   const { user } = useAuth()
   const upcoming = useEvents(DEFAULT_FILTERS)
   const matches = useEvents({ ...DEFAULT_FILTERS, type: 'sports_match' })
-  const { resolve, venues, categories } = useEventLookups([
-    ...(upcoming.data?.results ?? []),
-    ...(matches.data?.results ?? []),
-  ])
+  const prefetch = usePrefetchEvent()
+  const categories = useCategories()
 
-  const sorted = useMemo(
-    () => [...(upcoming.data?.results ?? [])].sort(bySoonest),
-    [upcoming.data],
-  )
+  // The API pages them soonest first
+  const sorted = useMemo(() => upcoming.data?.results ?? [], [upcoming.data])
   // No "featured" flag in the API: lead with the soonest event whose venue
   // has a photo, falling back to the soonest event of all
   const featured = useMemo(() => {
-    const withPhoto = sorted.find((item) => {
-      const venue = item.venue ? venues.data?.byId.get(item.venue) : undefined
-      return Boolean(venue?.photo)
-    })
+    const withPhoto = sorted.find((item) => Boolean(item.venue?.photo))
     return withPhoto ?? sorted[0]
-  }, [sorted, venues.data])
+  }, [sorted])
   const next = sorted.filter((item) => item !== featured).slice(0, 4)
-  const fixtures = [...(matches.data?.results ?? [])]
-    .sort(bySoonest)
-    .slice(0, 5)
+  const fixtures = (matches.data?.results ?? []).slice(0, 5)
 
   return (
     <div className="gutter mx-auto flex max-w-[1200px] flex-col gap-20 pt-10 sm:pt-14">
@@ -110,17 +101,14 @@ export function HomePage() {
           />
         ) : (
           <article className="group relative grid items-center gap-6 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] lg:gap-12">
-            <EventMedia
-              event={featured}
-              refs={resolve(featured)}
-              eager
-              className="aspect-[4/3]"
-            />
+            <EventMedia event={featured} eager className="aspect-[4/3]" />
             <div className="flex flex-col gap-4">
               <p className="text-sm text-muted-foreground">Next up</p>
               <h2 className="font-display text-[clamp(2.5rem,5vw,3.75rem)] leading-[1.02] wrap-anywhere">
                 <Link
                   to={`/events/${featured.id}`}
+                  onPointerEnter={() => prefetch(featured.id)}
+                  onFocus={() => prefetch(featured.id)}
                   className="outline-none after:absolute after:inset-0 focus-visible:underline"
                 >
                   {featured.title}
@@ -136,10 +124,9 @@ export function HomePage() {
                     featured.time_zone,
                   )}
                 </time>
-                {resolve(featured).venue && (
+                {featured.venue && (
                   <span className="text-muted-foreground">
-                    {resolve(featured).venue?.name},{' '}
-                    {resolve(featured).venue?.city}
+                    {featured.venue?.name}, {featured.venue?.city}
                   </span>
                 )}
               </div>
@@ -169,12 +156,7 @@ export function HomePage() {
                   <EventCardSkeleton key={index} />
                 ))
               : next.map((item) => (
-                  <EventCard
-                    key={item.id}
-                    event={item}
-                    refs={resolve(item)}
-                    heading="h3"
-                  />
+                  <EventCard key={item.id} event={item} heading="h3" />
                 ))}
           </div>
         </section>
@@ -214,12 +196,7 @@ export function HomePage() {
           />
           <ul className="border-t border-border">
             {fixtures.map((item) => (
-              <MatchRow
-                key={item.id}
-                event={item}
-                refs={resolve(item)}
-                showDay
-              />
+              <MatchRow key={item.id} event={item} showDay />
             ))}
           </ul>
         </section>

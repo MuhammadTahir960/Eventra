@@ -9,40 +9,35 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.generics import GenericAPIView
 from rest_framework.test import APIClient
 
+from apps.audit.models import AuditEntry
 from apps.bookings.factories import BookingFactory
 from apps.bookings.models import Booking
 from apps.categories.factories import CategoryFactory
 from apps.common.constants import Roles
+from apps.payments.models import Refund, RefundItem
 from apps.seating.factories import EventSeatFactory
-from apps.sports.factories import SportFactory, TeamFactory
+from apps.sports.factories import LeagueFactory, SportFactory, TeamFactory
 from apps.tickets.factories import TicketFactory
+from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
 from apps.venues.factories import SeatFactory, VenueFactory
-from tests.helpers import auth_client, paid_booking, results, wall_clock
+from tests.helpers import (
+    auth_client,
+    event_payload,
+    paid_booking,
+    results,
+    sell_ticket,
+    wall_clock,
+)
 
 from ..factories import EventFactory, TicketTierFactory, TierSectionMappingFactory
 from ..models import Event, TicketTier, TierSectionMapping
-from ..views import EventViewSet
+from ..services import reject_event
 
 pytestmark = pytest.mark.django_db
-
-
-def _event_payload(**overrides):
-    start = timezone.now() + timedelta(days=10)
-    payload = {
-        "venue": str(VenueFactory().id),
-        "category": str(CategoryFactory().id),
-        "title": "New Event",
-        "description": "Details here.",
-        "event_type": Event.EventType.GENERAL,
-        "is_seated": True,
-        "start_datetime": wall_clock(start),
-        "end_datetime": wall_clock(start + timedelta(hours=3)),
-    }
-    payload.update(overrides)
-    return payload
 
 
 # ==================================================
@@ -224,8 +219,9 @@ class TestListEvents:
             {"country": "PK", "city": "Lahore"},
         ]
 
-    @pytest.mark.parametrize("url", ["/events/", "/admin/events/pending/"])
-    def test_lists_read_every_events_time_zone_in_one_query(self, admin_client, url):
+    def test_lists_read_every_events_time_zone_in_one_query(self, admin_client):
+        url = "/events/"
+
         def queries():
             with CaptureQueriesContext(connection) as captured:
                 assert admin_client.get(url).status_code == status.HTTP_200_OK
@@ -235,6 +231,41 @@ class TestListEvents:
         one = queries()
         EventFactory.create_batch(3, status=Event.Status.PENDING_APPROVAL)
         assert queries() == one
+
+    def test_events_read_back_their_venue_category_and_teams(self, api_client):
+        venue = VenueFactory(name="The Foundry", city="Riverside")
+        category = CategoryFactory(name="Football")
+        home, away = TeamFactory(name="Harbour Athletic"), TeamFactory(name="Eastfield")
+        league = LeagueFactory(name="Riverside League")
+        EventFactory(
+            status=Event.Status.APPROVED,
+            venue=venue,
+            category=category,
+            event_type=Event.EventType.SPORTS_MATCH,
+            league=league,
+            home_team=home,
+            away_team=away,
+        )
+
+        event = results(api_client.get(self.url))[0]
+
+        assert {key: event["venue"][key] for key in ("id", "name", "city")} == {
+            "id": str(venue.id),
+            "name": "The Foundry",
+            "city": "Riverside",
+        }
+        assert event["category"]["name"] == "Football"
+        assert event["league"]["name"] == "Riverside League"
+        assert [event["home_team"]["name"], event["away_team"]["name"]] == [
+            "Harbour Athletic",
+            "Eastfield",
+        ]
+
+    def test_public_list_skips_the_workspace_facts(self, api_client):
+        EventFactory(status=Event.Status.APPROVED)
+        with CaptureQueriesContext(connection) as captured:
+            assert api_client.get(self.url).status_code == status.HTTP_200_OK
+        assert not any("audit_auditentry" in q["sql"] for q in captured)
 
     def test_filter_by_city_case_insensitive(self, api_client):
         venue = VenueFactory(city="Nairobi")
@@ -291,20 +322,6 @@ class TestListEvents:
         assert titles == {"Jazz Night"}
 
 
-def _sell_ticket(event, booking_status=Booking.Status.CONFIRMED, user=None):
-    seat = EventSeatFactory(
-        event=event,
-        ticket_tier=TicketTierFactory(event=event),
-        seat=SeatFactory(venue=event.venue),
-    )
-    booking = (
-        BookingFactory(status=booking_status, user=user)
-        if user
-        else BookingFactory(status=booking_status)
-    )
-    TicketFactory(booking=booking, event_seat=seat)
-
-
 # ==================================================
 # GET /events/{id}/ (retrieve)
 # ==================================================
@@ -348,7 +365,7 @@ class TestRetrieveEvent:
 
     def test_ticket_holder_can_retrieve_pending_event_and_tiers(self, attendee_user):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(event, user=attendee_user)
+        sell_ticket(event, user=attendee_user)
         client = auth_client(attendee_user)
 
         assert client.get(f"/events/{event.pk}/").status_code == status.HTTP_200_OK
@@ -363,26 +380,26 @@ class TestRetrieveEvent:
         self, attendee_user, booking_status
     ):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(event, booking_status, user=attendee_user)
+        sell_ticket(event, booking_status, user=attendee_user)
         response = auth_client(attendee_user).get(f"/events/{event.pk}/")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
     def test_other_users_ticket_does_not_reveal_pending_event(self, attendee_user):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(event)
+        sell_ticket(event)
         response = auth_client(attendee_user).get(f"/events/{event.pk}/")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_ticket_holder_cannot_see_rejected_event(self, attendee_user):
+    def test_ticket_holder_can_still_see_a_sent_back_event(self, attendee_user):
         event = EventFactory(status=Event.Status.REJECTED)
-        _sell_ticket(event, user=attendee_user)
+        sell_ticket(event, user=attendee_user)
         response = auth_client(attendee_user).get(f"/events/{event.pk}/")
-        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.status_code == status.HTTP_200_OK
 
     @pytest.mark.parametrize("trashed", [False, True])
     def test_refunded_buyer_can_retrieve_cancelled_event(self, attendee_user, trashed):
         event = EventFactory(status=Event.Status.CANCELLED, is_active=not trashed)
-        _sell_ticket(event, Booking.Status.REFUNDED, user=attendee_user)
+        sell_ticket(event, Booking.Status.REFUNDED, user=attendee_user)
 
         response = auth_client(attendee_user).get(f"/events/{event.pk}/")
 
@@ -391,7 +408,7 @@ class TestRetrieveEvent:
 
     def test_cancelled_event_stays_hidden_from_other_users(self, attendee_user):
         event = EventFactory(status=Event.Status.CANCELLED)
-        _sell_ticket(event, Booking.Status.REFUNDED)
+        sell_ticket(event, Booking.Status.REFUNDED)
         response = auth_client(attendee_user).get(f"/events/{event.pk}/")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
@@ -399,13 +416,13 @@ class TestRetrieveEvent:
         self, attendee_user
     ):
         event = EventFactory(status=Event.Status.COMPLETED, is_active=False)
-        _sell_ticket(event, user=attendee_user)
+        sell_ticket(event, user=attendee_user)
         response = auth_client(attendee_user).get(f"/events/{event.pk}/")
         assert response.status_code == status.HTTP_200_OK
 
     def test_ticket_holder_pending_event_stays_out_of_list(self, attendee_user):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(event, user=attendee_user)
+        sell_ticket(event, user=attendee_user)
         response = auth_client(attendee_user).get("/events/")
         assert str(event.pk) not in {row["id"] for row in results(response)}
 
@@ -420,22 +437,34 @@ class TestCreateEvent:
 
     def test_organizer_create_lands_pending_approval(self, organizer_user):
         client = auth_client(organizer_user)
-        response = client.post(self.url, _event_payload(), format="json")
+        response = client.post(self.url, event_payload(), format="json")
         assert response.status_code == status.HTTP_201_CREATED, response.data
         assert response.data["status"] == Event.Status.PENDING_APPROVAL
         assert str(response.data["organizer"]) == str(organizer_user.id)
 
     def test_admin_create_lands_approved(self, admin_user):
         client = auth_client(admin_user)
-        response = client.post(self.url, _event_payload(), format="json")
+        response = client.post(self.url, event_payload(), format="json")
         assert response.status_code == status.HTTP_201_CREATED, response.data
         assert response.data["status"] == Event.Status.APPROVED
+
+    def test_relations_are_written_as_ids_and_read_back_whole(self, admin_user):
+        payload = event_payload()
+        response = auth_client(admin_user).post(self.url, payload, format="json")
+        assert response.status_code == status.HTTP_201_CREATED, response.data
+        assert response.data["venue"]["id"] == payload["venue"]
+        assert response.data["category"]["id"] == payload["category"]
+
+        nested = event_payload(venue={"id": payload["venue"]})
+        bad = auth_client(admin_user).post(self.url, nested, format="json")
+        assert bad.status_code == status.HTTP_400_BAD_REQUEST
+        assert "venue" in bad.data
 
     def test_event_longer_than_14_days_rejected(self, organizer_user):
         start = timezone.now() + timedelta(days=10)
         response = auth_client(organizer_user).post(
             self.url,
-            _event_payload(end_datetime=wall_clock(start + timedelta(days=15))),
+            event_payload(end_datetime=wall_clock(start + timedelta(days=15))),
             format="json",
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
@@ -445,7 +474,7 @@ class TestCreateEvent:
         start = timezone.now() + timedelta(days=731)
         response = auth_client(admin_user).post(
             self.url,
-            _event_payload(
+            event_payload(
                 start_datetime=wall_clock(start),
                 end_datetime=wall_clock(start + timedelta(hours=3)),
             ),
@@ -458,7 +487,7 @@ class TestCreateEvent:
         self, organizer_user, admin_user
     ):
         start = timezone.now() + timedelta(hours=6)
-        payload = _event_payload(
+        payload = event_payload(
             start_datetime=wall_clock(start),
             end_datetime=wall_clock(start + timedelta(hours=3)),
         )
@@ -470,11 +499,11 @@ class TestCreateEvent:
 
     def test_attendee_cannot_create(self, attendee_user):
         client = auth_client(attendee_user)
-        response = client.post(self.url, _event_payload(), format="json")
+        response = client.post(self.url, event_payload(), format="json")
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_anonymous_cannot_create(self, api_client):
-        response = api_client.post(self.url, _event_payload(), format="json")
+        response = api_client.post(self.url, event_payload(), format="json")
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
     def test_invalid_payload_rejected(self, organizer_user):
@@ -485,7 +514,7 @@ class TestCreateEvent:
     def test_end_before_start_rejected(self, organizer_user):
         client = auth_client(organizer_user)
         start = timezone.now() + timedelta(days=5)
-        payload = _event_payload(
+        payload = event_payload(
             start_datetime=wall_clock(start),
             end_datetime=wall_clock(start - timedelta(hours=1)),
         )
@@ -495,7 +524,7 @@ class TestCreateEvent:
     def test_slug_auto_generated(self, organizer_user):
         client = auth_client(organizer_user)
         response = client.post(
-            self.url, _event_payload(title="My Great Event"), format="json"
+            self.url, event_payload(title="My Great Event"), format="json"
         )
         assert response.data["slug"].startswith("my-great-event-")
 
@@ -515,7 +544,7 @@ class TestCreateSportsMatchEvent:
     def test_admin_can_create_sports_match_event(self, admin_user):
         home, away = self._teams()
         client = auth_client(admin_user)
-        payload = _event_payload(
+        payload = event_payload(
             event_type=Event.EventType.SPORTS_MATCH,
             home_team=str(home.id),
             away_team=str(away.id),
@@ -527,7 +556,7 @@ class TestCreateSportsMatchEvent:
 
     def test_sports_match_outside_the_sports_category_rejected(self, admin_user):
         home, away = self._teams()
-        payload = _event_payload(
+        payload = event_payload(
             event_type=Event.EventType.SPORTS_MATCH,
             home_team=str(home.id),
             away_team=str(away.id),
@@ -537,7 +566,7 @@ class TestCreateSportsMatchEvent:
         assert "category" in response.data
 
     def test_organizer_cannot_use_an_admin_only_category(self, organizer_user):
-        payload = _event_payload(category=str(CategoryFactory(admin_only=True).id))
+        payload = event_payload(category=str(CategoryFactory(admin_only=True).id))
         response = auth_client(organizer_user).post(self.url, payload, format="json")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "category" in response.data
@@ -545,7 +574,7 @@ class TestCreateSportsMatchEvent:
     def test_organizer_cannot_create_sports_match_event(self, organizer_user):
         home, away = self._teams()
         client = auth_client(organizer_user)
-        payload = _event_payload(
+        payload = event_payload(
             event_type=Event.EventType.SPORTS_MATCH,
             home_team=str(home.id),
             away_team=str(away.id),
@@ -556,7 +585,7 @@ class TestCreateSportsMatchEvent:
     def test_sports_match_requires_both_teams(self, admin_user):
         home, _away = self._teams()
         client = auth_client(admin_user)
-        payload = _event_payload(
+        payload = event_payload(
             event_type=Event.EventType.SPORTS_MATCH, home_team=str(home.id)
         )
         response = client.post(self.url, payload, format="json")
@@ -565,7 +594,7 @@ class TestCreateSportsMatchEvent:
     def test_sports_match_teams_must_differ(self, admin_user):
         home, _away = self._teams()
         client = auth_client(admin_user)
-        payload = _event_payload(
+        payload = event_payload(
             event_type=Event.EventType.SPORTS_MATCH,
             home_team=str(home.id),
             away_team=str(home.id),
@@ -577,7 +606,7 @@ class TestCreateSportsMatchEvent:
         home = TeamFactory(sport=SportFactory())
         away = TeamFactory(sport=SportFactory())
         client = auth_client(admin_user)
-        payload = _event_payload(
+        payload = event_payload(
             event_type=Event.EventType.SPORTS_MATCH,
             home_team=str(home.id),
             away_team=str(away.id),
@@ -588,7 +617,7 @@ class TestCreateSportsMatchEvent:
     def test_general_event_cannot_set_home_team(self, admin_user):
         home, away = self._teams()
         client = auth_client(admin_user)
-        payload = _event_payload(
+        payload = event_payload(
             event_type=Event.EventType.GENERAL,
             home_team=str(home.id),
             away_team=str(away.id),
@@ -822,7 +851,7 @@ class TestDeleteEvent:
 
     def test_trashed_event_with_sales_cannot_be_deleted_forever(self, organizer_user):
         event = _trashed(EventFactory(organizer=organizer_user))
-        _sell_ticket(event, Booking.Status.REFUNDED)
+        sell_ticket(event, Booking.Status.REFUNDED)
         response = auth_client(organizer_user).delete(f"/events/{event.pk}/?hard=true")
         assert response.status_code == status.HTTP_409_CONFLICT
         assert Event.all_objects.filter(id=event.id).exists()
@@ -1099,9 +1128,9 @@ class TestApproveRejectEvent:
         self, admin_client, attendee_user, django_capture_on_commit_callbacks
     ):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(event, user=attendee_user)
-        _sell_ticket(event, user=attendee_user)
-        _sell_ticket(event, Booking.Status.REFUNDED)
+        sell_ticket(event, user=attendee_user)
+        sell_ticket(event, user=attendee_user)
+        sell_ticket(event, Booking.Status.REFUNDED)
 
         with django_capture_on_commit_callbacks(execute=True):
             response = admin_client.post(f"/admin/events/{event.pk}/approve/")
@@ -1119,24 +1148,27 @@ class TestApproveRejectEvent:
 
         assert mail.outbox == []
 
-    def test_reject_event_with_paid_bookings_returns_409(self, admin_client):
+    def test_an_event_with_paid_bookings_can_be_sent_back(self, admin_client):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(event)
+        sell_ticket(event)
 
         response = admin_client.post(
             f"/admin/events/{event.pk}/reject/", {"reason": "Wrong date."}
         )
 
-        assert response.status_code == status.HTTP_409_CONFLICT
-        assert "Cancel it instead" in response.data["detail"]
+        assert response.status_code == status.HTTP_200_OK
         event.refresh_from_db()
-        assert event.status == Event.Status.PENDING_APPROVAL
-        assert event.rejection_reason == ""
+        booking = Booking.objects.get(tickets__event_seat__event=event)
+        assert (event.status, event.rejection_reason) == (
+            Event.Status.REJECTED,
+            "Wrong date.",
+        )
+        assert booking.status == Booking.Status.CONFIRMED
 
     def test_reject_allowed_when_bookings_are_not_confirmed(self, admin_client):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(event, Booking.Status.REFUNDED)
-        _sell_ticket(event, Booking.Status.PENDING)
+        sell_ticket(event, Booking.Status.REFUNDED)
+        sell_ticket(event, Booking.Status.PENDING)
 
         response = admin_client.post(
             f"/admin/events/{event.pk}/reject/", {"reason": "Wrong date."}
@@ -1164,70 +1196,6 @@ class TestApproveRejectEvent:
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
         response = api_client.post(f"/admin/events/{event.pk}/approve/")
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-
-# ==================================================
-# GET /admin/events/pending/ — the moderation queue
-# ==================================================
-
-
-class TestEventPendingListView:
-    url = "/admin/events/pending/"
-
-    def test_returns_only_pending_approval_events(self, admin_client):
-        pending = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        EventFactory(status=Event.Status.APPROVED)
-        EventFactory(status=Event.Status.REJECTED)
-
-        response = admin_client.get(self.url)
-
-        ids = {row["id"] for row in results(response)}
-        assert ids == {str(pending.pk)}
-
-    def test_excludes_soft_deleted_pending_event(self, admin_client):
-        pending = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        deleted = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        deleted.is_active = False
-        deleted.save(update_fields=["is_active"])
-
-        response = admin_client.get(self.url)
-
-        ids = {row["id"] for row in results(response)}
-        assert ids == {str(pending.pk)}
-
-    def test_ordered_oldest_first(self, admin_client):
-        first = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        second = EventFactory(status=Event.Status.PENDING_APPROVAL)
-
-        response = admin_client.get(self.url)
-
-        ids = [row["id"] for row in results(response)]
-        assert ids == [str(first.pk), str(second.pk)]
-
-    def test_flags_events_with_paid_bookings(self, admin_client):
-        sold = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(sold)
-        _sell_ticket(sold)
-        unsold = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        _sell_ticket(unsold, Booking.Status.REFUNDED)
-
-        response = admin_client.get(self.url)
-
-        flags = {row["id"]: row["has_paid_bookings"] for row in results(response)}
-        assert flags == {str(sold.pk): True, str(unsold.pk): False}
-
-    def test_non_admin_rejected(self, organizer_user):
-        EventFactory(status=Event.Status.PENDING_APPROVAL)
-        client = auth_client(organizer_user)
-        response = client.get(self.url)
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-
-    def test_route_resolves_to_dedicated_view(self):
-        from django.urls import resolve
-
-        from ..views import EventPendingListView
-
-        assert resolve("/admin/events/pending/").func.cls == EventPendingListView
 
 
 # ==================================================
@@ -1570,32 +1538,17 @@ class TestTierSectionMappings:
         assert response.status_code == status.HTTP_409_CONFLICT
 
 
-def _payload(**overrides):
-    start = timezone.now() + timedelta(days=5)
-    payload = {
-        "title": "Summer Concert",
-        "description": "An evening of music.",
-        "event_type": "general",
-        "start_datetime": wall_clock(start),
-        "end_datetime": wall_clock(start + timedelta(hours=2)),
-        "venue": str(VenueFactory().id),
-        "category": str(CategoryFactory().id),
-    }
-    payload.update(overrides)
-    return payload
-
-
 class TestCreateValidation:
     def test_two_events_with_the_same_title_can_both_be_created(self, admin_user):
         client = auth_client(admin_user)
-        first = client.post("/events/", _payload(), format="json")
-        second = client.post("/events/", _payload(), format="json")
+        first = client.post("/events/", event_payload(), format="json")
+        second = client.post("/events/", event_payload(), format="json")
         assert first.status_code == 201
         assert second.status_code == 201
         assert first.json()["slug"] != second.json()["slug"]
 
     def test_venue_and_category_are_required(self, admin_user):
-        payload = _payload()
+        payload = event_payload()
         del payload["venue"]
         del payload["category"]
         response = auth_client(admin_user).post("/events/", payload, format="json")
@@ -1606,7 +1559,7 @@ class TestCreateValidation:
         past = timezone.now() - timedelta(days=2)
         response = auth_client(admin_user).post(
             "/events/",
-            _payload(
+            event_payload(
                 start_datetime=wall_clock(past),
                 end_datetime=wall_clock(past + timedelta(hours=2)),
             ),
@@ -1618,7 +1571,7 @@ class TestCreateValidation:
     def test_oversized_description_is_a_400_not_a_database_error(self, admin_user):
         huge = " ".join(f"w{i}" for i in range(300_000))
         response = auth_client(admin_user).post(
-            "/events/", _payload(description=huge), format="json"
+            "/events/", event_payload(description=huge), format="json"
         )
         assert response.status_code == 400
         assert "description" in response.json()
@@ -1756,6 +1709,41 @@ class TestOrganizerEventList:
             str(event.id) for event in mine
         }
 
+    def test_filters_by_status_and_search_within_own_events(self, organizer_user):
+        wanted = EventFactory(
+            organizer=organizer_user,
+            status=Event.Status.REJECTED,
+            title="Jazz on the Roof",
+        )
+        EventFactory(organizer=organizer_user, status=Event.Status.REJECTED)
+        EventFactory(
+            organizer=organizer_user, status=Event.Status.APPROVED, title="Jazz Brunch"
+        )
+        EventFactory(
+            organizer=UserFactory(role=Roles.ORGANIZER),
+            status=Event.Status.REJECTED,
+            title="Jazz Elsewhere",
+        )
+
+        response = auth_client(organizer_user).get(
+            "/organizer/events/", {"status": "rejected", "search": "jazz"}
+        )
+
+        assert [row["id"] for row in results(response)] == [str(wanted.id)]
+
+    def test_orders_oldest_listed_first_on_request(self, organizer_user):
+        first = EventFactory(organizer=organizer_user)
+        second = EventFactory(organizer=organizer_user)
+
+        response = auth_client(organizer_user).get(
+            "/organizer/events/", {"ordering": "listed"}
+        )
+
+        assert [row["id"] for row in results(response)] == [
+            str(first.id),
+            str(second.id),
+        ]
+
     def test_attendee_and_anonymous_are_refused(self):
         assert auth_client(UserFactory()).get("/organizer/events/").status_code == 403
         assert APIClient().get("/organizer/events/").status_code == 401
@@ -1856,9 +1844,7 @@ class TestVoidCompletedEvent:
 
 class TestInputAllowLists:
     def _organizer_client(self, event):
-        client = APIClient()
-        client.force_authenticate(event.organizer)
-        return client
+        return auth_client(event.organizer)
 
     @pytest.mark.parametrize("title", ["\u202eevil", "Night <3"])
     def test_title_refuses_characters_outside_the_allow_list(self, title):
@@ -2081,18 +2067,41 @@ class TestEventCancelAction:
 
 
 class TestEventRetryRefundsAction:
-    def test_admin_can_retry_an_events_refunds(self, monkeypatch):
+    def test_admin_can_retry_an_events_refunds(
+        self, monkeypatch, django_capture_on_commit_callbacks
+    ):
         mock_delay = MagicMock()
         monkeypatch.setattr(
             "apps.events.views.retry_event_refunds_task.delay", mock_delay
         )
         admin = UserFactory(role=Roles.ADMIN)
         event = EventFactory(status=Event.Status.CANCELLED)
+        booking = paid_booking(event, (TicketTierFactory(event=event), "30.00"))
+        refund = Refund.objects.create(
+            booking=booking,
+            reason=Refund.Reason.CANCELLED_EVENT,
+            key="retry-1",
+            status=Refund.Status.FAILED,
+            attempts=1,
+        )
+        RefundItem.objects.create(
+            refund=refund, ticket=booking.tickets.get(), amount="30.00"
+        )
 
-        response = auth_client(admin).post(f"/admin/events/{event.id}/retry-refunds/")
+        with django_capture_on_commit_callbacks(execute=True):
+            response = auth_client(admin).post(
+                f"/admin/events/{event.id}/retry-refunds/"
+            )
 
         assert response.status_code == 202
         mock_delay.assert_called_once_with(str(event.id))
+        entry = AuditEntry.objects.get()
+        assert (entry.actor, entry.action, entry.target_id, entry.details) == (
+            admin,
+            AuditEntry.Action.RETRIED_REFUNDS,
+            event.id,
+            {"failed_refunds": 1},
+        )
 
     def test_non_admin_is_rejected(self, monkeypatch):
         mock_delay = MagicMock()
@@ -2141,7 +2150,7 @@ class TestEditRacingCancel:
         }[edit]
 
         read_done, release = threading.Event(), threading.Event()
-        original_get_object = EventViewSet.get_object
+        original_get_object = GenericAPIView.get_object
 
         def paused_get_object(self):
             obj = original_get_object(self)
@@ -2150,7 +2159,7 @@ class TestEditRacingCancel:
                 release.wait(10)
             return obj
 
-        monkeypatch.setattr(EventViewSet, "get_object", paused_get_object)
+        monkeypatch.setattr(GenericAPIView, "get_object", paused_get_object)
         out = {}
 
         def owner_edit():
@@ -2175,3 +2184,121 @@ class TestEditRacingCancel:
         assert out["response"].status_code == 409
         event.refresh_from_db()
         assert event.status == Event.Status.CANCELLED
+
+
+# ==================================================
+# Workspace details and the admin Events page's two lists
+# ==================================================
+
+
+class TestWorkspaceDetails:
+    def test_only_the_organizer_and_admins_see_them(self, admin_client):
+        event = EventFactory(status=Event.Status.PENDING_APPROVAL)
+        reject_event(event, "Shorten it.", actor=UserFactory(role=Roles.ADMIN))
+        Event.objects.filter(pk=event.pk).update(status=Event.Status.APPROVED)
+        url = f"/events/{event.pk}/"
+
+        mine = auth_client(event.organizer).get(url).data
+        admin = admin_client.get(url).data
+        public = APIClient().get(url).data
+
+        for data in (mine, admin):
+            assert data["organizer_name"] == event.organizer.full_name
+            assert data["sent_back_at"] is not None
+            assert data["door_opens_at"] is not None
+        for field in (
+            "organizer_name",
+            "sent_back_at",
+            "door_opens_at",
+            "tickets_held",
+        ):
+            assert field not in public
+
+    def test_counts_only_tickets_people_hold(self, admin_client):
+        event = EventFactory(status=Event.Status.PENDING_APPROVAL)
+        for ticket_status in (Ticket.Status.VALID, Ticket.Status.USED):
+            TicketFactory(
+                event_seat=EventSeatFactory(event=event), status=ticket_status
+            )
+        for ticket_status in (Ticket.Status.PENDING, Ticket.Status.CANCELLED):
+            TicketFactory(
+                event_seat=EventSeatFactory(event=event), status=ticket_status
+            )
+        EventFactory(status=Event.Status.PENDING_APPROVAL)
+
+        rows = results(admin_client.get("/events/", {"status": "pending_approval"}))
+
+        assert {row["id"]: row["tickets_held"] for row in rows}[str(event.pk)] == 2
+        assert sorted(row["tickets_held"] for row in rows) == [0, 2]
+
+    def test_never_sent_back_is_null(self, admin_client):
+        event = EventFactory(status=Event.Status.PENDING_APPROVAL)
+        assert admin_client.get(f"/events/{event.pk}/").data["sent_back_at"] is None
+
+    def test_they_cannot_be_written(self, admin_client):
+        event = EventFactory(organizer=UserFactory(role=Roles.ADMIN))
+        response = auth_client(event.organizer).patch(
+            f"/events/{event.pk}/", {"organizer_name": "Someone else"}, format="json"
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+class TestEventListOrdering:
+    def test_upcoming_can_page_soonest_first(self):
+        now = timezone.now()
+        later, soonest, middle = (
+            EventFactory(
+                status=Event.Status.APPROVED,
+                start_datetime=now + timedelta(days=days),
+                end_datetime=now + timedelta(days=days, hours=2),
+            )
+            for days in (30, 2, 10)
+        )
+
+        response = APIClient().get(
+            "/events/", {"status": "approved", "ordering": "start"}
+        )
+
+        assert [row["id"] for row in results(response)] == [
+            str(soonest.id),
+            str(middle.id),
+            str(later.id),
+        ]
+
+
+class TestAdminEventLists:
+    def test_waiting_for_review_oldest_first(self, admin_client):
+        first = EventFactory(status=Event.Status.PENDING_APPROVAL)
+        second = EventFactory(status=Event.Status.PENDING_APPROVAL)
+        EventFactory(status=Event.Status.APPROVED)
+
+        response = admin_client.get(
+            "/events/", {"status": "pending_approval", "ordering": "listed"}
+        )
+
+        assert [row["id"] for row in results(response)] == [
+            str(first.pk),
+            str(second.pk),
+        ]
+
+    def test_all_other_events_newest_listed_first(self, admin_client):
+        older = EventFactory(status=Event.Status.APPROVED)
+        EventFactory(status=Event.Status.PENDING_APPROVAL)
+        newer = EventFactory(status=Event.Status.REJECTED)
+
+        response = admin_client.get(
+            "/events/",
+            {
+                "status": ["approved", "rejected", "cancelled", "completed"],
+                "ordering": "-listed",
+            },
+        )
+
+        assert [row["id"] for row in results(response)] == [
+            str(newer.pk),
+            str(older.pk),
+        ]
+
+    def test_unknown_ordering_or_status_is_refused(self, admin_client):
+        assert admin_client.get("/events/", {"status": "nope"}).status_code == 400
+        assert admin_client.get("/events/", {"ordering": "title"}).status_code == 400

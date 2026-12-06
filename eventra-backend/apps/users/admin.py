@@ -1,5 +1,9 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
+from django.db import transaction
+
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
 
 from .models import User
 
@@ -58,3 +62,21 @@ class CustomUserAdmin(UserAdmin):
         ),
     )
     readonly_fields = ("created_at", "last_updated", "last_login")
+
+    def save_model(self, request, obj, form, change):
+        old_role = (
+            User.objects.filter(pk=obj.pk).values_list("role", flat=True).first()
+            if change
+            else ""
+        )
+        with transaction.atomic():
+            super().save_model(request, obj, form, change)
+            if obj.role != old_role:
+                record(
+                    actor=request.user,
+                    action=AuditEntry.Action.CHANGED_ROLE,
+                    target=obj,
+                    person=obj,
+                    old_role=old_role,
+                    new_role=obj.role,
+                )

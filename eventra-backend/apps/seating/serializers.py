@@ -14,7 +14,7 @@ class EventSeatSerializer(serializers.ModelSerializer):
     row_label = serializers.CharField(source="seat.row_label", read_only=True)
     seat_number = serializers.IntegerField(source="seat.seat_number", read_only=True)
     tier_name = serializers.CharField(source="ticket_tier.name", read_only=True)
-    price = serializers.SerializerMethodField()
+    price = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
 
     class Meta:
         model = EventSeat
@@ -29,9 +29,6 @@ class EventSeatSerializer(serializers.ModelSerializer):
             "status",
         ]
         read_only_fields = fields
-
-    def get_price(self, obj: EventSeat):
-        return obj.price
 
 
 def serialize_seats_for_ws(seats) -> list[dict]:

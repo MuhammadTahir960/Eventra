@@ -2,6 +2,7 @@ import contextlib
 import unicodedata
 
 from django.core.exceptions import ValidationError
+from PIL import Image
 
 from .constants import (
     ALLOWED_IMAGE_FORMATS,
@@ -34,8 +35,6 @@ def validate_image_upload_size(file) -> None:
 
 
 def _check_pixel_count(file) -> None:
-    from PIL import Image
-
     try:
         with Image.open(file) as img:
             width, height = img.size

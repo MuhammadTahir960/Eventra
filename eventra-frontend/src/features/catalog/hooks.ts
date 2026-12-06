@@ -2,13 +2,21 @@ import { useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api-client'
 import { countryName } from '@/lib/format'
 import { fetchAllPages } from '@/lib/pagination'
-import type { Category, Country, League, Partner, Team, Venue } from './types'
+import type {
+  Category,
+  Country,
+  League,
+  Partner,
+  Sport,
+  Team,
+  Venue,
+} from './types'
 
 // Reference data changes rarely, so keep it fresh for 5 minutes
 const REFERENCE_STALE_MS = 5 * 60_000
 
-// The event API returns bare IDs for venue/category/teams, so pages load
-// these lists once and look names, photos and cities up by ID.
+// Reference lists for pickers and admin pages, with a by-id map for the pages
+// that open one item (events carry their own venue, category and teams).
 function toMap<T extends { id: string }>(items: T[]): Map<string, T> {
   return new Map(items.map((item) => [item.id, item]))
 }
@@ -77,5 +85,13 @@ export function useLeagues(enabled = true) {
     staleTime: REFERENCE_STALE_MS,
     enabled,
     select: toMap,
+  })
+}
+
+export function useSports() {
+  return useQuery({
+    queryKey: ['catalog', 'sports'],
+    queryFn: ({ signal }) => fetchAllPages<Sport>('/sports/', {}, signal),
+    staleTime: REFERENCE_STALE_MS,
   })
 }

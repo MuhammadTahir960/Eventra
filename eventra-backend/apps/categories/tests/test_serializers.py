@@ -1,15 +1,11 @@
 import pytest
 
+from tests.helpers import category_payload
+
 from ..factories import CategoryFactory
 from ..serializers import CategorySerializer
 
 pytestmark = pytest.mark.django_db
-
-
-def _payload(**overrides):
-    payload = {"name": "New Category", "icon": "music", "sort_order": 0}
-    payload.update(overrides)
-    return payload
 
 
 # ==================================================
@@ -18,7 +14,7 @@ def _payload(**overrides):
 
 
 def test_valid_payload_creates_category():
-    serializer = CategorySerializer(data=_payload())
+    serializer = CategorySerializer(data=category_payload())
     assert serializer.is_valid(), serializer.errors
     category = serializer.save()
     assert category.name == "New Category"
@@ -26,7 +22,7 @@ def test_valid_payload_creates_category():
 
 
 def test_id_and_slug_are_read_only():
-    serializer = CategorySerializer(data=_payload())
+    serializer = CategorySerializer(data=category_payload())
     serializer.is_valid()
     category = serializer.save()
     data = CategorySerializer(category).data
@@ -42,21 +38,21 @@ def test_id_and_slug_are_read_only():
 @pytest.mark.parametrize("name", ["Music", "MUSIC"])
 def test_duplicate_active_name_rejected(name):
     CategoryFactory(name="Music")
-    serializer = CategorySerializer(data=_payload(name=name))
+    serializer = CategorySerializer(data=category_payload(name=name))
     assert serializer.is_valid() is False
     assert "name" in serializer.errors
 
 
 def test_duplicate_against_soft_deleted_category_gives_restore_hint():
     CategoryFactory(name="Music", is_active=False)
-    serializer = CategorySerializer(data=_payload(name="Music"))
+    serializer = CategorySerializer(data=category_payload(name="Music"))
     assert serializer.is_valid() is False
     assert "restore" in str(serializer.errors["name"]).lower()
 
 
 def test_unique_name_is_accepted():
     CategoryFactory(name="Music")
-    serializer = CategorySerializer(data=_payload(name="Sports"))
+    serializer = CategorySerializer(data=category_payload(name="Sports"))
     assert serializer.is_valid(), serializer.errors
 
 
@@ -66,7 +62,7 @@ def test_race_condition_integrity_error_becomes_validation_error():
     CategoryFactory(name="Music")
     serializer = CategorySerializer()
     with pytest.raises(drf_serializers.ValidationError):
-        serializer.create(_payload(name="Music"))
+        serializer.create(category_payload(name="Music"))
 
 
 def test_update_race_condition_integrity_error_becomes_validation_error():
@@ -110,25 +106,27 @@ def test_missing_name_rejected():
 
 
 def test_blank_name_rejected():
-    serializer = CategorySerializer(data=_payload(name=""))
+    serializer = CategorySerializer(data=category_payload(name=""))
     assert serializer.is_valid() is False
     assert "name" in serializer.errors
 
 
 def test_negative_sort_order_rejected():
-    serializer = CategorySerializer(data=_payload(sort_order=-1))
+    serializer = CategorySerializer(data=category_payload(sort_order=-1))
     assert serializer.is_valid() is False
     assert "sort_order" in serializer.errors
 
 
 def test_name_over_max_length_rejected():
-    serializer = CategorySerializer(data=_payload(name="A" * 101))
+    serializer = CategorySerializer(data=category_payload(name="A" * 101))
     assert serializer.is_valid() is False
     assert "name" in serializer.errors
 
 
 @pytest.mark.parametrize("icon", ["star", "<svg>", "", "x" * 30])
 def test_icon_must_be_one_of_the_known_keys(icon):
-    serializer = CategorySerializer(data=_payload(name="Jazz Nights", icon=icon))
+    serializer = CategorySerializer(
+        data=category_payload(name="Jazz Nights", icon=icon)
+    )
     assert not serializer.is_valid()
     assert "icon" in serializer.errors

@@ -1,6 +1,5 @@
 import logging
 
-from django.db.models import Sum
 from django.http import HttpResponse
 from rest_framework import generics, permissions, status
 from rest_framework.permissions import AllowAny
@@ -10,11 +9,10 @@ from rest_framework.views import APIView
 from apps.common.permissions import IsAdmin
 from apps.events.models import Event
 
-from .models import Payment, RefundItem
+from .models import Payment
 from .serializers import PartialRefundSerializer
 from .services import (
     PaymentNotFoundError,
-    RefundNotAllowedError,
     WebhookSignatureError,
     confirm_payment_from_webhook,
     mark_payment_from_webhook,
@@ -72,14 +70,10 @@ class AdminEventPartialRefundsView(APIView):
         event = generics.get_object_or_404(Event.all_objects, pk=event_id)
         serializer = PartialRefundSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        try:
-            refunds = refund_part_of_event(event, serializer.validated_data["percent"])
-        except RefundNotAllowedError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        total = RefundItem.objects.filter(refund__in=refunds).aggregate(
-            total=Sum("amount")
-        )["total"]
+        refunds, total = refund_part_of_event(
+            event, serializer.validated_data["percent"], actor=request.user
+        )
         return Response(
-            {"refunds": len(refunds), "amount": str(total or "0.00")},
+            {"refunds": len(refunds), "amount": str(total)},
             status=status.HTTP_201_CREATED,
         )

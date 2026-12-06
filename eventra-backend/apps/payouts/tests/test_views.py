@@ -13,13 +13,13 @@ from rest_framework.test import APIClient
 
 from apps.bookings.models import Booking
 from apps.common.constants import Roles
-from apps.events.factories import EventFactory
+from apps.events.factories import EventFactory, TicketTierFactory
 from apps.events.models import Event
 from apps.seating.factories import EventSeatFactory
 from apps.seating.models import EventSeat
 from apps.tickets.factories import TicketFactory
 from apps.users.factories import UserFactory
-from tests.helpers import auth_client, confirmed_booking_with_ticket
+from tests.helpers import auth_client, confirmed_booking_with_ticket, paid_booking
 
 from .. import account_numbers
 from ..factories import OrganizerPayoutFactory, PartnerFactory
@@ -27,7 +27,7 @@ from ..models import OrganizerPayout
 from ..views import (
     AdminPayoutListView,
     AdminPayoutSettleView,
-    OrganizerEventSalesView,
+    EventSalesView,
     OrganizerPayoutListView,
 )
 
@@ -48,24 +48,23 @@ class TestUrlsResolveToDedicatedViews:
 
     def test_organizer_event_sales_route(self):
         event = EventFactory()
-        match = resolve(f"/organizer/events/{event.id}/sales/")
-        assert match.func.cls == OrganizerEventSalesView
+        match = resolve(f"/events/{event.id}/sales/")
+        assert match.func.cls == EventSalesView
 
 
-class TestOrganizerEventSalesView:
+class TestEventSalesView:
     def test_owning_organizer_sees_sales(self):
         organizer = UserFactory(role=Roles.ORGANIZER)
         event = EventFactory(organizer=organizer, status=Event.Status.COMPLETED)
         confirmed_booking_with_ticket(event, Decimal("40.00"))
 
-        response = auth_client(organizer).get(f"/organizer/events/{event.id}/sales/")
+        response = auth_client(organizer).get(f"/events/{event.id}/sales/")
 
         assert response.status_code == status.HTTP_200_OK
         assert response.data["tickets_sold"] == 1
         assert response.data["currency"] == "usd"
         assert Decimal(response.data["gross_revenue"]) == Decimal("40.00")
-        assert len(response.data["tickets"]) == 1
-        assert response.data["tickets"][0]["status"] == "confirmed"
+        assert "tickets" not in response.data
 
     def test_refunded_ticket_is_reflected_over_http(self):
         organizer = UserFactory(role=Roles.ORGANIZER)
@@ -74,24 +73,25 @@ class TestOrganizerEventSalesView:
         booking.status = Booking.Status.REFUNDED
         booking.save(update_fields=["status"])
 
-        response = auth_client(organizer).get(f"/organizer/events/{event.id}/sales/")
+        response = auth_client(organizer).get(f"/events/{event.id}/sales/")
 
         assert response.status_code == status.HTTP_200_OK
-        assert response.data["tickets_sold"] == 1
-        assert Decimal(response.data["gross_revenue"]) == Decimal("0.00")
-        assert response.data["tickets"][0]["status"] == "refunded"
-        assert Decimal(response.data["tickets"][0]["amount"]) == Decimal("60.00")
+        assert (response.data["tickets_sold"], response.data["tickets_refunded"]) == (
+            1,
+            1,
+        )
+        assert Decimal(response.data["net_amount"]) == Decimal("0.00")
 
     def test_event_with_no_sales_returns_zeroed_response(self):
         organizer = UserFactory(role=Roles.ORGANIZER)
         event = EventFactory(organizer=organizer, status=Event.Status.COMPLETED)
 
-        response = auth_client(organizer).get(f"/organizer/events/{event.id}/sales/")
+        response = auth_client(organizer).get(f"/events/{event.id}/sales/")
 
         assert response.status_code == status.HTTP_200_OK
         assert response.data["tickets_sold"] == 0
         assert Decimal(response.data["gross_revenue"]) == Decimal("0.00")
-        assert response.data["tickets"] == []
+        assert response.data["tiers"] == []
 
     def test_owning_organizer_can_still_see_sales_for_a_soft_deleted_event(self):
         organizer = UserFactory(role=Roles.ORGANIZER)
@@ -100,7 +100,7 @@ class TestOrganizerEventSalesView:
         )
         confirmed_booking_with_ticket(event, Decimal("20.00"))
 
-        response = auth_client(organizer).get(f"/organizer/events/{event.id}/sales/")
+        response = auth_client(organizer).get(f"/events/{event.id}/sales/")
 
         assert response.status_code == status.HTTP_200_OK
         assert Decimal(response.data["gross_revenue"]) == Decimal("20.00")
@@ -109,16 +109,14 @@ class TestOrganizerEventSalesView:
         organizer = UserFactory(role=Roles.ORGANIZER)
         missing_id = "11111111-1111-1111-1111-111111111111"
 
-        response = auth_client(organizer).get(f"/organizer/events/{missing_id}/sales/")
+        response = auth_client(organizer).get(f"/events/{missing_id}/sales/")
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
     def test_malformed_event_id_returns_404_not_500(self):
         organizer = UserFactory(role=Roles.ORGANIZER)
 
-        response = auth_client(organizer).get(
-            "/organizer/events/not-a-real-uuid/sales/"
-        )
+        response = auth_client(organizer).get("/events/not-a-real-uuid/sales/")
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
@@ -126,26 +124,89 @@ class TestOrganizerEventSalesView:
         event = EventFactory()
         other_organizer = UserFactory(role=Roles.ORGANIZER)
 
-        response = auth_client(other_organizer).get(
-            f"/organizer/events/{event.id}/sales/"
-        )
+        response = auth_client(other_organizer).get(f"/events/{event.id}/sales/")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    def test_admin_is_not_granted_access(self):
+    def test_admin_can_open_any_events_sales(self):
         event = EventFactory()
         admin = UserFactory(role=Roles.ADMIN)
 
-        response = auth_client(admin).get(f"/organizer/events/{event.id}/sales/")
+        response = auth_client(admin).get(f"/events/{event.id}/sales/")
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.status_code == status.HTTP_200_OK
 
     def test_unauthenticated_is_rejected(self):
         event = EventFactory()
 
-        response = APIClient().get(f"/organizer/events/{event.id}/sales/")
+        response = APIClient().get(f"/events/{event.id}/sales/")
 
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_attendee_is_rejected_even_with_a_ticket(self):
+        event = EventFactory()
+        attendee = UserFactory(role=Roles.ATTENDEE)
+        paid_booking(event, (TicketTierFactory(event=event), "10.00"), user=attendee)
+        client = auth_client(attendee)
+
+        for url in (f"/events/{event.id}/sales/", f"/events/{event.id}/sales/tickets/"):
+            assert client.get(url).status_code == status.HTTP_403_FORBIDDEN
+
+
+class TestEventSoldTicketListView:
+    def _sold(self):
+        organizer = UserFactory(role=Roles.ORGANIZER)
+        event = EventFactory(organizer=organizer, status=Event.Status.COMPLETED)
+        buyer = UserFactory(first_name="Amelia", last_name="Hart")
+        booking = paid_booking(
+            event, (TicketTierFactory(event=event), "30.00"), user=buyer
+        )
+        return organizer, event, booking
+
+    def test_lists_tickets_with_names_and_never_emails(self):
+        organizer, event, booking = self._sold()
+
+        response = auth_client(organizer).get(f"/events/{event.id}/sales/tickets/")
+
+        assert response.status_code == status.HTTP_200_OK
+        (row,) = response.data["results"]
+        seat = booking.tickets.get().event_seat.seat
+        assert row["buyer_name"] == "Amelia Hart"
+        assert row["seat"] == (
+            f"{seat.section}, row {seat.row_label}, seat {seat.seat_number}"
+        )
+        assert row["status"] == "valid"
+        assert booking.user.email not in str(response.data)
+
+    def test_a_deleted_account_shows_as_deleted_user(self):
+        organizer, event, booking = self._sold()
+        booking.user.first_name, booking.user.last_name = "Deleted", "user"
+        booking.user.save(update_fields=["first_name", "last_name"])
+
+        response = auth_client(organizer).get(f"/events/{event.id}/sales/tickets/")
+
+        assert response.data["results"][0]["buyer_name"] == "Deleted user"
+
+    def test_search_is_bounded_and_filters_by_name(self):
+        organizer, event, _ = self._sold()
+        url = f"/events/{event.id}/sales/tickets/"
+
+        client = auth_client(organizer)
+        assert client.get(url, {"search": "hart"}).data["count"] == 1
+        for bad in ("x" * 101, "ha\x00rt"):
+            assert client.get(url, {"search": bad}).status_code == 400
+
+    def test_another_organizer_is_refused_and_admins_are_let_in(self):
+        _, event, _ = self._sold()
+        url = f"/events/{event.id}/sales/tickets/"
+
+        other = auth_client(UserFactory(role=Roles.ORGANIZER)).get(url)
+        admin = auth_client(UserFactory(role=Roles.ADMIN)).get(url)
+
+        assert (other.status_code, admin.status_code) == (
+            status.HTTP_403_FORBIDDEN,
+            status.HTTP_200_OK,
+        )
 
 
 class TestOrganizerPayoutListView:
@@ -279,6 +340,20 @@ class TestAwaitingPayoutLists:
         assert rows[str(ready.id)]["eligible"] is True
         assert rows[str(waiting.id)]["eligible"] is False
         assert rows[str(ready.id)]["net_amount"] == "45.00"
+
+    def test_splits_by_whether_the_wait_is_over(self, admin_client, organizer_user):
+        ready = _completed_with_sale(organizer=organizer_user)
+        waiting = _completed_with_sale(organizer=organizer_user, hours_ago=2)
+
+        for client, path in (
+            (admin_client, "/admin/payouts/ready/"),
+            (auth_client(organizer_user), "/organizer/payouts/upcoming/"),
+        ):
+            eligible = client.get(path, {"eligible": "true"}).data
+            not_yet = client.get(path, {"eligible": "false"}).data
+            assert [row["event_id"] for row in eligible["results"]] == [str(ready.id)]
+            assert [row["event_id"] for row in not_yet["results"]] == [str(waiting.id)]
+            assert (eligible["count"], not_yet["count"]) == (1, 1)
 
     def test_organizer_upcoming_list_is_scoped_to_own_events(self, organizer_user):
         own = _completed_with_sale(organizer=organizer_user, hours_ago=2)

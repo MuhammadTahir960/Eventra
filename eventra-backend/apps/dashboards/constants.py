@@ -1,0 +1,9 @@
+from datetime import timedelta
+
+RECENT_DAYS = 30
+STARTING_SOON = timedelta(days=7)
+REVIEW_URGENT = timedelta(hours=48)
+UPCOMING_LIMIT = 5
+RECENT_ACTIONS_LIMIT = 5
+LATEST_SALES_LIMIT = 5
+COMPLETED_PAGE_SIZE = 10

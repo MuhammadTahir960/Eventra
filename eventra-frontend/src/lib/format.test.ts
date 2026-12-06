@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isUuid } from './ids'
 import {
   countryName,
   formatDateTime,
   formatDateTimeLong,
   formatMoney,
+  relativeDay,
   toLocalInput,
+  waitedFor,
 } from './format'
 
 describe('formatMoney', () => {
@@ -63,4 +65,42 @@ describe('isUuid', () => {
       expect(isUuid(value)).toBe(false)
     },
   )
+})
+
+describe('relativeDay', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('counts calendar days at the venue, not 24-hour blocks', () => {
+    // 08:00 in London
+    vi.useFakeTimers({ now: new Date('2026-12-04T08:00:00Z') })
+
+    expect(relativeDay('2026-12-04T11:00:00Z', 'Europe/London')).toBe('Today')
+    expect(relativeDay('2026-12-05T21:00:00Z', 'Europe/London')).toBe(
+      'Tomorrow',
+    )
+    expect(relativeDay('2026-12-09T09:00:00Z', 'Europe/London')).toBe(
+      'In 5 days',
+    )
+  })
+
+  it("uses the venue's date, even when it differs from UTC", () => {
+    // 22:00 UTC on the 4th is already the 5th in Karachi
+    vi.useFakeTimers({ now: new Date('2026-12-04T22:00:00Z') })
+
+    expect(relativeDay('2026-12-04T23:00:00Z', 'Asia/Karachi')).toBe('Today')
+  })
+})
+
+describe('waitedFor', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('says minutes, then hours, then days', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-04T12:00:00Z') })
+
+    expect(waitedFor('2026-12-04T11:59:50Z')).toBe('1 min')
+    expect(waitedFor('2026-12-04T11:20:00Z')).toBe('40 min')
+    expect(waitedFor('2026-12-04T10:00:00Z')).toBe('2 hours')
+    expect(waitedFor('2026-12-03T11:00:00Z')).toBe('1 day')
+    expect(waitedFor('2026-12-01T12:00:00Z')).toBe('3 days')
+  })
 })

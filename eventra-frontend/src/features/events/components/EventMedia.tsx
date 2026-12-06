@@ -2,22 +2,19 @@ import { ImageWithFallback } from '@/components/ImageWithFallback'
 import { initial } from '@/lib/initial'
 import { cn } from '@/lib/utils'
 import type { EventItem } from '../types'
-import type { EventRefs } from '../lookups'
 
 // An event's picture. Events have no image of their own, so in order:
 // the venue photo, the two team logos for a match, or a serif initial.
 export function EventMedia({
   event,
-  refs,
   className,
   eager = false,
 }: {
   event: EventItem
-  refs: EventRefs
   className?: string
   eager?: boolean
 }) {
-  const { venue, home, away } = refs
+  const { venue, home_team: home, away_team: away } = event
   const base = cn('relative overflow-hidden rounded-lg', className)
 
   if (event.event_type === 'sports_match' && home && away) {

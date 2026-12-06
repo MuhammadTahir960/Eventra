@@ -5,9 +5,14 @@ from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from django.core.exceptions import ValidationError
 from django.core.validators import EmailValidator
 from django.db import models
+from django.db.models.functions import Concat
 
 from apps.common.constants import Roles
 from apps.common.validators import validate_proper_name
+
+
+def full_name_of(path: str) -> Concat:
+    return Concat(f"{path}__first_name", models.Value(" "), f"{path}__last_name")
 
 
 class UserManager(BaseUserManager):
@@ -20,18 +25,14 @@ class UserManager(BaseUserManager):
         except ValidationError as exc:
             raise ValueError("Users must have a valid email address") from exc
         user = self.model(email=email, **extra_fields)
-        # always goes through Django's hasher, never stored raw
         user.set_password(password)
         user.save(using=self._db)
         return user
 
     def create_superuser(self, email, password=None, **extra_fields):
-        # createsuperuser needs these two flags to grant full access —
-        # role=admin alone isn't enough, since is_staff/is_superuser are what
-        # Django's own admin site and permission system actually check.
+        # Django admin checks these flags, not the role
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
-        # superuser shouldn't be gated by email verification
         extra_fields.setdefault("is_active", True)
         extra_fields.setdefault("role", Roles.ADMIN)
 
@@ -53,6 +54,10 @@ class CanonicalEmail(models.Func):
         " || '@' || split_part(lower(%(expressions)s), '@', 2) END"
     )
     output_field = models.CharField()
+
+    def as_sql(self, compiler, connection, **extra_context):
+        sql, params = super().as_sql(compiler, connection, **extra_context)
+        return sql, (*params,) * self.template.count("%(expressions)s")
 
 
 class User(AbstractBaseUser, PermissionsMixin):
@@ -77,8 +82,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     is_active = models.BooleanField(default=False)
     is_email_verified = models.BooleanField(default=False)
 
-    # not part of RBAC (role does that) — this exists only so Django's admin
-    # site and createsuperuser work correctly; PermissionsMixin alone doesn't provide it
+    # For Django admin only; permissions in the API come from `role`
     is_staff = models.BooleanField(default=False)
 
     created_at = models.DateTimeField(auto_now_add=True)

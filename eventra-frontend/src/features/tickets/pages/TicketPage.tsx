@@ -9,7 +9,6 @@ import { StatusBadge } from '@/components/StatusBadge'
 import { TicketStub } from '@/components/TicketStub'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
-import { useEventLookups } from '@/features/events/lookups'
 import { ApiError, errorMessage } from '@/lib/api-client'
 import { formatDateTimeLong } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
@@ -30,7 +29,6 @@ export function TicketPage() {
   usePageTitle(ticket.data ? `Ticket: ${ticket.data.event_title}` : 'Ticket')
   const events = useEventsById(ticket.data ? [ticket.data.event_id] : [])
   const event = ticket.data ? events.byId.get(ticket.data.event_id) : undefined
-  const { resolve } = useEventLookups(event ? [event] : undefined)
   const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -75,7 +73,7 @@ export function TicketPage() {
 
   const item = ticket.data
   const status = TICKET_STATUS[item.status]
-  const venue = event ? resolve(event).venue : undefined
+  const venue = event?.venue
 
   async function download() {
     setDownloading(true)
@@ -93,7 +91,7 @@ export function TicketPage() {
     <div className="gutter mx-auto flex max-w-[480px] flex-col gap-6 pt-6">
       <Link
         to="/bookings"
-        className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+        className="-my-3 inline-flex items-center gap-1.5 py-3 text-sm text-muted-foreground hover:text-foreground"
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} size={16} aria-hidden />
         My tickets

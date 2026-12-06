@@ -1,81 +1,38 @@
 import pytest
 
 from ..factories import CategoryFactory
+from ..models import Category
 from ..services import (
     DuplicateCategoryError,
-    InactiveDuplicateCategoryError,
     ensure_can_restore_category,
-    ensure_unique_category_name,
-    find_conflicting_category,
+    same_name,
 )
 
 pytestmark = pytest.mark.django_db
 
 
 # ==================================================
-# find_conflicting_category
+# same_name
 # ==================================================
 
 
-def test_returns_none_when_no_conflict_exists():
-    assert find_conflicting_category("Music") is None
+def _clashes(name):
+    return Category.all_objects.filter(same_name(name))
 
 
-def test_finds_conflict_by_exact_name():
+def test_same_name_matches_any_case():
     existing = CategoryFactory(name="Music")
-    assert find_conflicting_category("Music") == existing
+    assert list(_clashes("MUSIC")) == [existing]
 
 
-def test_finds_conflict_case_insensitively():
-    existing = CategoryFactory(name="Music")
-    assert find_conflicting_category("MUSIC") == existing
-
-
-def test_finds_conflict_via_derived_slug_even_with_different_name():
+def test_same_name_matches_the_derived_slug_even_with_a_different_name():
     existing = CategoryFactory(name="Something Else", slug="rock-roll")
-    assert find_conflicting_category("Rock & Roll") == existing
+    assert list(_clashes("Rock & Roll")) == [existing]
 
 
-def test_finds_conflict_among_soft_deleted_rows():
-    existing = CategoryFactory(name="Music", is_active=False)
-    assert find_conflicting_category("Music") == existing
-
-
-def test_exclude_pk_omits_the_given_row():
-    existing = CategoryFactory(name="Music")
-    assert find_conflicting_category("Music", exclude_pk=existing.pk) is None
-
-
-# ==================================================
-# ensure_unique_category_name
-# ==================================================
-
-
-def test_no_exception_when_name_is_free():
-    ensure_unique_category_name("Brand New Category")
-
-
-def test_raises_duplicate_error_for_active_conflict():
+def test_same_name_matches_nothing_for_a_new_name():
     CategoryFactory(name="Music")
-    with pytest.raises(DuplicateCategoryError):
-        ensure_unique_category_name("Music")
-
-
-def test_raises_inactive_duplicate_error_for_soft_deleted_conflict():
-    CategoryFactory(name="Music", is_active=False)
-    with pytest.raises(InactiveDuplicateCategoryError):
-        ensure_unique_category_name("Music")
-
-
-def test_inactive_duplicate_error_is_a_duplicate_category_error():
-    CategoryFactory(name="Music", is_active=False)
-    with pytest.raises(DuplicateCategoryError):
-        ensure_unique_category_name("Music")
-
-
-def test_exclude_pk_allows_updating_a_row_with_its_own_name():
-    existing = CategoryFactory(name="Music")
-    ensure_unique_category_name("Music", exclude_pk=existing.pk)
+    assert not _clashes("Theatre").exists()
 
 
 # ==================================================

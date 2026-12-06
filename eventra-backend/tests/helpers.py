@@ -3,17 +3,22 @@ import os
 import subprocess
 import sys
 import threading
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth.models import AnonymousUser
 from django.db import connection
+from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.bookings.factories import BookingFactory
 from apps.bookings.models import Booking
+from apps.categories.factories import CategoryFactory
+from apps.events.factories import EventFactory, TicketTierFactory
+from apps.events.models import Event
 from apps.payments.factories import PaymentFactory
 from apps.payments.models import Payment, Refund
 from apps.payments.services import _to_cents, confirm_payment_from_webhook
@@ -22,6 +27,7 @@ from apps.seating.models import EventSeat
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
+from apps.venues.factories import SeatFactory, VenueFactory
 
 
 def wall_clock(moment, time_zone="America/Guayaquil"):
@@ -50,6 +56,23 @@ def paid_booking(event, *seats_and_prices, user=None):
         stripe_payment_intent_id=f"pi_{booking.id}",
         status=Payment.Status.SUCCEEDED,
     )
+    return booking
+
+
+def sold(event, price="10.00"):
+    paid_booking(event, (TicketTierFactory(event=event), price))
+    return event
+
+
+def sell_ticket(event, status=Booking.Status.CONFIRMED, user=None):
+    booking = BookingFactory(status=status, user=user or UserFactory())
+    seat = EventSeatFactory(
+        event=event,
+        ticket_tier=TicketTierFactory(event=event),
+        seat=SeatFactory(venue=event.venue),
+        status=EventSeat.Status.BOOKED,
+    )
+    TicketFactory(booking=booking, event_seat=seat)
     return booking
 
 
@@ -166,4 +189,44 @@ def run_with_settings(settings_module, env=None, code="import django; django.set
         capture_output=True,
         text=True,
         timeout=60,
+    )
+
+
+def category_payload(**overrides):
+    return {"name": "New Category", "icon": "music", "sort_order": 0, **overrides}
+
+
+def venue_payload(**overrides):
+    return {
+        "name": "New Arena",
+        "address": "123 Main St",
+        "city": "Nairobi",
+        "country": "KE",
+        "capacity": 500,
+        **overrides,
+    }
+
+
+def event_payload(**overrides):
+    start = timezone.now() + timedelta(days=10)
+    return {
+        "venue": str(VenueFactory().id),
+        "category": str(CategoryFactory().id),
+        "title": "New Event",
+        "description": "Details here.",
+        "event_type": Event.EventType.GENERAL,
+        "is_seated": True,
+        "start_datetime": wall_clock(start),
+        "end_datetime": wall_clock(start + timedelta(hours=3)),
+        **overrides,
+    }
+
+
+def door_open_event(**fields):
+    start = timezone.now() + timedelta(hours=1)
+    return EventFactory(
+        status=Event.Status.APPROVED,
+        start_datetime=start,
+        end_datetime=start + timedelta(hours=3),
+        **fields,
     )

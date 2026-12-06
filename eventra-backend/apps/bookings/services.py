@@ -3,7 +3,8 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from apps.events.models import Event
+from apps.common.exceptions import ConflictError
+from apps.events.services import locked_event
 from apps.payments.services import (
     cancel_payment_intent_if_unpaid,
     create_or_refresh_payment_intent,
@@ -19,27 +20,29 @@ BOOKING_EXPIRY_MINUTES = 5
 
 
 class HoldNotFoundError(Exception):
-    """No SeatHold rows match the given hold_id for the requesting user."""
+    pass
 
 
-class HoldExpiredError(Exception):
-    """The hold group exists but has already expired."""
+class HoldExpiredError(ConflictError):
+    def __init__(self):
+        super().__init__("This hold has already expired.")
 
 
-class BookingNotPendingError(Exception):
-    """The booking exists but isn't in a state the requested action allows."""
+class BookingNotPendingError(ConflictError):
+    def __init__(self):
+        super().__init__("Checkout is only available for pending bookings.")
 
 
-class BookingExpiredError(Exception):
-    """The unpaid booking is past its payment window and is about to be swept."""
+class BookingExpiredError(ConflictError):
+    pass
 
 
-class EventClosedError(Exception):
-    """The event is no longer approved/running, so it can't be sold."""
+class EventClosedError(ConflictError):
+    pass
 
 
 def _ensure_event_sellable(event) -> None:
-    if event.status != Event.Status.APPROVED or event.end_datetime <= timezone.now():
+    if not event.on_sale:
         raise EventClosedError("This event is no longer available for booking.")
 
 
@@ -82,7 +85,7 @@ def create_booking_from_hold(hold_id, user):
 
         now = timezone.now()
         if any(hold.expires_at < now for hold in seat_holds):
-            raise HoldExpiredError(f"Hold {hold_id} has already expired.")
+            raise HoldExpiredError()
 
         _ensure_event_sellable(seat_holds[0].event_seat.event)
 
@@ -111,9 +114,7 @@ def create_booking_from_hold(hold_id, user):
 
 def checkout_booking(booking):
     if booking.status != Booking.Status.PENDING:
-        raise BookingNotPendingError(
-            f"Booking {booking.id} is '{booking.status}', not 'pending'."
-        )
+        raise BookingNotPendingError()
 
     if booking.created_at < timezone.now() - timedelta(minutes=BOOKING_EXPIRY_MINUTES):
         raise BookingExpiredError(f"Booking {booking.id} has expired.")
@@ -133,14 +134,10 @@ def _confirm_free_booking(booking) -> None:
         booking = Booking.objects.select_for_update().get(id=booking.id)
         seats = booking.lock_held_seats()
         if booking.status != Booking.Status.PENDING:
-            raise BookingNotPendingError(
-                f"Booking {booking.id} is '{booking.status}', not 'pending'."
-            )
+            raise BookingNotPendingError()
         if not seats:
             raise BookingExpiredError(f"Booking {booking.id} has expired.")
-        _ensure_event_sellable(
-            Event.all_objects.select_for_update().get(pk=seats[0].event_id)
-        )
+        _ensure_event_sellable(locked_event(seats[0].event_id))
         fulfil_booking(booking, seats)
 
 

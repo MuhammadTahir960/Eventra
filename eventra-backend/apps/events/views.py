@@ -1,7 +1,5 @@
-import django_filters
-from django.contrib.postgres.search import SearchQuery, SearchVector
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import generics, permissions, status, views, viewsets
 from rest_framework.decorators import action
@@ -9,6 +7,8 @@ from rest_framework.exceptions import NotAuthenticated, PermissionDenied
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
 from apps.common.constants import Roles
 from apps.common.mixins import SoftDeleteDestroyMixin, SoftDeleteRestoreMixin
 from apps.common.permissions import (
@@ -18,13 +18,14 @@ from apps.common.permissions import (
     IsOwnerOrAdmin,
     has_role,
 )
+from apps.payments.services import event_failed_refunds
 from apps.payments.tasks import refund_event_bookings_task, retry_event_refunds_task
-from apps.venues.models import COUNTRY_CHOICES
 
-from .models import EVENT_SEARCH_CONFIG, Event, TicketTier
+from .constants import EVENT_RELATED
+from .filters import EventFilterSet
+from .models import Event, TicketTier
 from .serializers import (
     EventSerializer,
-    PendingEventSerializer,
     PostponementSerializer,
     RejectionSerializer,
     RunningLateSerializer,
@@ -32,87 +33,34 @@ from .serializers import (
     TierSectionMappingSerializer,
 )
 from .services import (
-    DuplicateEventSlugError,
-    EventEndNotExtendableError,
-    EventHasPaidBookingsError,
-    EventNotCancellableError,
-    EventNotDeletableError,
-    EventNotEditableError,
-    EventNotPendingApprovalError,
-    EventNotPostponableError,
     InvalidEventEndError,
-    SeatMapLockedError,
     approve_event,
     cancel_event,
     ensure_can_restore_event,
     ensure_event_deletable,
     ensure_event_editable,
     ensure_sections_mappable,
+    event_locations,
     extend_event_end,
     lock_event,
-    paid_bookings,
     postpone_event,
     reject_event,
     visible_events_for_ticket_holder,
     visible_events_for_user,
+    with_review_facts,
 )
-
-
-class EventFilterSet(django_filters.FilterSet):
-    category = django_filters.UUIDFilter(field_name="category_id")
-    city = django_filters.CharFilter(
-        field_name="venue__city", lookup_expr="iexact", max_length=100
-    )
-    country = django_filters.ChoiceFilter(
-        field_name="venue__country", choices=COUNTRY_CHOICES
-    )
-    status = django_filters.ChoiceFilter(choices=Event.Status.choices)
-    date_from = django_filters.DateTimeFilter(
-        field_name="start_datetime", lookup_expr="gte"
-    )
-    date_to = django_filters.DateTimeFilter(
-        field_name="start_datetime", lookup_expr="lte"
-    )
-    search = django_filters.CharFilter(method="filter_search", max_length=100)
-    is_active = django_filters.BooleanFilter()
-
-    class Meta:
-        model = Event
-        fields = [
-            "event_type",
-            "category",
-            "city",
-            "country",
-            "status",
-            "date_from",
-            "date_to",
-            "search",
-            "is_active",
-        ]
-
-    def filter_search(self, queryset, name, value):
-        return queryset.annotate(
-            search=SearchVector("title", "description", config=EVENT_SEARCH_CONFIG)
-        ).filter(
-            search=SearchQuery(
-                value, config=EVENT_SEARCH_CONFIG, search_type="websearch"
-            )
-        )
 
 
 def _save_locked(event, serializer, success_status, *checks):
     checks = (ensure_event_editable, *checks)
-    try:
+    for check in checks:
+        check(event)
+    serializer.is_valid(raise_exception=True)
+    with transaction.atomic():
+        lock_event(event)
         for check in checks:
             check(event)
-        serializer.is_valid(raise_exception=True)
-        with transaction.atomic():
-            lock_event(event)
-            for check in checks:
-                check(event)
-            serializer.save()
-    except (EventNotEditableError, SeatMapLockedError) as exc:
-        return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        serializer.save()
     return Response(serializer.data, status=success_status)
 
 
@@ -132,9 +80,7 @@ class EventViewSet(
     )
 
     def get_trash_queryset(self):
-        events = Event.all_objects.select_related(
-            "venue", "category", "organizer", "league", "home_team", "away_team"
-        )
+        events = Event.all_objects.select_related(*EVENT_RELATED)
         if has_role(self.request.user, Roles.ADMIN):
             return events
         return events.filter(organizer_id=self.request.user.id)
@@ -142,14 +88,16 @@ class EventViewSet(
     def get_queryset(self):
         user = self.request.user
         if self.include_inactive():
-            return (visible_events_for_user(user) | self.get_trash_queryset()).order_by(
-                "-start_datetime", "id"
-            )
-        if self.action in ("retrieve", "ticket_tiers") and self.request.method == "GET":
-            return visible_events_for_ticket_holder(user).order_by(
-                "-start_datetime", "id"
-            )
-        return visible_events_for_user(user).order_by("-start_datetime", "id")
+            events = visible_events_for_user(user) | self.get_trash_queryset()
+        elif (
+            self.action in ("retrieve", "ticket_tiers") and self.request.method == "GET"
+        ):
+            events = visible_events_for_ticket_holder(user)
+        else:
+            events = visible_events_for_user(user)
+        if has_role(user, Roles.ORGANIZER) or has_role(user, Roles.ADMIN):
+            events = with_review_facts(events)
+        return events.order_by("-start_datetime", "id")
 
     def get_permissions(self):
         if self.action in ("list", "retrieve", "locations"):
@@ -172,52 +120,42 @@ class EventViewSet(
     def create(self, request, *args, **kwargs):
         return super().create(request, *args, **kwargs)
 
-    def update(self, request, *args, **kwargs):
-        partial = kwargs.pop("partial", False)
-        instance = self.get_object()
-
-        with transaction.atomic():
-            lock_event(instance)
-            try:
-                ensure_event_editable(instance)
-            except EventNotEditableError as exc:
-                return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-
-            serializer = self.get_serializer(
-                instance, data=request.data, partial=partial
+    def perform_create(self, serializer):
+        event = serializer.save()
+        if has_role(self.request.user, Roles.ADMIN):
+            record(
+                actor=self.request.user,
+                action=AuditEntry.Action.CREATED_EVENT,
+                target=event,
+                payee=event.payee_partner.name if event.payee_partner else "",
             )
-            serializer.is_valid(raise_exception=True)
-            serializer.save()
-        return Response(serializer.data)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
+
+    def get_object(self):
+        event = super().get_object()
+        if self.action in ("update", "partial_update"):
+            lock_event(event)
+            ensure_event_editable(event)
+        return event
 
     def perform_delete_guard(self, instance):
-        try:
-            ensure_event_deletable(instance)
-        except EventNotDeletableError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        return None
+        ensure_event_deletable(instance)
 
     def perform_restore_guard(self, instance):
-        try:
-            ensure_can_restore_event(instance)
-        except DuplicateEventSlugError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
-        return None
+        ensure_can_restore_event(instance)
 
     @action(detail=False, methods=["get"], filterset_class=None, pagination_class=None)
     def locations(self, request):
-        places = (
-            visible_events_for_user(None)
-            .filter(
-                Q(status=Event.Status.COMPLETED) | Q(start_datetime__gt=timezone.now()),
-                venue__isnull=False,
-            )
-            .values_list("venue__country", "venue__city")
-            .distinct()
-            .order_by("venue__country", "venue__city")
-        )
         return Response(
-            [{"country": country, "city": city} for country, city in places]
+            event_locations(
+                visible_events_for_user(None).filter(
+                    Q(status=Event.Status.COMPLETED)
+                    | Q(start_datetime__gt=timezone.now())
+                )
+            )
         )
 
     @action(detail=True, methods=["post"])
@@ -225,10 +163,11 @@ class EventViewSet(
         event = self.get_object()
 
         with transaction.atomic():
-            try:
-                cancel_event(event, allow_completed=has_role(request.user, Roles.ADMIN))
-            except EventNotCancellableError as exc:
-                return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+            cancel_event(
+                event,
+                actor=request.user,
+                allow_completed=has_role(request.user, Roles.ADMIN),
+            )
 
             transaction.on_commit(
                 lambda: refund_event_bookings_task.delay(str(event.id)), robust=True
@@ -241,14 +180,11 @@ class EventViewSet(
         event = self.get_object()
         serializer = PostponementSerializer(data=request.data, context={"event": event})
         serializer.is_valid(raise_exception=True)
-        try:
-            postpone_event(
-                event,
-                serializer.validated_data["start_datetime"],
-                serializer.validated_data["end_datetime"],
-            )
-        except EventNotPostponableError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        postpone_event(
+            event,
+            serializer.validated_data["start_datetime"],
+            serializer.validated_data["end_datetime"],
+        )
         return Response(self.get_serializer(event).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"], url_path="extend-end")
@@ -263,8 +199,6 @@ class EventViewSet(
             return Response(
                 {"end_datetime": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST
             )
-        except EventEndNotExtendableError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
         return Response(self.get_serializer(event).data)
 
@@ -331,7 +265,16 @@ class EventRetryRefundsView(views.APIView):
 
     def post(self, request, event_id):
         event = get_object_or_404(Event.all_objects, pk=event_id)
-        retry_event_refunds_task.delay(str(event.id))
+        with transaction.atomic():
+            record(
+                actor=request.user,
+                action=AuditEntry.Action.RETRIED_REFUNDS,
+                target=event,
+                failed_refunds=event_failed_refunds(event.id).count(),
+            )
+            transaction.on_commit(
+                lambda: retry_event_refunds_task.delay(str(event.id)), robust=True
+            )
 
         return Response(status=status.HTTP_202_ACCEPTED)
 
@@ -341,10 +284,7 @@ class EventApproveView(views.APIView):
 
     def post(self, request, event_id):
         event = get_object_or_404(Event.objects, pk=event_id)
-        try:
-            approve_event(event)
-        except EventNotPendingApprovalError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        approve_event(event, actor=request.user)
         return Response(EventSerializer(event, context={"request": request}).data)
 
 
@@ -355,35 +295,18 @@ class EventRejectView(views.APIView):
         event = get_object_or_404(Event.objects, pk=event_id)
         payload = RejectionSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
-        try:
-            reject_event(event, payload.validated_data["reason"])
-        except (EventNotPendingApprovalError, EventHasPaidBookingsError) as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        reject_event(event, payload.validated_data["reason"], actor=request.user)
         return Response(EventSerializer(event, context={"request": request}).data)
-
-
-class EventPendingListView(generics.ListAPIView):
-    serializer_class = PendingEventSerializer
-    permission_classes = [permissions.IsAuthenticated, IsAdmin]
-
-    def get_queryset(self):
-        return (
-            Event.objects.filter(status=Event.Status.PENDING_APPROVAL)
-            .select_related("venue")
-            .annotate(has_paid_bookings=Exists(paid_bookings(OuterRef("pk"))))
-            .order_by("created_at")
-        )
 
 
 class OrganizerEventListView(generics.ListAPIView):
     serializer_class = EventSerializer
     permission_classes = [permissions.IsAuthenticated, IsOrganizer]
+    filterset_class = EventFilterSet
 
     def get_queryset(self):
-        return (
+        return with_review_facts(
             Event.objects.filter(organizer=self.request.user)
-            .select_related(
-                "venue", "category", "organizer", "league", "home_team", "away_team"
-            )
+            .select_related(*EVENT_RELATED)
             .order_by("-created_at", "id")
         )

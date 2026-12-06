@@ -6,10 +6,13 @@ from channels.layers import get_channel_layer
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Q
+from django.template.defaultfilters import pluralize
 from django.utils import timezone
 from psycopg import errors as pg_errors
 
+from apps.common.exceptions import ConflictError, InvalidRequestError
 from apps.events.models import Event
+from apps.tickets.models import Ticket
 
 from .constants import (
     HOLD_DURATION_MINUTES,
@@ -20,35 +23,34 @@ from .models import EventSeat, SeatHold
 from .serializers import serialize_seats_for_ws
 
 
-class NotSeatedEventError(Exception):
-    """Raised when a seating operation is attempted against a non-assigned-seating event."""
+class NotSeatedEventError(InvalidRequestError):
+    pass
 
 
-class AlreadyInstantiatedError(Exception):
-    """Raised when POST .../seats/instantiate/ is called a second time for the same event."""
+class AlreadyInstantiatedError(ConflictError):
+    pass
 
 
-class UncoveredSectionsError(Exception):
-    """Raised when instantiate is attempted before every venue section has a tier mapping."""
-
+class UncoveredSectionsError(InvalidRequestError):
     def __init__(self, sections: list[str]):
         self.sections = sections
         super().__init__(
             "These venue sections have no ticket-tier mapping: " + ", ".join(sections)
         )
 
-
-class EventNotHoldableError(Exception):
-    """Raised when a hold is requested against an event that isn't currently approved."""
-
-
-class EmptySeatSelectionError(Exception):
-    """Raised when seat_ids is empty."""
+    def extra(self) -> dict:
+        return {"sections": self.sections}
 
 
-class TooManySeatsError(Exception):
-    """Raised when a single hold request asks for more than MAX_SEATS_PER_HOLD seats."""
+class EventNotHoldableError(ConflictError):
+    pass
 
+
+class EmptySeatSelectionError(InvalidRequestError):
+    pass
+
+
+class TooManySeatsError(InvalidRequestError):
     def __init__(self, requested: int):
         self.requested = requested
         super().__init__(
@@ -57,15 +59,14 @@ class TooManySeatsError(Exception):
         )
 
 
-class TicketLimitReachedError(Exception):
+class TicketLimitReachedError(ConflictError):
     def __init__(self, limit):
-        noun = "ticket" if limit == 1 else "tickets"
-        super().__init__(f"You can have at most {limit} {noun} for this event.")
+        super().__init__(
+            f"You can have at most {limit} ticket{pluralize(limit)} for this event."
+        )
 
 
-class TooManyActiveSeatsError(Exception):
-    """Raised when a user would exceed MAX_ACTIVE_SEATS_PER_USER reserved seats."""
-
+class TooManyActiveSeatsError(ConflictError):
     def __init__(self):
         super().__init__(
             f"You can have at most {MAX_ACTIVE_SEATS_PER_USER} seats reserved at once. "
@@ -73,28 +74,30 @@ class TooManyActiveSeatsError(Exception):
         )
 
 
-class SeatsNotFoundError(Exception):
-    """Raised when one or more seat_ids don't belong to this event's instantiated seats."""
-
+class SeatsNotFoundError(InvalidRequestError):
     def __init__(self, seat_ids: list):
         self.seat_ids = seat_ids
         super().__init__(
             "Unknown seat ids for this event: " + ", ".join(str(s) for s in seat_ids)
         )
 
+    def extra(self) -> dict:
+        return {"seat_ids": self.seat_ids}
 
-class SeatsUnavailableError(Exception):
-    """Raised when one or more requested seats are held/booked by someone else."""
 
+class SeatsUnavailableError(ConflictError):
     def __init__(self, seat_ids: list):
         self.seat_ids = seat_ids
         super().__init__(
             "Seats already held or booked: " + ", ".join(str(s) for s in seat_ids)
         )
 
+    def extra(self) -> dict:
+        return {"seat_ids": self.seat_ids}
 
-class SeatLockConflictError(Exception):
-    """Raised when NOWAIT fails to acquire a lock on one or more requested seats."""
+
+class SeatLockConflictError(ConflictError):
+    pass
 
 
 def instantiate_event_seats(event: Event) -> list[EventSeat]:
@@ -145,12 +148,8 @@ def hold_seats(
         raise TooManySeatsError(len(seat_ids))
     if not event.is_seated:
         raise NotSeatedEventError("This event does not use assigned seating.")
-    if event.status != Event.Status.APPROVED:
-        raise EventNotHoldableError(
-            "Seats can only be held against an approved, currently-running event."
-        )
-    if event.end_datetime <= timezone.now():
-        raise EventNotHoldableError("This event has already ended.")
+    if not event.on_sale:
+        raise EventNotHoldableError("Tickets for this event are no longer on sale.")
 
     group_id = uuid.uuid4()
     expires_at = timezone.now() + timedelta(minutes=HOLD_DURATION_MINUTES)
@@ -196,7 +195,7 @@ def hold_seats(
                 .exclude(event_seat_id__in=found_ids)
                 .count()
                 + EventSeat.objects.filter(
-                    tickets__booking__user=user, tickets__status="pending"
+                    tickets__booking__user=user, tickets__status=Ticket.Status.PENDING
                 )
                 .exclude(id__in=found_ids)
                 .count()
@@ -210,7 +209,7 @@ def hold_seats(
                     Q(hold__user=user, hold__expires_at__gte=now)
                     | Q(
                         tickets__booking__user=user,
-                        tickets__status__in=("pending", "valid", "used"),
+                        tickets__status__in=Ticket.OWNED_STATUSES,
                     )
                 )
                 .exclude(id__in=found_ids)

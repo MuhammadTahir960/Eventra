@@ -7,7 +7,7 @@ from apps.common.constants import Roles
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.events.models import Event
 from apps.users.factories import UserFactory
-from tests.helpers import paid_booking
+from tests.helpers import auth_client, paid_booking
 
 pytestmark = pytest.mark.django_db
 
@@ -123,9 +123,7 @@ class TestStripeWebhookView:
 
 class TestAdminEventPartialRefundsView:
     def _post(self, role, event, percent):
-        client = APIClient()
-        client.force_authenticate(UserFactory(role=role))
-        return client.post(
+        return auth_client(UserFactory(role=role)).post(
             f"/admin/events/{event.id}/partial-refunds/",
             {"percent": percent},
             format="json",

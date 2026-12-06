@@ -1,8 +1,7 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '@/lib/api-client'
+import { page, renderPage } from '@/test/render-page'
 import { DoorPage } from './DoorPage'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
@@ -17,22 +16,20 @@ function open(checkIn: () => unknown) {
     if (path === `/events/${EVENT_ID}/`)
       return { id: EVENT_ID, title: 'Harbour Lights', status: 'approved' }
     if (path === `/events/${EVENT_ID}/check-ins/`) return checkIn()
-    return { count: 0, next: null, previous: null, results: [] }
+    if (path === `/events/${EVENT_ID}/sales/`)
+      return { tickets_sold: 3, tickets_kept: 2, attended: 1 }
+    return page([])
   })
-  render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <MemoryRouter initialEntries={[`/organizer/events/${EVENT_ID}/door`]}>
-        <Routes>
-          <Route path="/organizer/events/:id/door" element={<DoorPage />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
+  renderPage(<DoorPage />, {
+    url: `/organizer/events/${EVENT_ID}/door`,
+    path: '/organizer/events/:id/door',
+  })
 }
+
+const sales = () =>
+  vi
+    .mocked(apiFetch)
+    .mock.calls.filter(([path]) => path === `/events/${EVENT_ID}/sales/`)
 
 async function scan(code: string) {
   const input = await screen.findByLabelText('Ticket code')
@@ -53,12 +50,12 @@ describe('DoorPage', () => {
     }))
     const input = await scan('K7QM-4XPD-9TRB')
 
-    expect(
-      await screen.findByText('Admitted: K7QM-4XPD-9TRB'),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText(/Stalls, row B, seat 7 · Ana Ruiz/),
-    ).toBeInTheDocument()
+    const panel = await screen.findByRole('status')
+    expect(within(panel).getByText('Admitted')).toBeInTheDocument()
+    expect(within(panel).getByText('Stalls, row B, seat 7')).toBeInTheDocument()
+    expect(within(panel).getByText('Ana Ruiz')).toBeInTheDocument()
+    expect(within(panel).getByText('K7QM-4XPD-9TRB')).toBeInTheDocument()
+    expect(screen.getByText('Last scans on this device')).toBeInTheDocument()
     expect(apiFetch).toHaveBeenCalledWith(`/events/${EVENT_ID}/check-ins/`, {
       method: 'POST',
       body: { code: 'K7QM-4XPD-9TRB' },
@@ -67,16 +64,32 @@ describe('DoorPage', () => {
   })
 
   it("shows the server's reason when a ticket is refused", async () => {
+    const reason = 'Already checked in on Sat 5 Dec, 19:24.'
     open(() => {
-      throw new ApiError(409, 'Ticket already used', {
-        detail: 'Ticket already used',
-      })
+      throw new ApiError(409, reason, { detail: reason })
     })
     await scan('HV2N-8CQE-5WRT')
 
-    expect(
-      await screen.findByText('Not admitted: HV2N-8CQE-5WRT'),
-    ).toBeInTheDocument()
-    expect(screen.getByText('Ticket already used')).toBeInTheDocument()
+    const panel = await screen.findByRole('alert')
+    expect(within(panel).getByText('Not admitted')).toBeInTheDocument()
+    expect(within(panel).getByText('HV2N-8CQE-5WRT')).toBeInTheDocument()
+    expect(within(panel).getByText(reason)).toBeInTheDocument()
+  })
+
+  it('shows how many of the tickets still held are in', async () => {
+    open(() => ({}))
+
+    expect(await screen.findByText('1 / 2 in')).toBeInTheDocument()
+  })
+
+  it('counts an admission without reloading the sales report', async () => {
+    open(() => ({ section: 'Stalls', row_label: 'B', seat_number: 7 }))
+    await screen.findByText('1 / 2 in')
+    expect(sales()).toHaveLength(1)
+
+    await scan('K7QM-4XPD-9TRB')
+
+    expect(await screen.findByText('2 / 2 in')).toBeInTheDocument()
+    expect(sales()).toHaveLength(1)
   })
 })

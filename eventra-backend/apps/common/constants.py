@@ -11,6 +11,11 @@ class Roles(models.TextChoices):
     ADMIN = "admin", "Admin"
 
 
+ZERO = Decimal("0.00")
+CENT = Decimal("0.01")
+
+RETRY_EMAIL = {"autoretry_for": (Exception,), "retry_backoff": True, "max_retries": 3}
+
 IMAGE_EXTENSION_VALIDATOR = FileExtensionValidator(["jpg", "jpeg", "png", "webp"])
 
 CURRENCY_PRICE_LIMITS = {
@@ -69,6 +74,8 @@ CURRENCY_PRICE_LIMITS = {
 }
 
 MAX_IMAGE_UPLOAD_SIZE_MB = 5
+
+MAX_NOTE_LENGTH = 2000
 
 MAX_IMAGE_PIXELS = 25_000_000
 

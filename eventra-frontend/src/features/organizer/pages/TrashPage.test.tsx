@@ -1,8 +1,7 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch, type RequestOptions } from '@/lib/api-client'
+import { page, renderPage } from '@/test/render-page'
 import type { EventItem } from '@/features/events/types'
 import { TrashPage } from './TrashPage'
 
@@ -32,20 +31,15 @@ function serve(
     if (answer instanceof Error) throw answer
     if (answer !== undefined) return answer
     if (path === '/events/' && options.query?.is_active === false)
-      return { count: 1, next: null, previous: null, results: [EVENT] }
-    return { count: 0, next: null, previous: null, results: [] }
+      return page([EVENT])
+    return page([])
   })
-  render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <MemoryRouter>
-        <TrashPage />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
+  renderPage(<TrashPage />)
+}
+
+// Phones (and jsdom) show the list first; opening an event shows its panel
+async function openEvent() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Old Jazz Night' }))
 }
 
 describe('TrashPage', () => {
@@ -67,6 +61,7 @@ describe('TrashPage', () => {
 
   it('restores an event', async () => {
     serve()
+    await openEvent()
     fireEvent.click(await screen.findByRole('button', { name: 'Restore' }))
     await waitFor(() =>
       expect(apiFetch).toHaveBeenCalledWith(`/events/${EVENT.id}/restore/`, {
@@ -83,6 +78,7 @@ describe('TrashPage', () => {
           })
         : undefined,
     )
+    await openEvent()
     fireEvent.click(
       await screen.findByRole('button', { name: 'Delete forever' }),
     )

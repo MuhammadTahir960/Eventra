@@ -9,6 +9,7 @@ from django.db import models
 from django.db.models.functions import Lower
 
 from apps.common.constants import IMAGE_EXTENSION_VALIDATOR
+from apps.common.fields import ShrunkImageField
 from apps.common.models import SoftDeleteModel, UUIDBaseModel
 from apps.common.validators import (
     validate_display_name,
@@ -44,7 +45,7 @@ class Venue(SoftDeleteModel):
     layout_shape = models.CharField(
         max_length=20, choices=LayoutShape.choices, default=LayoutShape.OVAL
     )
-    photo = models.ImageField(
+    photo = ShrunkImageField(
         upload_to="venue_photos/",
         blank=True,
         validators=[IMAGE_EXTENSION_VALIDATOR, validate_image_upload_size],
@@ -96,6 +97,10 @@ class Seat(UUIDBaseModel):
 
     def __str__(self) -> str:
         return f"{self.venue.name} — {self.section}/{self.row_label}/{self.seat_number}"
+
+    @property
+    def label(self) -> str:
+        return f"{self.section}, row {self.row_label}, seat {self.seat_number}"
 
 
 class VenueRequest(UUIDBaseModel):

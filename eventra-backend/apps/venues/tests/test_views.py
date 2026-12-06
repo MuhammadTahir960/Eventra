@@ -14,7 +14,7 @@ from apps.seating.factories import EventSeatFactory
 from apps.users.factories import UserFactory
 from apps.venues.factories import VenueRequestFactory
 from apps.venues.services import DuplicateSeatError
-from tests.helpers import auth_client, race, results, wall_clock
+from tests.helpers import auth_client, race, results, venue_payload, wall_clock
 
 from ..constants import COUNTRY_CODES
 from ..factories import SeatFactory, VenueFactory
@@ -26,18 +26,6 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def other_organizer():
     return UserFactory(role=Roles.ORGANIZER)
-
-
-def _venue_payload(**overrides):
-    payload = {
-        "name": "New Arena",
-        "address": "123 Main St",
-        "city": "Nairobi",
-        "country": "KE",
-        "capacity": 500,
-    }
-    payload.update(overrides)
-    return payload
 
 
 # ==================================================
@@ -101,37 +89,37 @@ class TestCreateVenue:
 
     def test_admin_can_create(self, admin_user):
         client = auth_client(admin_user)
-        response = client.post(self.url, _venue_payload())
+        response = client.post(self.url, venue_payload())
         assert response.status_code == status.HTTP_201_CREATED
         assert Venue.objects.filter(name="New Arena").exists()
 
     def test_anonymous_cannot_create(self, api_client):
-        response = api_client.post(self.url, _venue_payload())
+        response = api_client.post(self.url, venue_payload())
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
     @pytest.mark.parametrize("role", [Roles.ATTENDEE, Roles.ORGANIZER])
     def test_non_admin_cannot_create(self, role):
         user = UserFactory(role=role)
         client = auth_client(user)
-        response = client.post(self.url, _venue_payload())
+        response = client.post(self.url, venue_payload())
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_duplicate_name_and_city_rejected(self, admin_user):
         VenueFactory(name="Existing Arena", city="Nairobi")
         client = auth_client(admin_user)
         response = client.post(
-            self.url, _venue_payload(name="Existing Arena", city="Nairobi")
+            self.url, venue_payload(name="Existing Arena", city="Nairobi")
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_invalid_capacity_rejected(self, admin_user):
         client = auth_client(admin_user)
-        response = client.post(self.url, _venue_payload(capacity=0))
+        response = client.post(self.url, venue_payload(capacity=0))
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_capacity_above_the_largest_stadiums_rejected(self, admin_user):
         client = auth_client(admin_user)
-        response = client.post(self.url, _venue_payload(capacity=150_001))
+        response = client.post(self.url, venue_payload(capacity=150_001))
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "capacity" in response.data
 
@@ -178,7 +166,7 @@ class TestUpdateVenue:
     def test_put_is_not_allowed_even_for_admin(self, admin_user):
         venue = VenueFactory(name="Old Name")
         client = auth_client(admin_user)
-        response = client.put(f"/venues/{venue.pk}/", _venue_payload())
+        response = client.put(f"/venues/{venue.pk}/", venue_payload())
         assert response.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
 
 
@@ -491,7 +479,7 @@ class TestVenueLayoutShape:
         admin = UserFactory(role=Roles.ADMIN)
 
         response = auth_client(admin).post(
-            "/venues/", _venue_payload(layout_shape="u_shape"), format="json"
+            "/venues/", venue_payload(layout_shape="u_shape"), format="json"
         )
 
         assert response.status_code == status.HTTP_201_CREATED
@@ -500,7 +488,7 @@ class TestVenueLayoutShape:
     def test_create_without_a_shape_uses_the_default(self):
         admin = UserFactory(role=Roles.ADMIN)
 
-        response = auth_client(admin).post("/venues/", _venue_payload(), format="json")
+        response = auth_client(admin).post("/venues/", venue_payload(), format="json")
 
         assert response.status_code == status.HTTP_201_CREATED
         assert response.data["layout_shape"] == "oval"
@@ -509,7 +497,7 @@ class TestVenueLayoutShape:
         admin = UserFactory(role=Roles.ADMIN)
 
         response = auth_client(admin).post(
-            "/venues/", _venue_payload(layout_shape="triangle"), format="json"
+            "/venues/", venue_payload(layout_shape="triangle"), format="json"
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
@@ -668,6 +656,24 @@ class TestListVenueRequests:
 
         ids = [row["id"] for row in results(response)]
         assert ids == [str(first.pk), str(second.pk)]
+
+    def test_newest_first_on_request(self, organizer_user):
+        first = VenueRequestFactory(requested_by=organizer_user)
+        second = VenueRequestFactory(requested_by=organizer_user)
+
+        response = auth_client(organizer_user).get(self.url, {"ordering": "-asked"})
+
+        ids = [row["id"] for row in results(response)]
+        assert ids == [str(second.pk), str(first.pk)]
+
+    def test_filters_by_status(self, admin_user):
+        pending = VenueRequestFactory()
+        VenueRequestFactory(status=VenueRequest.Status.REJECTED)
+
+        response = auth_client(admin_user).get(self.url, {"status": "pending"})
+
+        assert [row["id"] for row in results(response)] == [str(pending.pk)]
+        assert response.data["count"] == 1
 
     def test_anonymous_rejected(self, api_client):
         response = api_client.get(self.url)

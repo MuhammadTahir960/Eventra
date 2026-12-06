@@ -1,6 +1,5 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import MagicMock
 
 import pytest
 from django.utils import timezone
@@ -12,7 +11,7 @@ from apps.payouts.factories import PartnerFactory
 from apps.seating.factories import EventSeatFactory
 from apps.users.factories import UserFactory
 from apps.venues.factories import SeatFactory, VenueFactory
-from tests.helpers import wall_clock
+from tests.helpers import event_payload, fake_request, wall_clock
 
 from ..factories import EventFactory, TicketTierFactory
 from ..models import Event
@@ -26,28 +25,6 @@ from ..serializers import (
 pytestmark = pytest.mark.django_db
 
 
-def _event_payload(**overrides):
-    start = timezone.now() + timedelta(days=10)
-    payload = {
-        "venue": VenueFactory().id,
-        "category": CategoryFactory().id,
-        "title": "New Event",
-        "description": "Details here.",
-        "event_type": Event.EventType.GENERAL,
-        "is_seated": True,
-        "start_datetime": wall_clock(start),
-        "end_datetime": wall_clock(start + timedelta(hours=3)),
-    }
-    payload.update(overrides)
-    return payload
-
-
-def _request_for(user):
-    request = MagicMock()
-    request.user = user
-    return request
-
-
 # ==================================================
 # EventSerializer — create
 # ==================================================
@@ -56,7 +33,7 @@ def _request_for(user):
 def test_create_by_organizer_lands_pending_approval():
     organizer = UserFactory(role=Roles.ORGANIZER)
     serializer = EventSerializer(
-        data=_event_payload(), context={"request": _request_for(organizer)}
+        data=event_payload(), context={"request": fake_request(organizer)}
     )
     assert serializer.is_valid(), serializer.errors
     event = serializer.save()
@@ -67,7 +44,7 @@ def test_create_by_organizer_lands_pending_approval():
 def test_create_by_admin_lands_approved_immediately():
     admin = UserFactory(role=Roles.ADMIN)
     serializer = EventSerializer(
-        data=_event_payload(), context={"request": _request_for(admin)}
+        data=event_payload(), context={"request": fake_request(admin)}
     )
     assert serializer.is_valid(), serializer.errors
     event = serializer.save()
@@ -78,8 +55,8 @@ def test_client_supplied_organizer_is_refused():
     organizer = UserFactory(role=Roles.ORGANIZER)
     other = UserFactory(role=Roles.ORGANIZER)
     serializer = EventSerializer(
-        data=_event_payload(organizer=str(other.id)),
-        context={"request": _request_for(organizer)},
+        data=event_payload(organizer=str(other.id)),
+        context={"request": fake_request(organizer)},
     )
     assert not serializer.is_valid()
     assert set(serializer.errors) == {"organizer"}
@@ -88,8 +65,8 @@ def test_client_supplied_organizer_is_refused():
 def test_client_supplied_status_is_refused_on_create():
     organizer = UserFactory(role=Roles.ORGANIZER)
     serializer = EventSerializer(
-        data=_event_payload(status=Event.Status.APPROVED),
-        context={"request": _request_for(organizer)},
+        data=event_payload(status=Event.Status.APPROVED),
+        context={"request": fake_request(organizer)},
     )
     assert not serializer.is_valid()
     assert set(serializer.errors) == {"status"}
@@ -104,11 +81,11 @@ def test_end_datetime_before_start_datetime_rejected():
     organizer = UserFactory(role=Roles.ORGANIZER)
     start = timezone.now() + timedelta(days=5)
     serializer = EventSerializer(
-        data=_event_payload(
+        data=event_payload(
             start_datetime=wall_clock(start),
             end_datetime=wall_clock(start - timedelta(hours=1)),
         ),
-        context={"request": _request_for(organizer)},
+        context={"request": fake_request(organizer)},
     )
     assert serializer.is_valid() is False
     assert "end_datetime" in serializer.errors
@@ -117,7 +94,7 @@ def test_end_datetime_before_start_datetime_rejected():
 def test_missing_required_fields_rejected():
     organizer = UserFactory(role=Roles.ORGANIZER)
     serializer = EventSerializer(
-        data={"title": "Only A Title"}, context={"request": _request_for(organizer)}
+        data={"title": "Only A Title"}, context={"request": fake_request(organizer)}
     )
     assert serializer.is_valid() is False
     assert "description" in serializer.errors
@@ -131,7 +108,7 @@ def test_duplicate_slug_becomes_clean_validation_error_not_500(monkeypatch):
     EventFactory(title="Same Title Event", slug="same-title-event")
     organizer = UserFactory(role=Roles.ORGANIZER)
     start = timezone.now() + timedelta(days=10)
-    serializer = EventSerializer(context={"request": _request_for(organizer)})
+    serializer = EventSerializer(context={"request": fake_request(organizer)})
     with pytest.raises(serializers.ValidationError):
         serializer.create(
             {
@@ -160,7 +137,7 @@ def test_sensitive_field_update_retriggers_approval_for_organizer_owned_event():
         event,
         data={"venue": new_venue.id},
         partial=True,
-        context={"request": _request_for(organizer)},
+        context={"request": fake_request(organizer)},
     )
     assert serializer.is_valid(), serializer.errors
     updated = serializer.save()
@@ -174,7 +151,7 @@ def test_cosmetic_field_update_does_not_retrigger_approval():
         event,
         data={"description": "Updated description."},
         partial=True,
-        context={"request": _request_for(organizer)},
+        context={"request": fake_request(organizer)},
     )
     assert serializer.is_valid(), serializer.errors
     updated = serializer.save()
@@ -188,7 +165,7 @@ def test_renaming_a_live_event_sends_it_back_to_review():
         event,
         data={"title": "Updated Title"},
         partial=True,
-        context={"request": _request_for(organizer)},
+        context={"request": fake_request(organizer)},
     )
     assert serializer.is_valid(), serializer.errors
     assert serializer.save().status == Event.Status.PENDING_APPROVAL
@@ -201,7 +178,7 @@ def test_title_with_a_web_address_is_rejected():
         event,
         data={"title": "Reset your password at www.evil-login.example"},
         partial=True,
-        context={"request": _request_for(organizer)},
+        context={"request": fake_request(organizer)},
     )
     assert not serializer.is_valid()
     assert "title" in serializer.errors
@@ -215,7 +192,7 @@ def test_sensitive_field_update_does_not_retrigger_approval_for_admin_owned_even
         event,
         data={"venue": new_venue.id},
         partial=True,
-        context={"request": _request_for(admin)},
+        context={"request": fake_request(admin)},
     )
     assert serializer.is_valid(), serializer.errors
     updated = serializer.save()
@@ -230,7 +207,7 @@ def test_setting_same_venue_value_does_not_retrigger_approval():
         event,
         data={"venue": venue.id},
         partial=True,
-        context={"request": _request_for(organizer)},
+        context={"request": fake_request(organizer)},
     )
     assert serializer.is_valid(), serializer.errors
     updated = serializer.save()
@@ -301,7 +278,7 @@ def test_a_negative_tier_price_is_refused(price):
 
 def test_events_report_their_venues_currency_and_cant_move_to_another():
     event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-    context = {"request": _request_for(event.organizer)}
+    context = {"request": fake_request(event.organizer)}
     assert EventSerializer(event, context=context).data["currency"] == "usd"
 
     rupees = VenueFactory(country="PK", time_zone="Asia/Karachi")
@@ -459,12 +436,12 @@ def test_times_are_read_in_the_venues_zone_and_returned_with_it():
     venue = VenueFactory(country="PK", time_zone="Asia/Karachi")
     day = (timezone.now() + timedelta(days=10)).date().isoformat()
     serializer = EventSerializer(
-        data=_event_payload(
+        data=event_payload(
             venue=venue.id,
             start_datetime=f"{day}T18:30",
             end_datetime=f"{day}T21:30",
         ),
-        context={"request": _request_for(organizer)},
+        context={"request": fake_request(organizer)},
     )
     assert serializer.is_valid(), serializer.errors
     event = serializer.save()
@@ -476,8 +453,8 @@ def test_times_are_read_in_the_venues_zone_and_returned_with_it():
 def test_a_time_with_a_utc_offset_is_refused(suffix):
     start = wall_clock(timezone.now() + timedelta(days=10))
     serializer = EventSerializer(
-        data=_event_payload(start_datetime=start + suffix),
-        context={"request": _request_for(UserFactory(role=Roles.ORGANIZER))},
+        data=event_payload(start_datetime=start + suffix),
+        context={"request": fake_request(UserFactory(role=Roles.ORGANIZER))},
     )
     assert serializer.is_valid() is False
     assert "without a UTC offset" in serializer.errors["start_datetime"][0]
@@ -510,7 +487,7 @@ def test_a_time_at_the_edge_of_the_calendar_is_refused_not_a_crash(edge, time_zo
 def test_moving_to_a_venue_in_another_zone_needs_the_new_times():
     event = EventFactory(status=Event.Status.PENDING_APPROVAL)
     elsewhere = VenueFactory(country="US", time_zone="America/Chicago")
-    context = {"request": _request_for(event.organizer)}
+    context = {"request": fake_request(event.organizer)}
 
     venue_only = EventSerializer(
         event, data={"venue": elsewhere.id}, partial=True, context=context
@@ -541,6 +518,6 @@ def test_only_admin_events_can_pay_a_partner():
             event,
             data={"payee_partner": str(partner.id)},
             partial=True,
-            context={"request": _request_for(owner)},
+            context={"request": fake_request(owner)},
         )
         assert serializer.is_valid() is valid, serializer.errors

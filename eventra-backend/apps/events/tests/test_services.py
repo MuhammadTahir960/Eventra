@@ -7,17 +7,12 @@ import pytest
 from django.db import IntegrityError
 from django.utils import timezone
 
-from apps.bookings.factories import BookingFactory
-from apps.bookings.models import Booking
 from apps.categories.factories import CategoryFactory
 from apps.common.constants import Roles
 from apps.payouts.factories import OrganizerPayoutFactory
 from apps.seating.factories import EventSeatFactory
-from apps.seating.models import EventSeat
-from apps.tickets.factories import TicketFactory
-from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
-from tests.helpers import confirmed_booking_with_ticket, paid_booking
+from tests.helpers import confirmed_booking_with_ticket, paid_booking, sell_ticket
 
 from ..constants import MAX_EVENT_LENGTH_DAYS, RUNNING_LATE_OPENS_HOURS
 from ..factories import EventFactory, TicketTierFactory
@@ -39,6 +34,7 @@ from ..services import (
     extend_event_end,
     find_blocking_upcoming_event,
     postpone_event,
+    reject_event,
     resolve_create_status,
     should_retrigger_approval,
     should_retrigger_approval_for_tier,
@@ -299,13 +295,6 @@ def test_returns_count_of_events_completed():
 # ==================================================
 
 
-def _sell_ticket(event):
-    booking = BookingFactory(status=Booking.Status.CONFIRMED)
-    seat = EventSeatFactory(event=event, status=EventSeat.Status.BOOKED)
-    TicketFactory(booking=booking, event_seat=seat, status=Ticket.Status.VALID)
-    return booking
-
-
 def test_completion_records_completed_at():
     start, end = _past(hours_ago=3)
     event = EventFactory(
@@ -321,7 +310,7 @@ def test_event_in_review_with_sales_completes():
     event = EventFactory(
         status=Event.Status.PENDING_APPROVAL, start_datetime=start, end_datetime=end
     )
-    _sell_ticket(event)
+    sell_ticket(event)
     assert complete_past_events() == 1
     event.refresh_from_db()
     assert event.status == Event.Status.COMPLETED
@@ -332,7 +321,7 @@ def test_event_completed_in_review_stays_hidden_from_the_public():
     event = EventFactory(
         status=Event.Status.PENDING_APPROVAL, start_datetime=start, end_datetime=end
     )
-    buyer = _sell_ticket(event).user
+    buyer = sell_ticket(event).user
     complete_past_events()
     event.refresh_from_db()
     assert event.completed_in_review is True
@@ -365,6 +354,39 @@ def test_event_in_review_without_sales_stays_in_review():
     assert event.status == Event.Status.PENDING_APPROVAL
 
 
+def test_an_event_with_buyers_can_be_sent_back_and_they_keep_it():
+    event = EventFactory(status=Event.Status.PENDING_APPROVAL)
+    buyer = sell_ticket(event).user
+    admin = UserFactory(role=Roles.ADMIN)
+
+    reject_event(event, "Please keep the original date.", actor=admin)
+
+    event.refresh_from_db()
+    assert event.status == Event.Status.REJECTED
+    assert visible_events_for_ticket_holder(buyer).filter(pk=event.pk).exists()
+    assert not visible_events_for_user(None).filter(pk=event.pk).exists()
+    stranger = UserFactory(role=Roles.ATTENDEE)
+    assert not visible_events_for_ticket_holder(stranger).filter(pk=event.pk).exists()
+
+
+def test_a_sent_back_event_with_sales_completes_for_an_admin_to_settle():
+    start, end = _past(hours_ago=3)
+    sold = EventFactory(
+        status=Event.Status.REJECTED, start_datetime=start, end_datetime=end
+    )
+    sell_ticket(sold)
+    unsold = EventFactory(
+        status=Event.Status.REJECTED, start_datetime=start, end_datetime=end
+    )
+
+    assert complete_past_events() == 1
+
+    sold.refresh_from_db()
+    unsold.refresh_from_db()
+    assert (sold.status, sold.completed_in_review) == (Event.Status.COMPLETED, True)
+    assert unsold.status == Event.Status.REJECTED
+
+
 def test_completed_event_needs_completed_at():
     with pytest.raises(IntegrityError):
         EventFactory(status=Event.Status.COMPLETED, completed_at=None)
@@ -372,14 +394,14 @@ def test_completed_event_needs_completed_at():
 
 def test_completed_unpaid_event_with_sales_cannot_be_deleted():
     event = EventFactory(status=Event.Status.COMPLETED)
-    _sell_ticket(event)
+    sell_ticket(event)
     with pytest.raises(EventNotDeletableError, match="paid out"):
         ensure_event_deletable(event)
 
 
 def test_completed_event_can_be_deleted_once_paid_out():
     event = EventFactory(status=Event.Status.COMPLETED)
-    _sell_ticket(event)
+    sell_ticket(event)
     OrganizerPayoutFactory(event=event)
     ensure_event_deletable(event)
 
@@ -387,8 +409,8 @@ def test_completed_event_can_be_deleted_once_paid_out():
 def test_only_an_admin_may_void_a_completed_event():
     event = EventFactory(status=Event.Status.COMPLETED)
     with pytest.raises(EventNotCancellableError, match="Only an admin"):
-        cancel_event(event)
-    cancel_event(event, allow_completed=True)
+        cancel_event(event, actor=event.organizer)
+    cancel_event(event, actor=event.organizer, allow_completed=True)
     event.refresh_from_db()
     assert event.status == Event.Status.CANCELLED
 
@@ -397,7 +419,7 @@ def test_a_paid_out_event_cannot_be_voided():
     event = EventFactory(status=Event.Status.COMPLETED)
     OrganizerPayoutFactory(event=event)
     with pytest.raises(EventNotCancellableError, match="paid out"):
-        cancel_event(event, allow_completed=True)
+        cancel_event(event, actor=event.organizer, allow_completed=True)
 
 
 def _running(**kwargs):
@@ -452,7 +474,7 @@ def test_running_late_emails_holders_only_when_the_day_changes(
         start_datetime=midnight - timedelta(hours=3),
         end_datetime=midnight - timedelta(hours=1),
     )
-    booking = _sell_ticket(event)
+    booking = sell_ticket(event)
 
     with django_capture_on_commit_callbacks(execute=True):
         extend_event_end(event, midnight - timedelta(minutes=30))
@@ -545,6 +567,6 @@ def test_approving_a_price_drop_refunds_the_difference(monkeypatch):
     tier.price = "35.00"
     tier.save()
 
-    approve_event(event)
+    approve_event(event, actor=event.organizer)
 
     assert booking.refunds.get().items.get().amount == 15

@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
 import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
@@ -7,18 +7,57 @@ import { StatusBadge } from '@/components/StatusBadge'
 import { UserAvatar } from '@/components/UserAvatar'
 import { NativeSelect } from '@/components/ui/native-select'
 import { pageParam } from '@/lib/ids'
+import { listParams } from '@/lib/pagination'
 import { useAdminUsers, type AdminUserFilters } from '../api'
 import { usePageTitle } from '@/lib/use-page-title'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { SearchForm } from '@/components/SearchForm'
 import { TableFrame } from '@/components/TableFrame'
+import { Facts, Workbench } from '@/components/Workbench'
+import { API_BASE_URL } from '@/lib/config'
 import { formatDateTime } from '@/lib/format'
+import { SELECTED_ROW, useSelection } from '@/lib/use-selection'
+import type { AdminUser } from '../api'
+import { ROLE_LABEL } from '@/features/auth/auth-store'
 
-const ROLE_LABEL = {
-  attendee: 'Attendee',
-  organizer: 'Organizer',
-  admin: 'Admin',
-} as const
+function UserPanel({ user }: { user: AdminUser }) {
+  return (
+    <>
+      <div className="flex items-center gap-3.5">
+        <UserAvatar user={user} size={56} />
+        <div className="min-w-0">
+          <h2 className="font-display text-2xl leading-tight">
+            {user.full_name}
+          </h2>
+          <p className="truncate text-muted-foreground">{user.email}</p>
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <StatusBadge tone="neutral">{ROLE_LABEL[user.role]}</StatusBadge>
+        <StatusBadge tone={user.is_active ? 'success' : 'neutral'}>
+          {user.is_active ? 'Active' : 'Inactive'}
+        </StatusBadge>
+      </div>
+      <Facts items={[['Joined', formatDateTime(user.created_at)]]} />
+      <p className="border-t border-border pt-4 text-sm text-muted-foreground">
+        Roles can only be changed in Django admin, so a role change is always
+        deliberate and logged.
+      </p>
+      <a
+        href={`${API_BASE_URL}/django-admin/users/user/${user.id}/change/`}
+        className="link"
+      >
+        Open in Django admin →
+      </a>
+      <Link
+        to={`/admin/audit-log?q=${encodeURIComponent(user.full_name || user.email)}`}
+        className="link"
+      >
+        Their actions in the audit log →
+      </Link>
+    </>
+  )
+}
 
 export function UsersPage() {
   usePageTitle('Users')
@@ -33,14 +72,54 @@ export function UsersPage() {
     page: pageParam(params.get('page')),
   }
   function setFilters(next: AdminUserFilters) {
-    const query: Record<string, string> = {}
-    if (next.search) query.q = next.search
-    if (next.role) query.role = next.role
-    if (next.page > 1) query.page = String(next.page)
-    setParams(query)
+    // The card on show stays through a new page or search
+    setParams(
+      listParams({
+        q: next.search,
+        role: next.role,
+        page: next.page,
+        selected,
+      }),
+    )
   }
   const users = useAdminUsers(filters)
   const list = users.data?.results ?? []
+  const { selected, chosen, open, select, close } = useSelection(
+    list,
+    (u) => u.id,
+  )
+
+  const filterBar = (
+    <div className="flex flex-col gap-3 sm:flex-row lg:flex-col xl:flex-row">
+      <SearchForm
+        id="user-search"
+        label="Search by email"
+        placeholder="Search by email…"
+        value={filters.search}
+        onSearch={(search) => setFilters({ ...filters, search, page: 1 })}
+      />
+      <label htmlFor="user-role" className="sr-only">
+        Role
+      </label>
+      <NativeSelect
+        id="user-role"
+        className="sm:w-44 lg:w-full xl:w-44"
+        value={filters.role}
+        onChange={(e) =>
+          setFilters({
+            ...filters,
+            role: e.target.value as AdminUserFilters['role'],
+            page: 1,
+          })
+        }
+      >
+        <option value="">All roles</option>
+        <option value="attendee">Attendees</option>
+        <option value="organizer">Organizers</option>
+        <option value="admin">Admins</option>
+      </NativeSelect>
+    </div>
+  )
 
   return (
     <div className="flex flex-col gap-8">
@@ -50,90 +129,97 @@ export function UsersPage() {
         description="Everyone with an account. Roles can only be changed in Django admin."
       />
 
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <SearchForm
-          id="user-search"
-          label="Search by email"
-          placeholder="Search by email…"
-          value={filters.search}
-          onSearch={(search) => setFilters({ ...filters, search, page: 1 })}
-        />
-        <label htmlFor="user-role" className="sr-only">
-          Role
-        </label>
-        <NativeSelect
-          id="user-role"
-          className="sm:w-44"
-          value={filters.role}
-          onChange={(e) =>
-            setFilters({
-              ...filters,
-              role: e.target.value as AdminUserFilters['role'],
-              page: 1,
-            })
-          }
-        >
-          <option value="">All roles</option>
-          <option value="attendee">Attendees</option>
-          <option value="organizer">Organizers</option>
-          <option value="admin">Admins</option>
-        </NativeSelect>
-      </div>
-
       {users.isError ? (
-        <Notice tone="error">{users.error.message}</Notice>
-      ) : users.isPending ? (
-        <LoadingBlock label="Loading users" className="h-64" />
-      ) : list.length === 0 ? (
-        <EmptyState title="No users match" body="Try another email or role." />
-      ) : (
         <>
-          <TableFrame dimmed={users.isPlaceholderData}>
-            <thead>
-              <tr>
-                <th scope="col">User</th>
-                <th scope="col">Role</th>
-                <th scope="col">Account</th>
-                <th scope="col">Joined</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((user) => (
-                <tr key={user.id}>
-                  <td className="min-w-64">
-                    <span className="flex items-center gap-3">
-                      <UserAvatar user={user} size={32} />
-                      <span className="min-w-0">
-                        <span className="block font-medium">
-                          {user.first_name} {user.last_name}
-                        </span>
-                        <span className="block truncate text-[13px] text-muted-foreground">
-                          {user.email}
-                        </span>
-                      </span>
-                    </span>
-                  </td>
-                  <td>{ROLE_LABEL[user.role]}</td>
-                  <td>
-                    <StatusBadge tone={user.is_active ? 'success' : 'neutral'}>
-                      {user.is_active ? 'Active' : 'Inactive'}
-                    </StatusBadge>
-                  </td>
-                  <td className="tabular text-muted-foreground">
-                    {formatDateTime(user.created_at)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </TableFrame>
-          <Pagination
-            page={filters.page}
-            count={users.data.count}
-            hasPrevious={Boolean(users.data.previous)}
-            hasNext={Boolean(users.data.next)}
-            onPage={(page) => setFilters({ ...filters, page })}
+          {filterBar}
+          <Notice tone="error">{users.error.message}</Notice>
+        </>
+      ) : users.isPending ? (
+        <>
+          {filterBar}
+          <LoadingBlock label="Loading users" className="h-64" />
+        </>
+      ) : list.length === 0 ? (
+        <>
+          {filterBar}
+          <EmptyState
+            title="No users match"
+            body="Try another email or role."
           />
         </>
+      ) : (
+        <Workbench
+          panelKey={selected}
+          label="User"
+          open={open}
+          onBack={close}
+          backLabel="Users"
+          panel={chosen && <UserPanel user={chosen} />}
+          list={
+            <>
+              {filterBar}
+              <TableFrame dimmed={users.isPlaceholderData}>
+                <thead>
+                  <tr>
+                    <th scope="col">User</th>
+                    <th scope="col">Role</th>
+                    {/* On phones the card shows these */}
+                    <th scope="col" className="max-sm:hidden">
+                      Account
+                    </th>
+                    <th scope="col" className="max-sm:hidden">
+                      Joined
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.map((user) => (
+                    <tr
+                      key={user.id}
+                      className={user.id === selected ? SELECTED_ROW : ''}
+                    >
+                      <td className="sm:min-w-64">
+                        <span className="flex items-center gap-3">
+                          <UserAvatar user={user} size={32} />
+                          <span className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => select(user.id)}
+                              className="row-button block"
+                            >
+                              {user.full_name}
+                            </button>
+                            <span className="block truncate text-[13px] text-muted-foreground">
+                              {user.email}
+                            </span>
+                          </span>
+                        </span>
+                      </td>
+                      <td>{ROLE_LABEL[user.role]}</td>
+                      <td className="max-sm:hidden">
+                        <StatusBadge
+                          tone={user.is_active ? 'success' : 'neutral'}
+                        >
+                          {user.is_active ? 'Active' : 'Inactive'}
+                        </StatusBadge>
+                      </td>
+                      <td className="tabular text-muted-foreground max-sm:hidden">
+                        {formatDateTime(user.created_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </TableFrame>
+              <Pagination
+                page={filters.page}
+                count={users.data.count}
+                hasPrevious={Boolean(users.data.previous)}
+                hasNext={Boolean(users.data.next)}
+                onPage={(page) => setFilters({ ...filters, page })}
+              />
+            </>
+          }
+        />
       )}
     </div>
   )

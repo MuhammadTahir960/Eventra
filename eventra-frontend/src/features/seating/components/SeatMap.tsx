@@ -147,7 +147,7 @@ export function SeatMap({
   const { tiers, sectionTier } = useMemo(() => {
     const byTier = new Map<
       string,
-      { id: string; name: string; price: string | number }
+      { id: string; name: string; price: string }
     >()
     const forSection = new Map<string, string>()
     for (const seat of structure.seats) {

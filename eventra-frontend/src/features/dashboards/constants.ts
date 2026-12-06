@@ -1,0 +1,60 @@
+import type { CompletedFilters, PayoutState } from './api'
+
+// The audit log's actions, grouped as on the filter. Mirrors AuditEntry.Action
+// in the backend, which rejects anything else (400).
+export const AUDIT_ACTION_GROUPS: {
+  label: string
+  actions: [string, string][]
+}[] = [
+  {
+    label: 'Listings',
+    actions: [
+      ['approved', 'Approved'],
+      ['sent_back', 'Sent back'],
+      ['created_event', 'Created event'],
+    ],
+  },
+  {
+    label: 'Money',
+    actions: [
+      ['cancelled_event', 'Cancelled event'],
+      ['voided_event', 'Voided event'],
+      ['partial_refund', 'Partial refund'],
+      ['retried_refunds', 'Retried refunds'],
+      ['sent_payout', 'Sent payout'],
+    ],
+  },
+  {
+    label: 'Venues and people',
+    actions: [
+      ['added_venue', 'Added venue'],
+      ['fulfilled_venue_request', 'Fulfilled venue request'],
+      ['turned_down_venue_request', 'Turned down venue request'],
+      ['changed_role', 'Changed role'],
+    ],
+  },
+]
+
+export const AUDIT_ACTIONS = new Set(
+  AUDIT_ACTION_GROUPS.flatMap((group) => group.actions.map(([value]) => value)),
+)
+
+export const PAYOUT_LABEL: Record<PayoutState, string> = {
+  settled: 'Paid out',
+  pending: 'Being sent',
+  processing: 'Being sent',
+  failed: 'Send failed',
+  ready: 'Ready to send',
+  waiting: 'Opens after the event',
+  eventra: 'No payout',
+  free: 'No sales',
+  nothing: 'Nothing to pay out',
+}
+
+// The completed list as it first shows (10 rows); the dashboards ask for it
+// alongside their own data rather than after it
+export const FIRST_COMPLETED: CompletedFilters = {
+  country: '',
+  city: '',
+  limit: 10,
+}
