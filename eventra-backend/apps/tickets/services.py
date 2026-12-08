@@ -51,7 +51,7 @@ def render_ticket_pdf(ticket: Ticket) -> bytes:
         {
             "ticket": ticket,
             "event": event,
-            "seat": ticket.event_seat.seat,
+            "seat": ticket.event_seat,
             "starts": f"{event.local_time(event.start_datetime):%A, %B %d, %Y — %I:%M %p %Z}",
             "qr_data_uri": qr_data_uri,
         },
@@ -83,9 +83,7 @@ def validate_ticket(*, ticket: Ticket) -> Ticket:
     with transaction.atomic():
         locked_ticket = (
             Ticket.objects.select_for_update(of=("self",))
-            .select_related(
-                "event_seat__event__venue", "event_seat__seat", "booking__user"
-            )
+            .select_related("event_seat__event__venue", "booking__user")
             .get(pk=ticket.pk)
         )
         event = locked_ticket.event_seat.event

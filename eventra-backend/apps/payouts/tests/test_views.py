@@ -170,7 +170,7 @@ class TestEventSoldTicketListView:
 
         assert response.status_code == status.HTTP_200_OK
         (row,) = response.data["results"]
-        seat = booking.tickets.get().event_seat.seat
+        seat = booking.tickets.get().event_seat
         assert row["buyer_name"] == "Amelia Hart"
         assert row["seat"] == (
             f"{seat.section}, row {seat.row_label}, seat {seat.seat_number}"

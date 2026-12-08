@@ -1,6 +1,5 @@
 import django_filters
 from django.db.models import Q
-from django.utils import timezone
 
 from apps.events.models import Event
 
@@ -21,8 +20,7 @@ class TicketFilterSet(django_filters.FilterSet):
         over = (
             Q(status=Ticket.Status.CANCELLED)
             | Q(**{f"{event}status": Event.Status.CANCELLED})
-            | Q(**{f"{event}status": Event.Status.COMPLETED})
-            | Q(**{f"{event}end_datetime__lt": timezone.now()})
+            | Event.ended_q(event)
         )
         if value == "past":
             return queryset.filter(over).order_by(

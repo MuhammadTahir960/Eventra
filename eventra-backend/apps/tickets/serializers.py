@@ -27,13 +27,12 @@ class TicketCodeSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
 class TicketSerializer(serializers.ModelSerializer):
     event_id = serializers.UUIDField(source="event_seat.event_id", read_only=True)
     event_title = serializers.CharField(source="event_seat.event.title", read_only=True)
-    section = serializers.CharField(source="event_seat.seat.section", read_only=True)
-    row_label = serializers.CharField(
-        source="event_seat.seat.row_label", read_only=True
-    )
+    section = serializers.CharField(source="event_seat.section", read_only=True)
+    row_label = serializers.CharField(source="event_seat.row_label", read_only=True)
     seat_number = serializers.IntegerField(
-        source="event_seat.seat.seat_number", read_only=True
+        source="event_seat.seat_number", read_only=True
     )
+    standing = serializers.BooleanField(source="event_seat.standing", read_only=True)
 
     class Meta:
         model = Ticket
@@ -45,6 +44,7 @@ class TicketSerializer(serializers.ModelSerializer):
             "section",
             "row_label",
             "seat_number",
+            "standing",
             "ticket_code",
             "price",
             "attendee_name",

@@ -68,7 +68,7 @@ class Booking(UUIDBaseModel):
         return list(
             self.held_seats()
             .select_for_update(of=("self",))
-            .select_related("event", "seat", "ticket_tier")
+            .select_related("event", "ticket_tier")
         )
 
     @property

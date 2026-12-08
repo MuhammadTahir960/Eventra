@@ -121,6 +121,17 @@ class TestGetEventSales:
         assert by_tier[stalls.pk].gross_revenue == Decimal("80.00")
         assert (by_tier[balcony.pk].sold, by_tier[balcony.pk].capacity) == (1, 2)
 
+    def test_closed_seats_are_not_capacity(self):
+        event = EventFactory(status=Event.Status.APPROVED)
+        tier = TicketTierFactory(event=event)
+        EventSeatFactory(event=event, ticket_tier=tier)
+        EventSeatFactory(event=event, ticket_tier=tier, status=EventSeat.Status.CLOSED)
+
+        sales = get_event_sales(event)
+
+        assert sales["capacity"] == 1
+        assert sales["tiers"][0].capacity == 1
+
     def test_counts_failed_refunds_so_they_can_be_retried(self):
         event = EventFactory(status=Event.Status.CANCELLED)
         for key, state in (("a", Refund.Status.FAILED), ("b", Refund.Status.SUCCEEDED)):

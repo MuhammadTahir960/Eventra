@@ -180,7 +180,7 @@ class TestCheckIns:
         assert response.status_code == 201
 
 
-class TestTicketDownloadView:
+class TestTicketPdfView:
     @pytest.mark.parametrize(
         "status", [Ticket.Status.USED, Ticket.Status.CANCELLED, Ticket.Status.PENDING]
     )
@@ -190,9 +190,22 @@ class TestTicketDownloadView:
         user = UserFactory()
         ticket = _ticket_for_event(EventFactory(), status=status, attendee=user)
 
-        response = auth_client(user).get(f"/tickets/{ticket.id}/download/")
+        response = auth_client(user).get(f"/tickets/{ticket.id}/pdf/")
 
         assert response.status_code == 409
+        render.assert_not_called()
+
+    def test_a_ticket_for_an_event_that_ended_has_no_pdf(self, monkeypatch):
+        render = MagicMock(return_value=b"%PDF-1")
+        monkeypatch.setattr("apps.tickets.views.render_ticket_pdf", render)
+        user = UserFactory()
+        event = EventFactory(status=Event.Status.COMPLETED)
+        ticket = _ticket_for_event(event, attendee=user)
+
+        response = auth_client(user).get(f"/tickets/{ticket.id}/pdf/")
+
+        assert response.status_code == 409
+        assert response.data["detail"] == "This event has ended."
         render.assert_not_called()
 
     def test_owner_can_download(self, monkeypatch):
@@ -204,7 +217,7 @@ class TestTicketDownloadView:
         ticket = _ticket_for_event(event, attendee=user)
 
         client = auth_client(user)
-        response = client.get(f"/tickets/{ticket.id}/download/")
+        response = client.get(f"/tickets/{ticket.id}/pdf/")
 
         assert response.status_code == 200
         assert response["Content-Type"] == "application/pdf"
@@ -219,7 +232,7 @@ class TestTicketDownloadView:
         ticket = _ticket_for_event(event, attendee=owner)
 
         client = auth_client(stranger)
-        response = client.get(f"/tickets/{ticket.id}/download/")
+        response = client.get(f"/tickets/{ticket.id}/pdf/")
 
         assert response.status_code == 404
 

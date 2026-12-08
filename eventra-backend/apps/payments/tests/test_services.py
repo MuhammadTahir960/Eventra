@@ -8,6 +8,7 @@ import stripe
 from django.db import IntegrityError, connection
 from django.utils import timezone
 
+from apps.audit.models import AuditEntry
 from apps.bookings.factories import BookingFactory
 from apps.bookings.models import Booking
 from apps.bookings.services import (
@@ -864,7 +865,7 @@ class TestPartialRefundOfAnAbandonedEvent:
         booking = paid_booking(event, (tier, "50.00"))
         tier.price = Decimal("40.00")
         tier.save()
-        refund_price_drops(event)
+        refund_price_drops(event, actor=event.organizer)
         Event.all_objects.filter(pk=event.pk).update(
             status=Event.Status.COMPLETED, completed_at=timezone.now()
         )
@@ -884,11 +885,18 @@ class TestPriceDropRefunds:
         general.price = Decimal("40.00")
         general.save()
 
-        refund_price_drops(event)
+        refund_price_drops(event, actor=event.organizer)
 
         line = RefundItem.objects.get(refund__booking=booking)
         assert line.amount == Decimal("10.00")
         assert line.ticket.event_seat.ticket_tier == general
+        entry = AuditEntry.objects.get(action=AuditEntry.Action.PRICE_DROP_REFUND)
+        assert entry.actor == event.organizer
+        assert entry.details == {
+            "amount": "10.00",
+            "currency": event.currency,
+            "buyers": 1,
+        }
 
     def test_each_drop_refunds_once_and_a_raise_refunds_nothing(self, stripe_refunds):
         event = EventFactory(status=Event.Status.APPROVED)
@@ -897,21 +905,30 @@ class TestPriceDropRefunds:
         for price in ("40.00", "40.00", "60.00", "30.00"):
             tier.price = Decimal(price)
             tier.save()
-            refund_price_drops(event)
+            refund_price_drops(event, actor=event.organizer)
 
         assert _lines(booking) == [Decimal("10.00"), Decimal("10.00")]
 
-    def test_seats_with_their_own_price_are_left_alone(self, stripe_refunds):
-        event = EventFactory(status=Event.Status.APPROVED)
-        tier = TicketTierFactory(event=event, price="50.00")
-        booking = paid_booking(event, (tier, "50.00"))
-        EventSeat.objects.filter(tickets__booking=booking).update(
-            price_override=Decimal("50.00")
-        )
-        tier.price = Decimal("10.00")
-        tier.save()
 
-        assert refund_price_drops(event) == []
+def test_a_buyer_who_pays_after_a_price_drop_gets_the_difference(
+    stripe_mocks, django_capture_on_commit_callbacks
+):
+    booking, seat, _ = _pending_booking(pi="pi_after_drop")
+    tier = seat.ticket_tier
+    tier.price = booking.tickets.get().price - Decimal("10.00")
+    tier.save()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        result = confirm_payment_from_webhook(
+            "pi_after_drop",
+            amount_received=_to_cents(booking.total_amount),
+            currency=booking.event.currency,
+        )
+
+    assert result.status == Booking.Status.CONFIRMED
+    assert _lines(booking) == [Decimal("10.00")]
+    entry = AuditEntry.objects.get(action=AuditEntry.Action.PRICE_DROP_REFUND)
+    assert entry.actor == booking.user
 
 
 class TestRefundRetries:

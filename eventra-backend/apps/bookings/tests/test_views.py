@@ -31,7 +31,9 @@ class TestBookingCreateEndpoint:
         event = EventFactory(status="approved")
         group_id = uuid.uuid4()
         seat = EventSeatFactory(
-            event=event, status=EventSeat.Status.HELD, price_override=Decimal("30.00")
+            event=event,
+            status=EventSeat.Status.HELD,
+            ticket_tier=TicketTierFactory(event=event, price=Decimal("30.00")),
         )
         SeatHoldFactory(
             group_id=group_id,

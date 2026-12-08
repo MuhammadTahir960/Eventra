@@ -184,6 +184,8 @@ def confirm_payment_from_webhook(
             fulfil_booking(booking, seats)
             payment.status = Payment.Status.SUCCEEDED
             payment.save(update_fields=["status", "updated_at"])
+            if event_status == Event.Status.APPROVED:
+                refund_price_drops(seats[0].event, actor=booking.user, booking=booking)
 
     if not fulfillable:
         refund_booking(
@@ -410,17 +412,24 @@ def refund_part_of_event(event: Event, percent: int, *, actor) -> tuple[list, De
         return refunds, total
 
 
-def refund_price_drops(event: Event) -> list:
-    items = _refundable_items(
-        event_seat__event=event, event_seat__price_override__isnull=True
-    )
-    return _create_refunds(
-        Refund.Reason.PRICE_DROP,
-        {
-            item: item.price - item.refunded - item.event_seat.ticket_tier.price
-            for item in items
-        },
-    )
+def refund_price_drops(event: Event, *, actor, booking: Booking | None = None) -> list:
+    narrow = {"booking": booking} if booking else {}
+    amounts = {
+        item: item.price - item.refunded - item.event_seat.ticket_tier.price
+        for item in _refundable_items(event_seat__event=event, **narrow)
+    }
+    refunds = _create_refunds(Refund.Reason.PRICE_DROP, amounts)
+    if refunds:
+        record(
+            actor=actor,
+            action=AuditEntry.Action.PRICE_DROP_REFUND,
+            target=event,
+            person=event.organizer,
+            amount=sum((a for a in amounts.values() if a > 0), ZERO),
+            currency=event.currency,
+            buyers=len(refunds),
+        )
+    return refunds
 
 
 def process_refund(refund_id) -> None:
