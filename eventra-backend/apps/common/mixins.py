@@ -6,6 +6,8 @@ from rest_framework.decorators import action
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
 from apps.common.constants import Roles
 from apps.common.exceptions import ConflictError
 from apps.common.permissions import has_role
@@ -27,6 +29,12 @@ def _flag(request, name: str) -> bool:
 
 
 class TrashLookupMixin:
+    audit_trash = False
+
+    def audit_trash_action(self, action, instance):
+        if self.audit_trash:
+            record(actor=self.request.user, action=action, target=instance)
+
     def get_trash_queryset(self):
         return self.get_queryset().model.all_objects.all()
 
@@ -60,8 +68,10 @@ class SoftDeleteDestroyMixin(TrashLookupMixin):
         if not hard:
             if not instance.is_active:
                 return Response(status=status.HTTP_404_NOT_FOUND)
-            instance.is_active = False
-            _save_fields(instance, "is_active")
+            with transaction.atomic():
+                instance.is_active = False
+                _save_fields(instance, "is_active")
+                self.audit_trash_action(AuditEntry.Action.MOVED_TO_TRASH, instance)
             return Response(status=status.HTTP_204_NO_CONTENT)
 
         self.perform_hard_delete_guard(instance)
@@ -70,6 +80,9 @@ class SoftDeleteDestroyMixin(TrashLookupMixin):
             with transaction.atomic():
                 locked_instance = model.all_objects.select_for_update().get(
                     pk=instance.pk
+                )
+                self.audit_trash_action(
+                    AuditEntry.Action.DELETED_FOREVER, locked_instance
                 )
                 locked_instance.delete()
         except (ProtectedError, RestrictedError) as exc:
@@ -104,7 +117,9 @@ class SoftDeleteRestoreMixin(TrashLookupMixin):
 
         self.perform_restore_guard(instance)
 
-        instance.is_active = True
-        _save_fields(instance, "is_active")
+        with transaction.atomic():
+            instance.is_active = True
+            _save_fields(instance, "is_active")
+            self.audit_trash_action(AuditEntry.Action.RESTORED, instance)
         serializer = self.get_serializer(instance)
         return Response(serializer.data, status=status.HTTP_200_OK)

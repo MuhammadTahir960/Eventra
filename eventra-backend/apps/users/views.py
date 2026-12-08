@@ -14,6 +14,7 @@ from .models import User
 from .serializers import (
     ActiveUserTokenObtainPairSerializer,
     DeleteAccountSerializer,
+    EmailVerificationSerializer,
     LogoutSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
@@ -65,17 +66,13 @@ class RegisterView(generics.CreateAPIView):
 
 class VerifyEmailView(APIView):
     permission_classes = [permissions.AllowAny]
-    throttle_scope = "auth-verify-email"
+    throttle_scope = "auth-email-verification"
 
-    def get(self, request):
-        token = request.query_params.get("token")
-        if not token:
-            return Response(
-                {"detail": "Missing verification token."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+    def post(self, request):
+        payload = EmailVerificationSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
 
-        result = verify_user_email(token)
+        result = verify_user_email(payload.validated_data["token"])
         if result is None:
             return Response(
                 {"detail": "Invalid or expired verification token."},
@@ -189,7 +186,7 @@ class PasswordResetConfirmView(generics.GenericAPIView):
 
 class WsTicketView(generics.GenericAPIView):
     permission_classes = [permissions.IsAuthenticated]
-    throttle_scope = "auth-ws-ticket"
+    throttle_scope = "auth-ws-tickets"
 
     def post(self, request):
         ticket, expires_at = issue_ws_ticket(request.user)

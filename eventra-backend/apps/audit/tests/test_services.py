@@ -15,7 +15,7 @@ from apps.users.factories import UserFactory
 from apps.users.models import User
 from apps.venues.factories import VenueRequestFactory
 from apps.venues.services import fulfil_venue_request, reject_venue_request
-from tests.helpers import paid_booking
+from tests.helpers import paid_booking, with_a_seat
 
 from ..models import AuditEntry
 from ..services import record
@@ -44,7 +44,7 @@ class TestRecord:
 
 class TestEveryActionIsRecorded:
     def test_approving_and_sending_back(self, admin_user):
-        approved = EventFactory(status=Event.Status.PENDING_APPROVAL)
+        approved = with_a_seat(EventFactory(status=Event.Status.PENDING_APPROVAL))
         sent_back = EventFactory(status=Event.Status.PENDING_APPROVAL)
 
         approve_event(approved, actor=admin_user)

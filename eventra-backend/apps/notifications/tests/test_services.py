@@ -16,7 +16,7 @@ from apps.seating.models import EventSeat
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory, VenueFactory
+from apps.venues.factories import VenueFactory
 from tests.helpers import paid_booking
 
 from ..models import Notification
@@ -243,13 +243,7 @@ class TestSendBookingConfirmationEmail:
         booking = BookingFactory()
         for section, row, number in (("B", "4", 12), ("B", "4", 11), ("C", "1", 3)):
             seat = EventSeatFactory(
-                event=event,
-                seat=SeatFactory(
-                    venue=event.venue,
-                    section=section,
-                    row_label=row,
-                    seat_number=number,
-                ),
+                event=event, section=section, row_label=row, seat_number=number
             )
             TicketFactory(booking=booking, event_seat=seat, status=Ticket.Status.VALID)
 
@@ -378,7 +372,6 @@ def _ticket_for(event, booking=None, status=Ticket.Status.VALID):
     seat = EventSeatFactory(
         event=event,
         ticket_tier=TicketTierFactory(event=event),
-        seat=SeatFactory(venue=event.venue),
     )
     return TicketFactory(booking=booking, event_seat=seat, status=status)
 

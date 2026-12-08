@@ -13,6 +13,8 @@ from apps.payouts.serializers import NewPayoutAccountSerializer, PayoutAccountSe
 
 from .models import User
 
+TOKEN_MAX_LENGTH = 1024
+
 
 class RegisterSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, max_length=128)
@@ -121,7 +123,7 @@ class ActiveUserTokenObtainPairSerializer(
 
 
 class LogoutSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
-    refresh = serializers.CharField()
+    refresh = serializers.CharField(max_length=TOKEN_MAX_LENGTH)
 
     def save(self, **kwargs):
         try:
@@ -145,12 +147,16 @@ class DeleteAccountSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     password = serializers.CharField(write_only=True, max_length=128)
 
 
+class EmailVerificationSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    token = serializers.CharField(max_length=TOKEN_MAX_LENGTH)
+
+
 class PasswordResetRequestSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     email = serializers.EmailField()
 
 
 class PasswordResetConfirmSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
-    token = serializers.CharField()
+    token = serializers.CharField(max_length=TOKEN_MAX_LENGTH)
     new_password = serializers.CharField(write_only=True, max_length=128)
 
     def validate_new_password(self, value):
@@ -206,6 +212,8 @@ class UserSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
 
 
 class SafeTokenRefreshSerializer(RejectUnknownFieldsMixin, TokenRefreshSerializer):
+    refresh = serializers.CharField(max_length=TOKEN_MAX_LENGTH)
+
     def validate(self, attrs):
         try:
             return super().validate(attrs)

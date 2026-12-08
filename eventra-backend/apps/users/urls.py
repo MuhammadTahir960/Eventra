@@ -16,7 +16,11 @@ from .views import (
 
 urlpatterns = [
     path("auth/register/", RegisterView.as_view(), name="register"),
-    path("auth/verify-email/", VerifyEmailView.as_view(), name="verify-email"),
+    path(
+        "auth/email-verifications/",
+        VerifyEmailView.as_view(),
+        name="email-verifications",
+    ),
     path("auth/login/", LoginView.as_view(), name="login"),
     path("auth/refresh/", SafeTokenRefreshView.as_view(), name="token_refresh"),
     path("auth/logout/", LogoutView.as_view(), name="logout"),
@@ -32,6 +36,6 @@ urlpatterns = [
         PasswordResetConfirmView.as_view(),
         name="password-reset-confirm",
     ),
-    path("auth/ws-ticket/", WsTicketView.as_view(), name="ws-ticket"),
+    path("auth/ws-tickets/", WsTicketView.as_view(), name="ws-tickets"),
     path("admin/users/", AdminUserListView.as_view(), name="admin-users-list"),
 ]

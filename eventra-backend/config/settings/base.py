@@ -3,6 +3,7 @@ from pathlib import Path
 
 import environ
 from celery.schedules import crontab
+from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -137,6 +138,7 @@ MAILERS = {
 FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:5173")
 
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])
+CORS_ALLOW_HEADERS = (*default_headers, "if-match")
 
 
 REDIS_URL = env("REDIS_URL", default="redis://localhost:6379/0")
@@ -219,11 +221,11 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "auth-login": "10/min",
         "auth-register": "5/hour",
-        "auth-verify-email": "20/hour",
+        "auth-email-verification": "20/hour",
         "auth-password-reset": "5/hour",
-        "auth-ws-ticket": "20/min",
+        "auth-ws-tickets": "20/min",
         "auth-delete-account": "5/hour",
-        "ticket-download": "30/min",
+        "ticket-pdf": "30/min",
         "ticket-check-in": "120/min",
         "venue-request": "10/hour",
         "seat-hold": "60/min",

@@ -70,20 +70,25 @@ def _where(event) -> str:
 def _seats(tickets) -> str:
     rows = {}
     for seat in sorted(
-        (t.event_seat.seat for t in tickets),
+        (t.event_seat for t in tickets),
         key=lambda s: (s.section, s.row_label, s.seat_number),
     ):
-        rows.setdefault((seat.section, seat.row_label), []).append(
+        rows.setdefault((seat.section, seat.row_label, seat.standing), []).append(
             str(seat.seat_number)
         )
     parts = []
-    for (section, row), numbers in rows.items():
+    for (section, row, standing), numbers in rows.items():
+        if standing:
+            parts.append(f"{section}, {len(numbers)} standing")
+            continue
         seats = (
             f"seats {', '.join(numbers[:-1])} and {numbers[-1]}"
             if len(numbers) > 1
             else f"seat {numbers[0]}"
         )
-        parts.append(f"Section {section}, row {row}, {seats}")
+        parts.append(
+            f"Section {section}, row {row}, {seats}" if row else f"{section}, {seats}"
+        )
     return "; ".join(parts)
 
 
@@ -101,9 +106,7 @@ def _has_paid_tickets(event, user) -> bool:
 
 def send_booking_confirmation_email(booking) -> None:
     tickets = list(
-        booking.tickets.select_related(
-            "event_seat__event__venue", "event_seat__seat", "booking__user"
-        )
+        booking.tickets.select_related("event_seat__event__venue", "booking__user")
     )
     if not tickets:
         logger.warning("Booking %s has no tickets; no confirmation sent", booking.id)
@@ -417,7 +420,7 @@ def send_event_reminders_batch() -> int:
         event_seat__event__start_datetime__gt=now,
         event_seat__event__start_datetime__lte=now
         + timedelta(hours=REMINDER_WINDOW_HOURS),
-    ).select_related("booking__user", "event_seat__event__venue", "event_seat__seat")
+    ).select_related("booking__user", "event_seat__event__venue")
 
     pairs = {}
     for ticket in tickets:

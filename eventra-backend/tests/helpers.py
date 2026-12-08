@@ -24,10 +24,13 @@ from apps.payments.models import Payment, Refund
 from apps.payments.services import _to_cents, confirm_payment_from_webhook
 from apps.seating.factories import EventSeatFactory
 from apps.seating.models import EventSeat
+from apps.seating.services import create_event_seats
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory, VenueFactory
+from apps.venues.factories import VenueLayoutFactory
+from apps.venues.layouts import sections
+from apps.venues.models import Venue
 
 
 def wall_clock(moment, time_zone="America/Guayaquil"):
@@ -69,7 +72,6 @@ def sell_ticket(event, status=Booking.Status.CONFIRMED, user=None):
     seat = EventSeatFactory(
         event=event,
         ticket_tier=TicketTierFactory(event=event),
-        seat=SeatFactory(venue=event.venue),
         status=EventSeat.Status.BOOKED,
     )
     TicketFactory(booking=booking, event_seat=seat)
@@ -79,7 +81,9 @@ def sell_ticket(event, status=Booking.Status.CONFIRMED, user=None):
 def confirmed_booking_with_ticket(event, total_amount):
     booking = BookingFactory(status=Booking.Status.CONFIRMED)
     seat = EventSeatFactory(
-        event=event, status=EventSeat.Status.BOOKED, price_override=total_amount
+        event=event,
+        status=EventSeat.Status.BOOKED,
+        ticket_tier=TicketTierFactory(event=event, price=total_amount),
     )
     TicketFactory(booking=booking, event_seat=seat, status=Ticket.Status.VALID)
     return booking
@@ -207,15 +211,52 @@ def venue_payload(**overrides):
     }
 
 
+def with_a_seat(event):
+    EventSeatFactory(event=event, ticket_tier=TicketTierFactory(event=event))
+    return event
+
+
+def section_tiers(event, closed_sections=()):
+    tier = event.ticket_tiers.first() or TicketTierFactory(event=event)
+    names = [s["name"] for s in sections(event.layout_snapshot)]
+    return {name: tier.id for name in names if name not in closed_sections}
+
+
+def seat_up(event, closed_sections=()):
+    return create_event_seats(
+        event, section_tiers(event, closed_sections), frozenset(closed_sections)
+    )
+
+
+def add_sections(event, *names):
+    elements = event.layout_snapshot["elements"]
+    for name in names:
+        elements.append(
+            {
+                **elements[0],
+                "id": f"x{len(elements)}",
+                "name": name,
+                "rows": [["A", 10]],
+            }
+        )
+    event.save(update_fields=["layout_snapshot"])
+
+
 def event_payload(**overrides):
     start = timezone.now() + timedelta(days=10)
+    venue = overrides.get("venue")
+    layout = (
+        VenueLayoutFactory(venue=Venue.objects.get(pk=venue))
+        if venue and not isinstance(venue, dict)
+        else VenueLayoutFactory()
+    )
     return {
-        "venue": str(VenueFactory().id),
+        "venue": str(layout.venue_id),
+        "layout": str(layout.id),
         "category": str(CategoryFactory().id),
         "title": "New Event",
         "description": "Details here.",
         "event_type": Event.EventType.GENERAL,
-        "is_seated": True,
         "start_datetime": wall_clock(start),
         "end_datetime": wall_clock(start + timedelta(hours=3)),
         **overrides,
