@@ -14,33 +14,32 @@ from apps.bookings.models import Booking
 from apps.events.factories import (
     EventFactory,
     TicketTierFactory,
-    TierSectionMappingFactory,
 )
 from apps.events.models import Event
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory, VenueFactory
-from tests.helpers import auth_client, race
+from apps.venues.factories import SIMPLE_LAYOUT
+from tests.helpers import auth_client, race, seat_up
 
 from ..constants import MAX_ACTIVE_SEATS_PER_USER
 from ..factories import EventSeatFactory, SeatHoldFactory
 from ..models import EventSeat, SeatHold
 from ..services import (
     MAX_SEATS_PER_HOLD,
-    AlreadyInstantiatedError,
     EmptySeatSelectionError,
     EventNotHoldableError,
-    NotSeatedEventError,
+    InvalidSeatPlanError,
     SeatLockConflictError,
+    SeatsAlreadyCreatedError,
     SeatsNotFoundError,
     SeatsUnavailableError,
     TicketLimitReachedError,
     TooManyActiveSeatsError,
     TooManySeatsError,
     UncoveredSectionsError,
+    create_event_seats,
     hold_seats,
-    instantiate_event_seats,
     release_expired_holds,
 )
 
@@ -48,76 +47,143 @@ pytestmark = pytest.mark.django_db
 
 
 # ==================================================
-# instantiate_event_seats
+# create_event_seats
 # ==================================================
 
 
-def _seated_event_with_mapped_venue(*, section="Main"):
-    venue = VenueFactory()
-    SeatFactory(venue=venue, section=section, row_label="A", seat_number=1)
-    SeatFactory(venue=venue, section=section, row_label="A", seat_number=2)
-    event = EventFactory(venue=venue, is_seated=True, status=Event.Status.APPROVED)
-    tier = TicketTierFactory(event=event)
-    TierSectionMappingFactory(event=event, ticket_tier=tier, section=section)
+def _snapshot(*sections, seats=2):
+    return {
+        "name": "Layout",
+        "elements": [
+            {
+                **SIMPLE_LAYOUT["elements"][0],
+                "id": f"s{n}",
+                "name": name,
+                "rows": [["A", seats]],
+            }
+            for n, name in enumerate(sections)
+        ],
+    }
+
+
+def _approved_event_with_a_tier(*, section="Main"):
+    event = EventFactory(
+        layout_snapshot=_snapshot(section), status=Event.Status.APPROVED
+    )
+    TicketTierFactory(event=event)
     return event
 
 
-def test_instantiate_creates_one_event_seat_per_venue_seat():
-    event = _seated_event_with_mapped_venue()
-    created = instantiate_event_seats(event)
+def test_creating_seats_creates_one_event_seat_per_place_in_the_layout():
+    event = _approved_event_with_a_tier()
+    created = seat_up(event)
     assert len(created) == 2
     assert EventSeat.objects.filter(event=event).count() == 2
     assert all(es.status == EventSeat.Status.AVAILABLE for es in created)
+    assert sorted(es.label for es in created) == [
+        "Main, row A, seat 1",
+        "Main, row A, seat 2",
+    ]
 
 
-def test_instantiate_maps_tier_by_section():
-    event = _seated_event_with_mapped_venue(section="VIP")
-    tier = event.ticket_tiers.get()
-    created = instantiate_event_seats(event)
-    assert all(es.ticket_tier_id == tier.id for es in created)
+def test_each_section_gets_its_own_tier():
+    event = EventFactory(layout_snapshot=_snapshot("VIP", "Main"))
+    vip, main = TicketTierFactory(event=event), TicketTierFactory(event=event)
+    created = create_event_seats(event, {"VIP": vip.id, "Main": main.id})
+    assert {(es.section, es.ticket_tier_id) for es in created} == {
+        ("VIP", vip.id),
+        ("Main", main.id),
+    }
 
 
-def test_instantiate_rejects_non_seated_event():
-    event = EventFactory(is_seated=False)
-    with pytest.raises(NotSeatedEventError):
-        instantiate_event_seats(event)
+def test_creating_seats_rejects_second_call():
+    event = _approved_event_with_a_tier()
+    seat_up(event)
+    with pytest.raises(SeatsAlreadyCreatedError):
+        seat_up(event)
 
 
-def test_instantiate_rejects_event_with_no_venue():
-    event = EventFactory(venue=None, is_seated=True)
-    with pytest.raises(NotSeatedEventError):
-        instantiate_event_seats(event)
-
-
-def test_instantiate_rejects_second_call():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
-    with pytest.raises(AlreadyInstantiatedError):
-        instantiate_event_seats(event)
-
-
-def test_instantiate_reports_uncovered_sections_by_name():
-    venue = VenueFactory()
-    SeatFactory(venue=venue, section="Main", row_label="A", seat_number=1)
-    SeatFactory(venue=venue, section="Balcony", row_label="A", seat_number=1)
-    event = EventFactory(venue=venue, is_seated=True)
+def test_creating_seats_reports_uncovered_sections_by_name():
+    event = EventFactory(layout_snapshot=_snapshot("Main", "Balcony"))
     tier = TicketTierFactory(event=event)
-    TierSectionMappingFactory(event=event, ticket_tier=tier, section="Main")
 
     with pytest.raises(UncoveredSectionsError) as exc_info:
-        instantiate_event_seats(event)
+        create_event_seats(event, {"Main": tier.id})
     assert exc_info.value.sections == ["Balcony"]
 
 
-@pytest.mark.django_db(transaction=True)
-def test_concurrent_instantiate_calls_exactly_one_wins():
-    event = _seated_event_with_mapped_venue()
+def test_closed_sections_need_no_price_and_get_no_seats():
+    event = EventFactory(layout_snapshot=_snapshot("Main", "Balcony"))
+    tier = TicketTierFactory(event=event)
+    create_event_seats(event, {"Main": tier.id}, frozenset({"Balcony"}))
+    assert set(event.event_seats.values_list("section", flat=True)) == {"Main"}
 
-    outcomes = race(
-        lambda: instantiate_event_seats(event), lambda: instantiate_event_seats(event)
+
+@pytest.mark.parametrize(
+    "section_tiers, closed, message",
+    [
+        ({"Main": None, "Nowhere": None}, set(), "no section Nowhere"),
+        ({"Main": None, "Balcony": None}, {"Balcony"}, "Balcony is closed"),
+        ({}, {"Main", "Balcony"}, "Leave at least one section open"),
+        ({"Main": "foreign", "Balcony": None}, set(), "one of this event's tiers"),
+    ],
+)
+def test_a_seat_plan_that_does_not_fit_the_event_is_refused(
+    section_tiers, closed, message
+):
+    event = EventFactory(layout_snapshot=_snapshot("Main", "Balcony"))
+    own, foreign = TicketTierFactory(event=event), TicketTierFactory()
+    plan = {
+        name: (foreign if tier == "foreign" else own).id
+        for name, tier in section_tiers.items()
+    }
+    with pytest.raises(InvalidSeatPlanError, match=message):
+        create_event_seats(event, plan, frozenset(closed))
+    assert not event.has_seats
+
+
+def test_standing_areas_and_tables_become_unnumbered_spots_and_chairs():
+    event = EventFactory(
+        layout_snapshot={
+            "name": "Club",
+            "elements": [
+                {
+                    "id": "p",
+                    "kind": "standing",
+                    "name": "Pit",
+                    "capacity": 3,
+                    "points": [[0, 0], [9, 0], [9, 9]],
+                },
+                {
+                    "id": "t",
+                    "kind": "table",
+                    "name": "T1",
+                    "chairs": 2,
+                    "cx": 1,
+                    "cy": 1,
+                    "r": 1,
+                },
+            ],
+        }
     )
+    created = seat_up(event)
+    assert sorted(es.label for es in created) == [
+        "Pit",
+        "Pit",
+        "Pit",
+        "T1, seat 1",
+        "T1, seat 2",
+    ]
+    assert sum(es.standing for es in created) == 3
 
-    assert sum(isinstance(o, AlreadyInstantiatedError) for o in outcomes) == 1
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_seat_creation_calls_exactly_one_wins():
+    event = _approved_event_with_a_tier()
+
+    outcomes = race(lambda: seat_up(event), lambda: seat_up(event))
+
+    assert sum(isinstance(o, SeatsAlreadyCreatedError) for o in outcomes) == 1
     assert sum(not isinstance(o, Exception) for o in outcomes) == 1
     assert EventSeat.objects.filter(event=event).count() == 2
 
@@ -128,24 +194,16 @@ def test_concurrent_instantiate_calls_exactly_one_wins():
 
 
 def test_hold_seats_rejects_empty_selection():
-    event = _seated_event_with_mapped_venue()
+    event = _approved_event_with_a_tier()
     with pytest.raises(EmptySeatSelectionError):
         hold_seats(event=event, seat_ids=[], user=UserFactory(role="attendee"))
 
 
 def test_hold_seats_rejects_over_the_cap():
-    event = _seated_event_with_mapped_venue()
+    event = _approved_event_with_a_tier()
     too_many = [uuid.uuid4() for _ in range(MAX_SEATS_PER_HOLD + 1)]
     with pytest.raises(TooManySeatsError):
         hold_seats(event=event, seat_ids=too_many, user=UserFactory(role="attendee"))
-
-
-def test_hold_seats_rejects_non_seated_event():
-    event = EventFactory(is_seated=False, status=Event.Status.APPROVED)
-    with pytest.raises(NotSeatedEventError):
-        hold_seats(
-            event=event, seat_ids=[uuid.uuid4()], user=UserFactory(role="attendee")
-        )
 
 
 @pytest.mark.parametrize(
@@ -158,7 +216,7 @@ def test_hold_seats_rejects_non_seated_event():
     ],
 )
 def test_hold_seats_rejects_non_approved_event(status):
-    event = EventFactory(is_seated=True, status=status)
+    event = EventFactory(status=status)
     with pytest.raises(EventNotHoldableError):
         hold_seats(
             event=event, seat_ids=[uuid.uuid4()], user=UserFactory(role="attendee")
@@ -166,7 +224,7 @@ def test_hold_seats_rejects_non_approved_event(status):
 
 
 def test_hold_seats_reports_unknown_seat_ids():
-    event = _seated_event_with_mapped_venue()
+    event = _approved_event_with_a_tier()
     bogus_id = uuid.uuid4()
     with pytest.raises(SeatsNotFoundError) as exc_info:
         hold_seats(event=event, seat_ids=[bogus_id], user=UserFactory(role="attendee"))
@@ -174,9 +232,9 @@ def test_hold_seats_reports_unknown_seat_ids():
 
 
 def test_hold_seats_rejects_seat_belonging_to_a_different_event():
-    event = _seated_event_with_mapped_venue()
-    other_event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(other_event)
+    event = _approved_event_with_a_tier()
+    other_event = _approved_event_with_a_tier()
+    seat_up(other_event)
     other_seat = EventSeat.objects.filter(event=other_event).first()
 
     with pytest.raises(SeatsNotFoundError):
@@ -191,8 +249,8 @@ def test_hold_seats_rejects_seat_belonging_to_a_different_event():
 
 
 def test_hold_seats_marks_seats_held_and_returns_shared_group_id():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
+    event = _approved_event_with_a_tier()
+    seat_up(event)
     seats = list(EventSeat.objects.filter(event=event))
     user = UserFactory(role="attendee")
 
@@ -213,8 +271,8 @@ def test_hold_seats_marks_seats_held_and_returns_shared_group_id():
 
 
 def test_hold_seats_rejects_seat_held_by_a_different_user():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
+    event = _approved_event_with_a_tier()
+    seat_up(event)
     seat = EventSeat.objects.filter(event=event).first()
     other_user = UserFactory(role="attendee")
     hold_seats(event=event, seat_ids=[seat.id], user=other_user)
@@ -225,8 +283,8 @@ def test_hold_seats_rejects_seat_held_by_a_different_user():
 
 
 def test_hold_seats_re_hold_by_same_user_refreshes_instead_of_conflicting():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
+    event = _approved_event_with_a_tier()
+    seat_up(event)
     seat = EventSeat.objects.filter(event=event).first()
     user = UserFactory(role="attendee")
 
@@ -250,8 +308,8 @@ def test_hold_seats_re_hold_by_same_user_refreshes_instead_of_conflicting():
 
 
 def test_hold_seats_rejects_booked_seat():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
+    event = _approved_event_with_a_tier()
+    seat_up(event)
     seat = EventSeat.objects.filter(event=event).first()
     seat.status = EventSeat.Status.BOOKED
     seat.save(update_fields=["status"])
@@ -262,8 +320,8 @@ def test_hold_seats_rejects_booked_seat():
 
 
 def test_hold_seats_reclaims_seat_whose_hold_has_expired_but_not_yet_been_swept():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
+    event = _approved_event_with_a_tier()
+    seat_up(event)
     seat = EventSeat.objects.filter(event=event).first()
     original_holder = UserFactory(role="attendee")
     new_user = UserFactory(role="attendee")
@@ -294,8 +352,8 @@ def test_hold_seats_reclaims_seat_whose_hold_has_expired_but_not_yet_been_swept(
 
 
 def test_hold_seats_reclaims_all_seats_in_a_multi_seat_request_when_every_hold_has_expired():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
+    event = _approved_event_with_a_tier()
+    seat_up(event)
     seats = list(EventSeat.objects.filter(event=event))
     assert len(seats) == 2
     original_holder = UserFactory(role="attendee")
@@ -318,8 +376,8 @@ def test_hold_seats_reclaims_all_seats_in_a_multi_seat_request_when_every_hold_h
 
 
 def test_hold_seats_mixed_batch_one_reclaimable_one_still_live_conflicts_atomically():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
+    event = _approved_event_with_a_tier()
+    seat_up(event)
     reclaimable_seat, still_live_seat = list(EventSeat.objects.filter(event=event))
     other_user_a = UserFactory(role="attendee")
     other_user_b = UserFactory(role="attendee")
@@ -343,8 +401,8 @@ def test_hold_seats_mixed_batch_one_reclaimable_one_still_live_conflicts_atomica
 
 
 def test_hold_seats_dedupes_repeated_seat_ids():
-    event = _seated_event_with_mapped_venue()
-    instantiate_event_seats(event)
+    event = _approved_event_with_a_tier()
+    seat_up(event)
     seat = EventSeat.objects.filter(event=event).first()
     user = UserFactory(role="attendee")
 
@@ -361,12 +419,11 @@ def test_hold_seats_dedupes_repeated_seat_ids():
 
 
 def _single_seat_event():
-    venue = VenueFactory()
-    SeatFactory(venue=venue, section="Main", row_label="A", seat_number=1)
-    event = EventFactory(venue=venue, is_seated=True, status=Event.Status.APPROVED)
-    tier = TicketTierFactory(event=event)
-    TierSectionMappingFactory(event=event, ticket_tier=tier, section="Main")
-    instantiate_event_seats(event)
+    event = EventFactory(
+        layout_snapshot=_snapshot("Main", seats=1), status=Event.Status.APPROVED
+    )
+    TicketTierFactory(event=event)
+    seat_up(event)
     return event, EventSeat.objects.get(event=event)
 
 
@@ -427,7 +484,6 @@ def _seat(event, **kwargs):
     return EventSeatFactory(
         event=event,
         ticket_tier=TicketTierFactory(event=event),
-        seat=SeatFactory(venue=event.venue),
         **kwargs,
     )
 
@@ -447,12 +503,12 @@ class TestHoldEndpointResilience:
         client.force_authenticate(UserFactory())
 
         response = client.post(
-            f"/events/{event.id}/seats/hold/",
+            f"/events/{event.id}/seat-holds/",
             {"seat_ids": [str(seat.id)]},
             format="json",
         )
 
-        assert response.status_code == 200
+        assert response.status_code == 201
         seat.refresh_from_db()
         assert seat.status == EventSeat.Status.HELD
 
@@ -508,7 +564,7 @@ class TestHoldLimits:
         client = auth_client(user)
 
         response = client.post(
-            f"/events/{event.id}/seats/hold/",
+            f"/events/{event.id}/seat-holds/",
             {"seat_ids": [str(seat.id) for seat in seats]},
             format="json",
         )

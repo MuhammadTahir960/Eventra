@@ -2,12 +2,11 @@ from datetime import timedelta
 
 import pytest
 from django.db import IntegrityError
-from django.db.models.deletion import ProtectedError, RestrictedError
+from django.db.models.deletion import RestrictedError
 from django.utils import timezone
 
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory, VenueFactory
 
 from ..factories import EventSeatFactory, SeatHoldFactory
 from ..models import EventSeat, SeatHold
@@ -25,21 +24,26 @@ def test_event_seat_defaults_to_available():
     assert event_seat.status == EventSeat.Status.AVAILABLE
 
 
-def test_event_seat_unique_per_event_and_seat():
-    venue = VenueFactory()
-    seat = SeatFactory(venue=venue)
-    event = EventFactory(venue=venue)
+def test_event_seat_unique_per_event_and_place():
+    event = EventFactory()
     tier = TicketTierFactory(event=event)
-    EventSeatFactory(event=event, seat=seat, ticket_tier=tier)
+    EventSeatFactory(event=event, ticket_tier=tier, seat_number=1)
 
     with pytest.raises(IntegrityError):
-        EventSeatFactory(event=event, seat=seat, ticket_tier=tier)
+        EventSeatFactory(event=event, ticket_tier=tier, seat_number=1)
 
 
-def test_event_seat_seat_fk_is_protected():
-    event_seat = EventSeatFactory()
-    with pytest.raises(ProtectedError):
-        event_seat.seat.delete()
+def test_labels_read_like_a_ticket():
+    assert EventSeatFactory.build(row_label="C", seat_number=4).label == (
+        "Main, row C, seat 4"
+    )
+    assert EventSeatFactory.build(section="T5", row_label="", seat_number=2).label == (
+        "T5, seat 2"
+    )
+    assert (
+        EventSeatFactory.build(section="Pit", row_label="", standing=True).label
+        == "Pit"
+    )
 
 
 def test_a_tier_in_use_by_seats_cannot_be_deleted():

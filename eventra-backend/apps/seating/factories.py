@@ -6,7 +6,6 @@ from factory.django import DjangoModelFactory
 
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory
 
 from .models import EventSeat, SeatHold
 
@@ -16,7 +15,9 @@ class EventSeatFactory(DjangoModelFactory):
         model = EventSeat
 
     event = factory.SubFactory(EventFactory)
-    seat = factory.SubFactory(SeatFactory)
+    section = "Main"
+    row_label = "A"
+    seat_number = factory.Sequence(lambda n: n + 1)
     ticket_tier = factory.SubFactory(TicketTierFactory)
     status = EventSeat.Status.AVAILABLE
 
