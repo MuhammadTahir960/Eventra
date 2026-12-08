@@ -17,19 +17,17 @@ from apps.common.validators import (
     validate_proper_name,
 )
 
-from .constants import COUNTRY_CODES, COUNTRY_CURRENCIES, COUNTRY_TIME_ZONES
+from .constants import (
+    COUNTRY_CODES,
+    COUNTRY_CURRENCIES,
+    COUNTRY_TIME_ZONES,
+    VENUE_MAX_CAPACITY,
+)
 
 COUNTRY_CHOICES = [(code, code) for code in COUNTRY_CODES]
 
 
 class Venue(SoftDeleteModel):
-    class LayoutShape(models.TextChoices):
-        OVAL = "oval", "Oval"
-        CIRCLE = "circle", "Circle"
-        RECTANGLE = "rectangle", "Rectangle"
-        U_SHAPE = "u_shape", "U-shape"
-        SEMICIRCLE = "semicircle", "Semicircle"
-
     name = models.CharField(
         max_length=200, validators=[MinLengthValidator(2), validate_display_name]
     )
@@ -40,10 +38,7 @@ class Venue(SoftDeleteModel):
     country = models.CharField(max_length=2, choices=COUNTRY_CHOICES)
     time_zone = models.CharField(max_length=64)
     capacity = models.PositiveIntegerField(
-        validators=[MinValueValidator(1), MaxValueValidator(150_000)]
-    )
-    layout_shape = models.CharField(
-        max_length=20, choices=LayoutShape.choices, default=LayoutShape.OVAL
+        validators=[MinValueValidator(1), MaxValueValidator(VENUE_MAX_CAPACITY)]
     )
     photo = ShrunkImageField(
         upload_to="venue_photos/",
@@ -78,29 +73,25 @@ class Venue(SoftDeleteModel):
             )
 
 
-class Seat(UUIDBaseModel):
+class VenueLayout(UUIDBaseModel):
     venue = models.ForeignKey(
-        Venue, on_delete=models.CASCADE, related_name="seats", db_index=False
+        Venue, on_delete=models.CASCADE, related_name="layouts", db_index=False
     )
-    section = models.CharField(max_length=50)
-    row_label = models.CharField(max_length=10)
-    seat_number = models.PositiveIntegerField()
+    name = models.CharField(max_length=100, validators=[validate_display_name])
+    layout = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["venue", "section", "row_label", "seat_number"],
-                name="unique_seat_per_venue",
+                "venue", Lower("name"), name="unique_layout_name_per_venue_ci"
             )
         ]
-        ordering = ["section", "row_label", "seat_number"]
+        ordering = ["name"]
 
     def __str__(self) -> str:
-        return f"{self.venue.name} — {self.section}/{self.row_label}/{self.seat_number}"
-
-    @property
-    def label(self) -> str:
-        return f"{self.section}, row {self.row_label}, seat {self.seat_number}"
+        return f"{self.venue.name} — {self.name}"
 
 
 class VenueRequest(UUIDBaseModel):

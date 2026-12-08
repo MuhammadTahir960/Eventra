@@ -98,3 +98,23 @@ COUNTRIES = [
     }
     for code, zones in COUNTRY_TIME_ZONES.items()
 ]
+
+VENUE_MAX_CAPACITY = 150_000
+
+LAYOUT_MAX_BYTES = 512 * 1024
+LAYOUT_MAX_ELEMENTS = 500
+LAYOUT_MAX_POINTS = 200
+LAYOUT_MAX_ROWS = 200
+LAYOUT_MAX_SEATS_PER_ROW = 500
+LAYOUT_MAX_CHAIRS = 30
+LAYOUT_MAX_COORDINATE = 100_000
+LAYOUT_ID_PATTERN = r"[A-Za-z0-9_-]{1,24}"
+LAYOUT_GEOMETRY = {
+    ("rows", "arc"): {"cx", "cy", "r", "rowGap", "seatGap", "ky", "a0", "a1"},
+    ("rows", "grid"): {"x", "y", "rot", "rowGap", "seatGap"},
+    ("rows", "fill"): {"edge", "rowGap", "seatGap"},
+    ("table", None): {"cx", "cy", "r"},
+    ("standing", None): set(),
+    ("decor", None): set(),
+}
+LAYOUT_DECOR_STYLES = {"stage", "pitch", "other"}

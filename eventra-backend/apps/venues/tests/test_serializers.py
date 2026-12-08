@@ -5,10 +5,9 @@ from apps.events.factories import EventFactory
 from tests.helpers import venue_payload
 
 from ..constants import COUNTRY_CODES, COUNTRY_CURRENCIES, COUNTRY_TIME_ZONES
-from ..factories import SeatFactory, VenueFactory
+from ..factories import VenueFactory, VenueLayoutFactory
+from ..layouts import seat_total
 from ..serializers import (
-    BulkSeatTemplateSerializer,
-    SeatSerializer,
     VenueRequestSerializer,
     VenueSerializer,
 )
@@ -123,6 +122,19 @@ def test_capacity_negative_rejected():
     assert "capacity" in serializer.errors
 
 
+def test_capacity_can_not_drop_below_a_seat_map():
+    layout = VenueLayoutFactory()
+    seats = seat_total(layout.layout)
+
+    def capacity(value):
+        return VenueSerializer(layout.venue, data={"capacity": value}, partial=True)
+
+    lower = capacity(seats - 1)
+    assert lower.is_valid() is False
+    assert "capacity" in lower.errors
+    assert capacity(seats).is_valid()
+
+
 def test_missing_required_fields_rejected():
     serializer = VenueSerializer(data={"name": "Only A Name"})
     assert serializer.is_valid() is False
@@ -130,148 +142,6 @@ def test_missing_required_fields_rejected():
     assert "city" in serializer.errors
     assert "country" in serializer.errors
     assert "capacity" in serializer.errors
-
-
-# ==================================================
-# SeatSerializer
-# ==================================================
-
-
-def test_seat_serializer_exposes_expected_fields():
-    seat = SeatFactory(section="A", row_label="1", seat_number=12)
-    data = SeatSerializer(seat).data
-    assert data["section"] == "A"
-    assert data["row_label"] == "1"
-    assert data["seat_number"] == 12
-
-
-def test_seat_serializer_all_fields_read_only():
-    assert set(SeatSerializer.Meta.read_only_fields) == set(SeatSerializer.Meta.fields)
-
-
-# ==================================================
-# BulkSeatTemplateSerializer
-# ==================================================
-
-
-def _seat_template_payload(**overrides):
-    payload = {
-        "sections": [
-            {
-                "name": "Main Stand",
-                "rows": [
-                    {"row_label": "A", "seat_count": 10},
-                    {"row_label": "B", "seat_count": 10},
-                ],
-            }
-        ]
-    }
-    payload.update(overrides)
-    return payload
-
-
-def test_valid_seat_template_payload_accepted():
-    serializer = BulkSeatTemplateSerializer(data=_seat_template_payload())
-    assert serializer.is_valid(), serializer.errors
-
-
-def test_empty_sections_rejected():
-    serializer = BulkSeatTemplateSerializer(data={"sections": []})
-    assert serializer.is_valid() is False
-    assert "sections" in serializer.errors
-
-
-def test_section_with_no_rows_rejected():
-    serializer = BulkSeatTemplateSerializer(
-        data={"sections": [{"name": "Main Stand", "rows": []}]}
-    )
-    assert serializer.is_valid() is False
-
-
-@pytest.mark.parametrize("seat_count", [0, 501])
-def test_seat_count_outside_1_to_500_rejected(seat_count):
-    serializer = BulkSeatTemplateSerializer(
-        data={
-            "sections": [
-                {
-                    "name": "Main Stand",
-                    "rows": [{"row_label": "A", "seat_count": seat_count}],
-                }
-            ]
-        }
-    )
-    assert serializer.is_valid() is False
-
-
-def test_duplicate_row_within_same_section_rejected():
-    serializer = BulkSeatTemplateSerializer(
-        data={
-            "sections": [
-                {
-                    "name": "Main Stand",
-                    "rows": [
-                        {"row_label": "A", "seat_count": 5},
-                        {"row_label": "A", "seat_count": 5},
-                    ],
-                }
-            ]
-        }
-    )
-    assert serializer.is_valid() is False
-    assert "sections" in serializer.errors
-
-
-def test_same_row_label_in_different_sections_is_allowed():
-    serializer = BulkSeatTemplateSerializer(
-        data={
-            "sections": [
-                {"name": "Main Stand", "rows": [{"row_label": "A", "seat_count": 5}]},
-                {"name": "Away Stand", "rows": [{"row_label": "A", "seat_count": 5}]},
-            ]
-        }
-    )
-    assert serializer.is_valid(), serializer.errors
-
-
-def test_total_seats_over_sanity_limit_rejected():
-    serializer = BulkSeatTemplateSerializer(
-        data={
-            "sections": [
-                {
-                    "name": "Huge Stand",
-                    "rows": [
-                        {"row_label": label, "seat_count": 500}
-                        for label in ["A", "B", "C", "D", "E"]
-                    ],
-                }
-            ]
-        }
-    )
-    assert serializer.is_valid() is False
-    assert "sections" in serializer.errors
-
-
-def test_total_seats_at_exactly_the_sanity_limit_is_allowed():
-    serializer = BulkSeatTemplateSerializer(
-        data={
-            "sections": [
-                {
-                    "name": "Huge Stand",
-                    "rows": [
-                        {"row_label": label, "seat_count": 500}
-                        for label in ["A", "B", "C", "D"]
-                    ],
-                }
-            ]
-        }
-    )
-    assert serializer.is_valid(), serializer.errors
-
-
-def test_missing_sections_key_rejected():
-    serializer = BulkSeatTemplateSerializer(data={})
-    assert serializer.is_valid() is False
-    assert "sections" in serializer.errors
 
 
 @pytest.mark.parametrize(

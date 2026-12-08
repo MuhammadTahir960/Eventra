@@ -1,23 +1,22 @@
 import uuid
 from datetime import timedelta
-from unittest.mock import patch
 
 import pytest
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from apps.audit.models import AuditEntry
 from apps.categories.factories import CategoryFactory
 from apps.common.constants import Roles
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.seating.factories import EventSeatFactory
 from apps.users.factories import UserFactory
 from apps.venues.factories import VenueRequestFactory
-from apps.venues.services import DuplicateSeatError
 from tests.helpers import auth_client, race, results, venue_payload, wall_clock
 
 from ..constants import COUNTRY_CODES
-from ..factories import SeatFactory, VenueFactory
+from ..factories import SIMPLE_LAYOUT, VenueFactory, VenueLayoutFactory
 from ..models import Venue, VenueRequest
 
 pytestmark = pytest.mark.django_db
@@ -48,6 +47,17 @@ class TestListVenues:
         names = [v["name"] for v in results(response)]
         assert "Visible" in names
         assert "Hidden" not in names
+
+    def test_only_admins_can_list_the_trash(self, admin_user, organizer_user):
+        VenueFactory(name="Visible")
+        VenueFactory(name="Trashed", is_active=False)
+        trash = {"include_inactive": "true", "is_active": "false"}
+
+        admin = auth_client(admin_user).get(self.url, trash)
+        organizer = auth_client(organizer_user).get(self.url, trash)
+
+        assert [v["name"] for v in results(admin)] == ["Trashed"]
+        assert results(organizer) == []
 
     def test_filter_by_city_is_case_insensitive(self, api_client):
         VenueFactory(name="Nairobi Arena", city="Nairobi")
@@ -200,6 +210,57 @@ class TestDestroyVenue:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert Venue.all_objects.filter(pk=venue.pk).exists() is False
 
+    @pytest.mark.parametrize(
+        "event_status", ["approved", "pending_approval", "rejected"]
+    )
+    def test_a_venue_with_unfinished_events_stays_out_of_the_trash(
+        self, admin_user, event_status
+    ):
+        venue = VenueFactory()
+        EventFactory(venue=venue, status=event_status)
+
+        response = auth_client(admin_user).delete(f"/venues/{venue.pk}/")
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "1 event that hasn't finished" in response.data["detail"]
+        venue.refresh_from_db()
+        assert venue.is_active is True
+
+    @pytest.mark.parametrize("event_status", ["cancelled", "completed"])
+    def test_finished_events_dont_keep_a_venue_out_of_the_trash(
+        self, admin_user, event_status
+    ):
+        venue = VenueFactory()
+        EventFactory(venue=venue, status=event_status, completed_at=timezone.now())
+
+        response = auth_client(admin_user).delete(f"/venues/{venue.pk}/")
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+
+    def test_trash_restore_and_delete_forever_are_audited(self, admin_user):
+        venue = VenueFactory()
+        client = auth_client(admin_user)
+
+        client.delete(f"/venues/{venue.pk}/")
+        client.post(f"/venues/{venue.pk}/restore/")
+        client.delete(f"/venues/{venue.pk}/?hard=true")
+
+        entries = AuditEntry.objects.filter(target_id=venue.pk).order_by("created_at")
+        assert [e.action for e in entries] == [
+            AuditEntry.Action.MOVED_TO_TRASH,
+            AuditEntry.Action.RESTORED,
+            AuditEntry.Action.DELETED_FOREVER,
+        ]
+        assert entries[2].target_label == venue.name
+
+    def test_a_refused_trash_is_not_audited(self, admin_user):
+        venue = VenueFactory()
+        EventFactory(venue=venue, status="approved")
+
+        auth_client(admin_user).delete(f"/venues/{venue.pk}/")
+
+        assert not AuditEntry.objects.filter(target_id=venue.pk).exists()
+
     def test_soft_deleting_already_inactive_venue_returns_404(self, admin_user):
         venue = VenueFactory(is_active=False)
         client = auth_client(admin_user)
@@ -290,140 +351,118 @@ class TestRestoreVenue:
 
 
 # ==================================================
-# GET/POST /venues/{id}/seats/
+# /venues/{id}/layouts/
 # ==================================================
 
 
-class TestVenueSeats:
-    def _seat_template_payload(self):
-        return {
-            "sections": [
-                {
-                    "name": "Main Stand",
-                    "rows": [{"row_label": "A", "seat_count": 10}],
-                }
-            ]
-        }
+def _layouts_url(venue, layout=None, suffix=""):
+    base = f"/venues/{venue.id}/layouts/"
+    return f"{base}{layout.id}/{suffix}" if layout else base
 
-    def test_organizer_can_view_seats(self, organizer_user):
+
+class TestVenueLayouts:
+    def test_organizers_and_admins_read_layouts_attendees_dont(
+        self, organizer_user, admin_user, attendee_user, api_client
+    ):
+        layout = VenueLayoutFactory(name="Concert")
+        listed = auth_client(organizer_user).get(_layouts_url(layout.venue))
+        assert listed.status_code == 200
+        assert listed.data == [
+            {
+                "id": str(layout.id),
+                "venue": layout.venue_id,
+                "name": "Concert",
+                "seat_total": 10,
+                "created_at": listed.data[0]["created_at"],
+                "updated_at": listed.data[0]["updated_at"],
+            }
+        ]
+        detail = auth_client(admin_user).get(_layouts_url(layout.venue, layout))
+        assert detail.data["layout"] == layout.layout
+        assert (
+            auth_client(attendee_user).get(_layouts_url(layout.venue)).status_code
+            == 403
+        )
+        assert api_client.get(_layouts_url(layout.venue)).status_code == 401
+
+    def test_admin_adds_a_layout_and_it_is_audited(self, admin_user):
         venue = VenueFactory()
-        SeatFactory(venue=venue)
-        client = auth_client(organizer_user)
-        response = client.get(f"/venues/{venue.pk}/seats/")
-        assert response.status_code == status.HTTP_200_OK
-        assert len(response.data) == 1
+        response = auth_client(admin_user).post(
+            _layouts_url(venue),
+            {"name": "Qawwali", "layout": SIMPLE_LAYOUT},
+            format="json",
+        )
+        assert response.status_code == 201
+        assert venue.layouts.get().name == "Qawwali"
+        entry = AuditEntry.objects.get()
+        assert entry.action == AuditEntry.Action.ADDED_LAYOUT
+        assert entry.details == {"layout": "Qawwali"}
 
-    def test_admin_can_view_seats(self, admin_user):
+    def test_organizers_cant_write_layouts(self, organizer_user):
         venue = VenueFactory()
-        client = auth_client(admin_user)
-        response = client.get(f"/venues/{venue.pk}/seats/")
-        assert response.status_code == status.HTTP_200_OK
-
-    def test_attendee_cannot_view_seats(self, attendee_user):
-        venue = VenueFactory()
-        client = auth_client(attendee_user)
-        response = client.get(f"/venues/{venue.pk}/seats/")
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-
-    def test_anonymous_cannot_view_seats(self, api_client):
-        venue = VenueFactory()
-        response = api_client.get(f"/venues/{venue.pk}/seats/")
-        assert response.status_code == status.HTTP_401_UNAUTHORIZED
-
-    @pytest.mark.parametrize("role", [Roles.ATTENDEE, Roles.ORGANIZER])
-    def test_non_admin_cannot_create_seat_template(self, role):
-        venue = VenueFactory(capacity=100)
-        client = auth_client(UserFactory(role=role))
-        response = client.post(
-            f"/venues/{venue.pk}/seats/", self._seat_template_payload(), format="json"
+        response = auth_client(organizer_user).post(
+            _layouts_url(venue),
+            {"name": "Mine", "layout": SIMPLE_LAYOUT},
+            format="json",
         )
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-        assert venue.seats.count() == 0
+        assert response.status_code == 403
 
-    def test_admin_can_create_seat_template(self, admin_user):
-        venue = VenueFactory(capacity=100)
+    def test_a_bad_layout_or_a_taken_name_is_a_400(self, admin_user):
+        layout = VenueLayoutFactory(name="Concert")
         client = auth_client(admin_user)
-        response = client.post(
-            f"/venues/{venue.pk}/seats/", self._seat_template_payload(), format="json"
+        bad = client.post(
+            _layouts_url(layout.venue),
+            {"name": "Other", "layout": {"elements": []}},
+            format="json",
         )
-        assert response.status_code == status.HTTP_201_CREATED
-
-    def test_invalid_seat_payload_returns_400(self, admin_user):
-        venue = VenueFactory(capacity=100)
-        client = auth_client(admin_user)
-        response = client.post(
-            f"/venues/{venue.pk}/seats/", {"sections": []}, format="json"
+        taken = client.post(
+            _layouts_url(layout.venue),
+            {"name": "concert", "layout": SIMPLE_LAYOUT},
+            format="json",
         )
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert bad.status_code == 400 and "layout" in bad.data
+        assert taken.status_code == 400 and "name" in taken.data
 
-    def test_seats_for_nonexistent_venue_returns_404(self, organizer_user):
-        client = auth_client(organizer_user)
-        response = client.get(f"/venues/{uuid.uuid4()}/seats/")
-        assert response.status_code == status.HTTP_404_NOT_FOUND
+    def test_saving_needs_the_version_the_editor_opened(self, admin_user):
+        layout = VenueLayoutFactory(name="Concert")
+        url = _layouts_url(layout.venue, layout)
+        first = auth_client(admin_user)
+        second = auth_client(UserFactory(role=Roles.ADMIN))
+        opened = first.get(url)["ETag"]
+        assert opened == f'"{first.get(url).data["updated_at"]}"'
 
-    def test_organizer_reseed_attempt_is_forbidden(self, organizer_user):
-        venue = VenueFactory(capacity=100)
-        SeatFactory(venue=venue)
-        client = auth_client(organizer_user)
-        response = client.post(
-            f"/venues/{venue.pk}/seats/", self._seat_template_payload(), format="json"
-        )
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-        assert venue.seats.count() == 1
+        def save(client, name, **headers):
+            return client.patch(url, {"name": name}, format="json", **headers)
 
-    def test_admin_can_reseed_existing_template(self, admin_user):
-        venue = VenueFactory(capacity=100)
-        SeatFactory(venue=venue, section="Original")
-        client = auth_client(admin_user)
-        response = client.post(
-            f"/venues/{venue.pk}/seats/", self._seat_template_payload(), format="json"
-        )
-        assert response.status_code == status.HTTP_201_CREATED
-        assert venue.seats.count() == 10
-        assert not venue.seats.filter(section="Original").exists()
+        saved = save(first, "Gig", HTTP_IF_MATCH=opened)
+        assert saved.status_code == 200
+        assert save(second, "Show", HTTP_IF_MATCH=opened).status_code == 412
+        assert save(first, "Show").status_code == 428
+        bad = '"2026-13-45T00:00:00Z"'
+        assert save(first, "Show", HTTP_IF_MATCH=bad).status_code == 412
+        weak = f"W/{saved['ETag']}"
+        assert save(first, "Show", HTTP_IF_MATCH=weak).status_code == 200
+        layout.refresh_from_db()
+        assert layout.name == "Show"
 
-    def test_admin_reseed_blocked_when_seat_in_use_by_an_event(self, admin_user):
-        venue = VenueFactory(capacity=100)
-        seat = SeatFactory(venue=venue, section="Original")
-        event = EventFactory(venue=venue)
-        tier = TicketTierFactory(event=event)
-        EventSeatFactory(event=event, seat=seat, ticket_tier=tier)
+    def test_deleting_a_layout_leaves_events_their_copy(self, admin_user):
+        layout = VenueLayoutFactory()
+        event = EventFactory(venue=layout.venue)
+        response = auth_client(admin_user).delete(_layouts_url(layout.venue, layout))
+        assert response.status_code == 204
+        event.refresh_from_db()
+        assert event.layout_snapshot["elements"]
 
-        client = auth_client(admin_user)
-        response = client.post(
-            f"/venues/{venue.pk}/seats/", self._seat_template_payload(), format="json"
-        )
-        assert response.status_code == status.HTTP_409_CONFLICT
-        assert venue.seats.count() == 1
-
-    def test_capacity_exceeded_returns_409(self, admin_user):
-        venue = VenueFactory(capacity=5)
-        client = auth_client(admin_user)
-        response = client.post(
-            f"/venues/{venue.pk}/seats/", self._seat_template_payload(), format="json"
-        )
-        assert response.status_code == status.HTTP_409_CONFLICT
-        assert venue.seats.count() == 0
-
-    def test_duplicate_seat_error_from_service_maps_to_409(self, admin_user):
-        venue = VenueFactory(capacity=100)
-        client = auth_client(admin_user)
-        with patch(
-            "apps.venues.views.bulk_create_seat_template",
-            side_effect=DuplicateSeatError("Duplicate seat detected."),
-        ):
-            response = client.post(
-                f"/venues/{venue.pk}/seats/",
-                self._seat_template_payload(),
-                format="json",
-            )
-        assert response.status_code == status.HTTP_409_CONFLICT
+    def test_layouts_of_a_trashed_venue_are_gone(self, admin_user):
+        layout = VenueLayoutFactory(venue=VenueFactory(is_active=False))
+        response = auth_client(admin_user).get(_layouts_url(layout.venue))
+        assert response.status_code == 404
 
 
 def test_venue_request_notes_are_length_capped():
     organizer_user = UserFactory(role=Roles.ORGANIZER)
     response = auth_client(organizer_user).post(
-        "/venues/requests/",
+        "/venue-requests/",
         {
             "venue_name": "Arena",
             "city": "Karachi",
@@ -443,7 +482,7 @@ def test_venue_request_submissions_are_throttled(settings):
     client = auth_client(organizer_user)
     codes = [
         client.post(
-            "/venues/requests/",
+            "/venue-requests/",
             {"venue_name": f"Arena {i}", "city": "Karachi", "country": "PK"},
             format="json",
         ).status_code
@@ -458,74 +497,11 @@ def test_reject_with_non_string_admin_notes_is_a_400(notes):
     admin_user = UserFactory(role=Roles.ADMIN)
     request = VenueRequestFactory()
     response = auth_client(admin_user).post(
-        f"/venues/requests/{request.id}/reject/", {"admin_notes": notes}, format="json"
+        f"/venue-requests/{request.id}/reject/", {"admin_notes": notes}, format="json"
     )
     assert response.status_code == 400
     request.refresh_from_db()
     assert request.status == VenueRequest.Status.PENDING
-
-
-@pytest.mark.django_db
-class TestVenueLayoutShape:
-    def test_defaults_to_oval_and_is_public(self):
-        venue = VenueFactory()
-
-        response = APIClient().get(f"/venues/{venue.id}/")
-
-        assert response.status_code == status.HTTP_200_OK
-        assert response.data["layout_shape"] == Venue.LayoutShape.OVAL
-
-    def test_admin_can_create_with_a_shape(self):
-        admin = UserFactory(role=Roles.ADMIN)
-
-        response = auth_client(admin).post(
-            "/venues/", venue_payload(layout_shape="u_shape"), format="json"
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        assert response.data["layout_shape"] == "u_shape"
-
-    def test_create_without_a_shape_uses_the_default(self):
-        admin = UserFactory(role=Roles.ADMIN)
-
-        response = auth_client(admin).post("/venues/", venue_payload(), format="json")
-
-        assert response.status_code == status.HTTP_201_CREATED
-        assert response.data["layout_shape"] == "oval"
-
-    def test_unknown_shape_is_rejected(self):
-        admin = UserFactory(role=Roles.ADMIN)
-
-        response = auth_client(admin).post(
-            "/venues/", venue_payload(layout_shape="triangle"), format="json"
-        )
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "layout_shape" in response.data
-
-    def test_admin_can_change_the_shape(self):
-        admin = UserFactory(role=Roles.ADMIN)
-        venue = VenueFactory()
-
-        response = auth_client(admin).patch(
-            f"/venues/{venue.id}/", {"layout_shape": "circle"}, format="json"
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        venue.refresh_from_db()
-        assert venue.layout_shape == Venue.LayoutShape.CIRCLE
-
-    def test_organizer_cannot_change_the_shape(self):
-        organizer = UserFactory(role=Roles.ORGANIZER)
-        venue = VenueFactory()
-
-        response = auth_client(organizer).patch(
-            f"/venues/{venue.id}/", {"layout_shape": "circle"}, format="json"
-        )
-
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-        venue.refresh_from_db()
-        assert venue.layout_shape == Venue.LayoutShape.OVAL
 
 
 class TestProtectedHardDelete:
@@ -544,11 +520,7 @@ class TestProtectedHardDelete:
         admin_user = UserFactory(role=Roles.ADMIN)
         venue = VenueFactory()
         event = EventFactory(venue=venue, status="cancelled")
-        EventSeatFactory(
-            event=event,
-            ticket_tier=TicketTierFactory(event=event),
-            seat=SeatFactory(venue=venue),
-        )
+        EventSeatFactory(event=event, ticket_tier=TicketTierFactory(event=event))
         client = APIClient(raise_request_exception=False)
         client.force_authenticate(admin_user)
 
@@ -559,12 +531,12 @@ class TestProtectedHardDelete:
 
 
 # ==================================================
-# POST /venues/requests/
+# POST /venue-requests/
 # ==================================================
 
 
 class TestCreateVenueRequest:
-    url = "/venues/requests/"
+    url = "/venue-requests/"
 
     def test_organizer_can_create(self, organizer_user):
         client = auth_client(organizer_user)
@@ -623,12 +595,12 @@ class TestCreateVenueRequest:
 
 
 # ==================================================
-# GET /venues/requests/
+# GET /venue-requests/
 # ==================================================
 
 
 class TestListVenueRequests:
-    url = "/venues/requests/"
+    url = "/venue-requests/"
 
     def test_organizer_sees_only_their_own(self, organizer_user, other_organizer):
         mine = VenueRequestFactory(requested_by=organizer_user)
@@ -681,13 +653,13 @@ class TestListVenueRequests:
 
 
 # ==================================================
-# POST /venues/requests/{id}/reject/
+# POST /venue-requests/{id}/reject/
 # ==================================================
 
 
 class TestRejectVenueRequest:
     def url(self, venue_request):
-        return f"/venues/requests/{venue_request.pk}/reject/"
+        return f"/venue-requests/{venue_request.pk}/reject/"
 
     def test_admin_can_reject_with_notes(self, admin_user):
         venue_request = VenueRequestFactory()
@@ -728,13 +700,13 @@ class TestRejectVenueRequest:
 
 
 # ==================================================
-# POST /venues/requests/{id}/fulfil/
+# POST /venue-requests/{id}/fulfil/
 # ==================================================
 
 
 class TestFulfilVenueRequest:
     def url(self, venue_request):
-        return f"/venues/requests/{venue_request.pk}/fulfil/"
+        return f"/venue-requests/{venue_request.pk}/fulfil/"
 
     def test_admin_can_fulfil(self, admin_user):
         venue_request = VenueRequestFactory()
@@ -796,11 +768,11 @@ def test_a_zone_move_racing_an_event_being_created_never_leaves_the_wrong_time()
                 "/events/",
                 {
                     "venue": str(venue.id),
+                    "layout": str(VenueLayoutFactory(venue=venue).id),
                     "category": str(category.id),
                     "title": "Harbour Night",
                     "description": "Details here.",
                     "event_type": "general",
-                    "is_seated": True,
                     "start_datetime": typed,
                     "end_datetime": wall_clock(
                         start + timedelta(hours=2), "Australia/Sydney"
