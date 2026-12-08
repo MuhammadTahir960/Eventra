@@ -10,7 +10,6 @@ from django.utils import timezone
 from apps.categories.factories import CategoryFactory
 from apps.common.constants import Roles
 from apps.payouts.factories import OrganizerPayoutFactory
-from apps.seating.factories import EventSeatFactory
 from apps.users.factories import UserFactory
 from tests.helpers import confirmed_booking_with_ticket, paid_booking, sell_ticket
 
@@ -24,13 +23,11 @@ from ..services import (
     EventNotDeletableError,
     EventNotPostponableError,
     InvalidEventEndError,
-    TierPriceImmutableError,
     approve_event,
     cancel_event,
     complete_past_events,
     ensure_can_restore_event,
     ensure_event_deletable,
-    ensure_tier_price_mutable,
     extend_event_end,
     find_blocking_upcoming_event,
     postpone_event,
@@ -75,24 +72,6 @@ def test_a_completed_event_waits_for_its_payout_only_if_it_took_money(price, del
     else:
         with pytest.raises(EventNotDeletableError, match="paid out"):
             ensure_event_deletable(event)
-
-
-# ==================================================
-# ensure_tier_price_mutable
-# ==================================================
-
-
-def test_ensure_tier_price_mutable_allows_when_no_seats_instantiated():
-    tier = TicketTierFactory()
-    ensure_tier_price_mutable(tier)
-
-
-def test_ensure_tier_price_mutable_blocks_when_event_seats_exist():
-    tier = TicketTierFactory()
-    EventSeatFactory(event=tier.event, ticket_tier=tier)
-
-    with pytest.raises(TierPriceImmutableError):
-        ensure_tier_price_mutable(tier)
 
 
 # ==================================================

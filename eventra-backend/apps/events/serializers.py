@@ -1,3 +1,4 @@
+import copy
 from datetime import UTC, timedelta
 from zoneinfo import ZoneInfo
 
@@ -19,17 +20,18 @@ from apps.payments.services import refund_price_drops
 from apps.payouts.models import Partner
 from apps.sports.serializers import LeagueSerializer, TeamSerializer
 from apps.tickets.services import door_opens_at
-from apps.venues.models import Venue
+from apps.venues.models import Venue, VenueLayout
 from apps.venues.serializers import VenueSerializer
 
 from .constants import (
+    FIXED_ONCE_SEATED,
     MAX_EVENT_LEAD_DAYS,
     MAX_EVENT_LENGTH_DAYS,
     ORGANIZER_MIN_NOTICE_HOURS,
     SENSITIVE_EVENT_FIELDS,
     WALL_CLOCK_FORMATS,
 )
-from .models import Event, TicketTier, TierSectionMapping
+from .models import Event, TicketTier
 from .services import (
     resolve_create_status,
     send_back_to_review,
@@ -133,6 +135,12 @@ class EventSerializer(
         required=False,
         allow_null=True,
     )
+    layout = serializers.PrimaryKeyRelatedField(
+        queryset=VenueLayout.objects.all(), write_only=True, required=False
+    )
+    layout_name = serializers.CharField(
+        source="layout_snapshot.name", read_only=True, default=None
+    )
 
     class Meta:
         model = Event
@@ -154,7 +162,8 @@ class EventSerializer(
             "rejection_reason",
             "sent_back_at",
             "tickets_held",
-            "is_seated",
+            "layout",
+            "layout_name",
             "max_tickets_per_buyer",
             "start_datetime",
             "end_datetime",
@@ -251,13 +260,17 @@ class EventSerializer(
         if not any(field in attrs for field in ("venue", *times)):
             return
         venue = self._current(attrs, "venue")
-        time_zone = (
+        time_zone, is_active = (
             Venue.all_objects.select_for_update(no_key=True)
-            .values_list("time_zone", flat=True)
+            .values_list("time_zone", "is_active")
             .get(pk=venue.pk)
             if venue
-            else "UTC"
+            else ("UTC", True)
         )
+        if "venue" in attrs and not is_active:
+            raise serializers.ValidationError(
+                {"venue": "This venue was just removed. Pick another one."}
+            )
         if (
             self.instance is not None
             and time_zone != self.instance.time_zone
@@ -271,11 +284,49 @@ class EventSerializer(
             )
         read_in_time_zone(attrs, times, time_zone)
 
+    def _freeze_once_seated(self, attrs):
+        if self.instance is None or not self.instance.has_seats:
+            return
+        changed = {
+            field: "This can't change once seats have been created."
+            for field in FIXED_ONCE_SEATED
+            if field in attrs and attrs[field] != getattr(self.instance, field)
+        }
+        if changed:
+            raise serializers.ValidationError(changed)
+
+    def _validate_seat_map(self, attrs):
+        layout = attrs.pop("layout", None)
+        venue = self._current(attrs, "venue")
+        venue_changed = self.instance is not None and venue != self.instance.venue
+        if (
+            (layout or venue_changed)
+            and self.instance is not None
+            and self.instance.has_seats
+        ):
+            raise serializers.ValidationError(
+                {"layout": "The seat map can't change once seats have been created."}
+            )
+        if layout is None and (self.instance is None or venue_changed):
+            raise serializers.ValidationError(
+                {"layout": "Pick one of the venue's layouts."}
+            )
+        if layout is not None:
+            if layout.venue_id != venue.id:
+                raise serializers.ValidationError(
+                    {"layout": "This layout belongs to another venue."}
+                )
+            attrs["layout_snapshot"] = {
+                "name": layout.name,
+                "elements": copy.deepcopy(layout.layout["elements"]),
+            }
+
     def validate(self, attrs):
         if attrs.get("payee_partner") and not self._actor_is_admin():
             raise serializers.ValidationError(
                 {"payee_partner": "Only admin-listed events can pay a Partner."}
             )
+        self._freeze_once_seated(attrs)
         self._validate_venue_currency(attrs)
         self._read_times_at_venue(attrs)
         start = self._current(attrs, "start_datetime")
@@ -295,14 +346,7 @@ class EventSerializer(
         if dates_changed and start and end:
             validate_schedule(start, end, now)
 
-        if self.instance is not None and self.instance.event_seats.exists():
-            for field in ("venue", "is_seated"):
-                if field in attrs and attrs[field] != getattr(self.instance, field):
-                    raise serializers.ValidationError(
-                        {
-                            field: f"{field} cannot change once seats have been instantiated."
-                        }
-                    )
+        self._validate_seat_map(attrs)
 
         event_type = self._current(attrs, "event_type")
         home_team = self._current(attrs, "home_team")
@@ -404,12 +448,40 @@ class TicketTierSerializer(
     IntegrityErrorHandlingMixin,
     serializers.ModelSerializer,
 ):
+    integrity_error_field = "name"
+    integrity_error_message = "This event already has a tier with that name."
+
     class Meta:
         model = TicketTier
         fields = ["id", "event", "name", "price", "created_at"]
         read_only_fields = ["id", "event", "created_at"]
 
+    def validate_name(self, value):
+        if (
+            self.instance is not None
+            and value != self.instance.name
+            and self.context["event"].has_seats
+        ):
+            raise serializers.ValidationError(
+                "A tier's name can't change once seats have been created."
+            )
+        others = self.context["event"].ticket_tiers.filter(name__iexact=value)
+        if self.instance is not None:
+            others = others.exclude(pk=self.instance.pk)
+        if others.exists():
+            raise serializers.ValidationError(self.integrity_error_message)
+        return value
+
     def validate_price(self, value):
+        if (
+            self.instance is not None
+            and self.instance.price == 0
+            and value != 0
+            and self.context["event"].has_seats
+        ):
+            raise serializers.ValidationError(
+                "A free tier stays free once seats have been created."
+            )
         validate_ticket_price(value, self.context["event"].currency)
         return abs(value)
 
@@ -428,48 +500,5 @@ class TicketTierSerializer(
 
         tier = super().update(instance, validated_data)
         if price_changing and not needs_review:
-            refund_price_drops(tier.event)
+            refund_price_drops(tier.event, actor=self.context["request"].user)
         return tier
-
-
-class TierSectionMappingSerializer(
-    RejectUnknownFieldsMixin,
-    AllowedTextMixin,
-    IntegrityErrorHandlingMixin,
-    serializers.ModelSerializer,
-):
-    integrity_error_field = "section"
-    integrity_error_message = (
-        "This section is already mapped to a different tier for this event."
-    )
-
-    class Meta:
-        model = TierSectionMapping
-        fields = ["id", "ticket_tier", "event", "section", "created_at"]
-        read_only_fields = ["id", "ticket_tier", "event", "created_at"]
-
-    def validate_section(self, value):
-        venue = self.context["event"].venue
-        if venue is None or not venue.seats.filter(section=value).exists():
-            raise serializers.ValidationError(
-                "This venue has no section with that name."
-            )
-        return value
-
-    def validate(self, attrs):
-        ticket_tier = self.context["ticket_tier"]
-        event = self.context["event"]
-        if ticket_tier.event_id != event.id:
-            raise serializers.ValidationError(
-                "Ticket tier does not belong to this event."
-            )
-        return attrs
-
-    def create(self, validated_data):
-        ticket_tier = self.context["ticket_tier"]
-        event = self.context["event"]
-        validated_data["ticket_tier"] = ticket_tier
-        validated_data["event"] = event
-        if should_retrigger_approval_for_tier(ticket_tier):
-            send_back_to_review(event)
-        return super().create(validated_data)

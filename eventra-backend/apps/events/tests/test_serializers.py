@@ -10,7 +10,7 @@ from apps.common.constants import Roles
 from apps.payouts.factories import PartnerFactory
 from apps.seating.factories import EventSeatFactory
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory, VenueFactory
+from apps.venues.factories import VenueFactory, VenueLayoutFactory
 from tests.helpers import event_payload, fake_request, wall_clock
 
 from ..factories import EventFactory, TicketTierFactory
@@ -18,7 +18,6 @@ from ..models import Event
 from ..serializers import (
     EventSerializer,
     TicketTierSerializer,
-    TierSectionMappingSerializer,
     read_in_time_zone,
 )
 
@@ -117,7 +116,6 @@ def test_duplicate_slug_becomes_clean_validation_error_not_500(monkeypatch):
                 "title": "Same Title Event",
                 "description": "Details here.",
                 "event_type": Event.EventType.GENERAL,
-                "is_seated": True,
                 "start_datetime": start,
                 "end_datetime": start + timedelta(hours=3),
             }
@@ -132,10 +130,10 @@ def test_duplicate_slug_becomes_clean_validation_error_not_500(monkeypatch):
 def test_sensitive_field_update_retriggers_approval_for_organizer_owned_event():
     organizer = UserFactory(role=Roles.ORGANIZER)
     event = EventFactory(organizer=organizer, status=Event.Status.APPROVED)
-    new_venue = VenueFactory()
+    new_layout = VenueLayoutFactory()
     serializer = EventSerializer(
         event,
-        data={"venue": new_venue.id},
+        data={"venue": new_layout.venue_id, "layout": new_layout.id},
         partial=True,
         context={"request": fake_request(organizer)},
     )
@@ -187,10 +185,10 @@ def test_title_with_a_web_address_is_rejected():
 def test_sensitive_field_update_does_not_retrigger_approval_for_admin_owned_event():
     admin = UserFactory(role=Roles.ADMIN)
     event = EventFactory(organizer=admin, status=Event.Status.APPROVED)
-    new_venue = VenueFactory()
+    new_layout = VenueLayoutFactory()
     serializer = EventSerializer(
         event,
-        data={"venue": new_venue.id},
+        data={"venue": new_layout.venue_id, "layout": new_layout.id},
         partial=True,
         context={"request": fake_request(admin)},
     )
@@ -308,7 +306,7 @@ def test_client_supplied_event_field_is_refused_on_create():
     assert set(serializer.errors) == {"event"}
 
 
-def test_price_update_allowed_when_no_seats_instantiated():
+def test_price_update_allowed_when_no_seats_exist():
     tier = TicketTierFactory(price="10.00")
     serializer = TicketTierSerializer(
         tier, data={"price": "20.00"}, partial=True, context={"event": tier.event}
@@ -349,7 +347,10 @@ def test_price_update_does_not_retrigger_approval_for_admin_owned_event():
     event = EventFactory(organizer=admin, status=Event.Status.APPROVED)
     tier = TicketTierFactory(event=event, price="10.00")
     serializer = TicketTierSerializer(
-        tier, data={"price": "20.00"}, partial=True, context={"event": event}
+        tier,
+        data={"price": "20.00"},
+        partial=True,
+        context={"event": event, "request": fake_request(admin)},
     )
     assert serializer.is_valid(), serializer.errors
     serializer.save()
@@ -357,52 +358,32 @@ def test_price_update_does_not_retrigger_approval_for_admin_owned_event():
     assert event.status == Event.Status.APPROVED
 
 
-def test_updating_name_only_does_not_touch_immutability_check():
+def test_a_tier_can_be_renamed_until_seats_exist():
     tier = TicketTierFactory()
-    EventSeatFactory(event=tier.event, ticket_tier=tier)
-
-    serializer = TicketTierSerializer(
+    rename = TicketTierSerializer(
         tier, data={"name": "Renamed"}, partial=True, context={"event": tier.event}
     )
-    assert serializer.is_valid(), serializer.errors
-    updated = serializer.save()
-    assert updated.name == "Renamed"
+    assert rename.is_valid(), rename.errors
 
-
-# ==================================================
-# TierSectionMappingSerializer
-# ==================================================
-
-
-def test_create_section_mapping_happy_path():
-    tier = TicketTierFactory()
-    SeatFactory(venue=tier.event.venue, section="A")
-    serializer = TierSectionMappingSerializer(
-        data={"section": "A"}, context={"event": tier.event, "ticket_tier": tier}
+    EventSeatFactory(event=tier.event, ticket_tier=tier)
+    rename = TicketTierSerializer(
+        tier, data={"name": "Renamed"}, partial=True, context={"event": tier.event}
     )
-    assert serializer.is_valid(), serializer.errors
-    mapping = serializer.save()
-    assert mapping.event_id == tier.event_id
-    assert mapping.ticket_tier_id == tier.id
+    assert not rename.is_valid()
+    assert "can't change once seats" in str(rename.errors["name"])
 
 
-def test_tier_event_mismatch_rejected():
-    tier = TicketTierFactory()
-    other_event = EventFactory()
-    serializer = TierSectionMappingSerializer(
-        data={"section": "A"}, context={"event": other_event, "ticket_tier": tier}
+def test_a_free_tier_stays_free_once_seats_exist():
+    tier = TicketTierFactory(price="0.00")
+    EventSeatFactory(event=tier.event, ticket_tier=tier)
+    tier.refresh_from_db()
+
+    serializer = TicketTierSerializer(
+        tier, data={"price": "500.00"}, partial=True, context={"event": tier.event}
     )
-    assert serializer.is_valid() is False
 
-
-def test_duplicate_section_for_same_event_becomes_validation_error_not_500():
-    tier = TicketTierFactory()
-    serializer = TierSectionMappingSerializer(
-        context={"event": tier.event, "ticket_tier": tier}
-    )
-    serializer.create({"section": "A"})
-    with pytest.raises(serializers.ValidationError):
-        serializer.create({"section": "A"})
+    assert not serializer.is_valid()
+    assert "stays free" in str(serializer.errors["price"])
 
 
 @pytest.mark.parametrize(
@@ -499,6 +480,7 @@ def test_moving_to_a_venue_in_another_zone_needs_the_new_times():
         event,
         data={
             "venue": elsewhere.id,
+            "layout": VenueLayoutFactory(venue=elsewhere).id,
             "start_datetime": wall_clock(start, "America/Chicago"),
             "end_datetime": wall_clock(start + timedelta(hours=2), "America/Chicago"),
         },
@@ -507,6 +489,19 @@ def test_moving_to_a_venue_in_another_zone_needs_the_new_times():
     )
     assert with_times.is_valid(), with_times.errors
     assert with_times.validated_data["start_datetime"] == start.replace(microsecond=0)
+
+
+def test_a_venue_trashed_while_the_event_is_checked_is_refused():
+    event = EventFactory(status=Event.Status.PENDING_APPROVAL)
+    trashed = VenueFactory(is_active=False)
+    serializer = EventSerializer(
+        event, partial=True, context={"request": fake_request(event.organizer)}
+    )
+
+    with pytest.raises(serializers.ValidationError) as error:
+        serializer._read_times_at_venue({"venue": trashed})
+
+    assert "just removed" in str(error.value.detail["venue"])
 
 
 def test_only_admin_events_can_pay_a_partner():
@@ -521,3 +516,43 @@ def test_only_admin_events_can_pay_a_partner():
             context={"request": fake_request(owner)},
         )
         assert serializer.is_valid() is valid, serializer.errors
+
+
+# ==================================================
+# EventSerializer — the event's copy of a venue layout
+# ==================================================
+
+
+def _create(organizer, **overrides):
+    serializer = EventSerializer(
+        data=event_payload(**overrides),
+        context={"request": fake_request(organizer)},
+    )
+    return serializer
+
+
+def test_an_event_keeps_its_own_copy_of_the_layout():
+    organizer = UserFactory(role=Roles.ORGANIZER)
+    layout = VenueLayoutFactory(name="Concert")
+    serializer = _create(organizer, venue=layout.venue_id, layout=layout.id)
+    assert serializer.is_valid(), serializer.errors
+    event = serializer.save()
+
+    layout.layout["elements"][0]["name"] = "Renamed later"
+    layout.save()
+    event.refresh_from_db()
+    assert event.layout_snapshot["name"] == "Concert"
+    assert event.layout_snapshot["elements"][0]["name"] == "Main"
+    assert serializer.data["layout_name"] == "Concert"
+
+
+def test_an_event_needs_a_layout_of_its_own_venue():
+    organizer = UserFactory(role=Roles.ORGANIZER)
+    payload = event_payload()
+    del payload["layout"]
+    missing = EventSerializer(
+        data=payload, context={"request": fake_request(organizer)}
+    )
+    elsewhere = _create(organizer, layout=VenueLayoutFactory().id)
+    assert not missing.is_valid() and "layout" in missing.errors
+    assert not elsewhere.is_valid() and "layout" in elsewhere.errors

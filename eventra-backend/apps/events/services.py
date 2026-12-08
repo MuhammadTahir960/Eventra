@@ -20,6 +20,7 @@ from .constants import (
     COMPLETE_PAST_EVENTS_BUFFER_HOURS,
     EVENT_RELATED,
     MAX_EVENT_LENGTH_DAYS,
+    MAX_TICKET_TIERS,
     PUBLIC_STATUSES,
     REVIEW_STATUSES,
     RUNNING_LATE_OPENS_HOURS,
@@ -34,10 +35,6 @@ class EventNotDeletableError(ConflictError):
     pass
 
 
-class TierPriceImmutableError(Exception):
-    pass
-
-
 class DuplicateEventSlugError(ConflictError):
     pass
 
@@ -47,6 +44,14 @@ class EventNotPendingApprovalError(ConflictError):
 
 
 class EventNotCancellableError(ConflictError):
+    pass
+
+
+class TooManyTiersError(ConflictError):
+    pass
+
+
+class EventHasNoSeatsError(ConflictError):
     pass
 
 
@@ -93,18 +98,18 @@ def ensure_event_editable(event: Event) -> None:
         )
 
 
-def ensure_tier_price_mutable(tier: TicketTier) -> None:
-    if tier.event_seats.exists():
-        raise TierPriceImmutableError(
-            "Price is immutable once seats have been instantiated for this tier."
+def ensure_tiers_open(event: Event) -> None:
+    if event.has_seats:
+        raise SeatMapLockedError(
+            "Seats have already been created for this event, "
+            "so its tiers can no longer change."
         )
 
 
-def ensure_sections_mappable(event: Event) -> None:
-    if event.event_seats.exists():
-        raise SeatMapLockedError(
-            "Seats have already been created for this event, "
-            "so sections can no longer be mapped to tiers."
+def ensure_room_for_tier(event: Event) -> None:
+    if event.ticket_tiers.count() >= MAX_TICKET_TIERS:
+        raise TooManyTiersError(
+            f"An event can have up to {MAX_TICKET_TIERS} ticket tiers."
         )
 
 
@@ -189,6 +194,10 @@ def _approve_locked(event: Event, actor) -> Event:
             "Only events awaiting approval can be approved "
             f"(current status: {event.get_status_display()})."
         )
+    if not event.has_seats:
+        raise EventHasNoSeatsError(
+            "This event has no seats yet, so it can't go on sale."
+        )
     event.status = Event.Status.APPROVED
     event.rejection_reason = ""
     event.save(update_fields=["status", "rejection_reason", "updated_at"])
@@ -199,7 +208,7 @@ def _approve_locked(event: Event, actor) -> Event:
         person=event.organizer,
     )
     _email_buyers_on_commit("send_event_updated_email", event, _paid_buyer_ids(event))
-    refund_price_drops(event)
+    refund_price_drops(event, actor=actor)
     return event
 
 

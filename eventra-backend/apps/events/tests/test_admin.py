@@ -9,7 +9,6 @@ from apps.seating.factories import EventSeatFactory
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory
 
 from ..admin import EventAdmin, TicketTierAdmin
 from ..factories import EventFactory, TicketTierFactory
@@ -55,9 +54,7 @@ def test_tier_price_is_editable_until_seats_exist():
     assert "price" not in admin.get_readonly_fields(request=None, obj=tier)
     assert "price" not in admin.get_readonly_fields(request=None, obj=None)
 
-    EventSeatFactory(
-        event=tier.event, ticket_tier=tier, seat=SeatFactory(venue=tier.event.venue)
-    )
+    EventSeatFactory(event=tier.event, ticket_tier=tier)
     assert "price" in admin.get_readonly_fields(request=None, obj=tier)
 
 

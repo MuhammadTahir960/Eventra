@@ -4,8 +4,7 @@ from apps.common.admin import SoftDeleteAdminMixin
 from apps.payouts.models import Partner
 from apps.tickets.models import Ticket
 
-from .models import Event, TicketTier, TierSectionMapping
-from .services import TierPriceImmutableError, ensure_tier_price_mutable
+from .models import Event, TicketTier
 
 
 @admin.register(Event)
@@ -19,7 +18,8 @@ class EventAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "start_datetime",
         "is_active",
     )
-    list_filter = ("status", "event_type", "is_active", "is_seated")
+    list_filter = ("status", "event_type", "is_active")
+    readonly_fields = ("layout_snapshot",)
     search_fields = ("title", "slug")
     list_select_related = ("organizer", "venue", "category")
 
@@ -41,15 +41,6 @@ class TicketTierAdmin(admin.ModelAdmin):
     list_select_related = ("event",)
 
     def get_readonly_fields(self, request, obj=None):
-        if obj is not None:
-            try:
-                ensure_tier_price_mutable(obj)
-            except TierPriceImmutableError:
-                return ("price",)
+        if obj is not None and obj.event_seats.exists():
+            return ("price",)
         return ()
-
-
-@admin.register(TierSectionMapping)
-class TierSectionMappingAdmin(admin.ModelAdmin):
-    list_display = ("event", "ticket_tier", "section")
-    list_select_related = ("event", "ticket_tier")

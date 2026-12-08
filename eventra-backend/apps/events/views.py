@@ -30,7 +30,6 @@ from .serializers import (
     RejectionSerializer,
     RunningLateSerializer,
     TicketTierSerializer,
-    TierSectionMappingSerializer,
 )
 from .services import (
     InvalidEventEndError,
@@ -39,7 +38,8 @@ from .services import (
     ensure_can_restore_event,
     ensure_event_deletable,
     ensure_event_editable,
-    ensure_sections_mappable,
+    ensure_room_for_tier,
+    ensure_tiers_open,
     event_locations,
     extend_event_end,
     lock_event,
@@ -74,6 +74,7 @@ class EventViewSet(
     http_method_names = ["get", "post", "patch", "delete"]
     throttle_scope = None
     include_inactive_roles = (Roles.ADMIN, Roles.ORGANIZER)
+    audit_trash = True
     hard_delete_blocked_message = (
         "This event has bookings, tickets or payouts, so it can't be deleted "
         "forever. It stays in the trash."
@@ -110,7 +111,7 @@ class EventViewSet(
             "destroy",
             "restore",
             "cancel",
-            "extend_end",
+            "end_extensions",
             "postponements",
         ):
             return [permissions.IsAuthenticated(), IsOwnerOrAdmin()]
@@ -187,8 +188,8 @@ class EventViewSet(
         )
         return Response(self.get_serializer(event).data, status=status.HTTP_201_CREATED)
 
-    @action(detail=True, methods=["post"], url_path="extend-end")
-    def extend_end(self, request, pk=None):
+    @action(detail=True, methods=["post"], url_path="end-extensions")
+    def end_extensions(self, request, pk=None):
         event = self.get_object()
         serializer = RunningLateSerializer(data=request.data, context={"event": event})
         serializer.is_valid(raise_exception=True)
@@ -222,7 +223,13 @@ class EventViewSet(
         serializer = TicketTierSerializer(
             data=request.data, context={"event": event, "request": request}
         )
-        return _save_locked(event, serializer, status.HTTP_201_CREATED)
+        return _save_locked(
+            event,
+            serializer,
+            status.HTTP_201_CREATED,
+            ensure_tiers_open,
+            ensure_room_for_tier,
+        )
 
     @action(
         detail=True,
@@ -241,23 +248,6 @@ class EventViewSet(
             context={"event": event, "request": request},
         )
         return _save_locked(event, serializer, status.HTTP_200_OK)
-
-    @action(
-        detail=True,
-        methods=["post"],
-        url_path=r"ticket-tiers/(?P<tier_id>[^/.]+)/sections",
-        permission_classes=[permissions.IsAuthenticated, IsEventOwnerStrict],
-    )
-    def ticket_tier_add_section(self, request, pk=None, tier_id=None):
-        event = self.get_object()
-        tier = get_object_or_404(TicketTier, pk=tier_id, event=event)
-        tier.event = event
-        serializer = TierSectionMappingSerializer(
-            data=request.data, context={"event": event, "ticket_tier": tier}
-        )
-        return _save_locked(
-            event, serializer, status.HTTP_201_CREATED, ensure_sections_mappable
-        )
 
 
 class EventRetryRefundsView(views.APIView):
