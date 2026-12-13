@@ -160,7 +160,7 @@ function ReviewActions({ request }: { request: VenueRequest }) {
   const [notes, setNotes] = useState('')
   const review = useMutation({
     mutationFn: (action: 'fulfil' | 'reject') =>
-      apiFetch<VenueRequest>(`/venues/requests/${request.id}/${action}/`, {
+      apiFetch<VenueRequest>(`/venue-requests/${request.id}/${action}/`, {
         method: 'POST',
         body: action === 'reject' ? { admin_notes: notes.trim() } : undefined,
       }),

@@ -1,4 +1,5 @@
 import { apiFetch, ApiError } from '@/lib/api-client'
+import { seatOfKey } from '@/features/seating/map/core'
 import type { Country } from '@/features/catalog/types'
 import type { EventItem, TicketTier } from '@/features/events/types'
 import { DAY_MS, HOUR_MS } from '@/lib/constants'
@@ -31,6 +32,10 @@ export interface EventDraft {
   maxTickets: string
   // section name -> tier key
   assignments: Record<string, string>
+  // Sections of the chosen layout turned off for this event (no seats made)
+  closedSections: string[]
+  // Single seats turned off, by seat key (features/seating/map/core seatKey)
+  closedSeats: string[]
   // Set for a sports match (admins only: the backend refuses organizers)
   match?: MatchDraft | null
   // Admins only. Empty: no payout, Eventra keeps the ticket money
@@ -168,7 +173,9 @@ export function validateDraft(
     }
   }
 
-  // Seat generation needs every section priced, and an unused tier is a mistake
+  if (venueSections.length === 0)
+    errors.sections = 'Leave at least one section open.'
+  // Seat generation needs every open section priced, and an unused tier is a mistake
   const tierKeys = new Set(draft.tiers.map((tier) => tier.key))
   const unassigned = venueSections.filter(
     (section) => !tierKeys.has(draft.assignments[section]),
@@ -209,25 +216,22 @@ export function suggestTiersFromSections(sections: string[]): {
   return { tiers, assignments }
 }
 
-// ---------- submitting: four dependent calls, resumable ----------
+// ---------- submitting: three dependent steps, resumable ----------
 
 export interface CreateProgress {
   eventId?: string
   eventStatus?: EventItem['status']
   // tier key -> backend tier id
   tierIds: Record<string, string>
-  // sections already mapped to their tier
-  mapped: string[]
-  instantiated: boolean
+  seatsCreated: boolean
 }
 
 export const emptyProgress = (): CreateProgress => ({
   tierIds: {},
-  mapped: [],
-  instantiated: false,
+  seatsCreated: false,
 })
 
-export type CreateStep = 'event' | 'tiers' | 'sections' | 'seats'
+export type CreateStep = 'event' | 'tiers' | 'seats'
 
 // Says which step failed, so the page can explain and the retry resumes there
 export class CreateEventError extends Error {
@@ -244,16 +248,18 @@ export class CreateEventError extends Error {
 
 export interface SubmitInput {
   venueId: string
+  // The venue layout the event copies
+  layoutId: string
   draft: EventDraft
 }
 
-// Creates the event, its tiers, the section mappings and the seats, in the
-// order the backend requires. The backend can't do this atomically, so
-// `progress` records each finished step and is updated in place; calling
-// this again after a failure continues from where it stopped instead of
-// creating duplicates.
+// Creates the event, its tiers, then its seats (which record each section's
+// tier and what's closed), in the order the backend requires. It can't do
+// this atomically, so `progress` records each finished step and is updated in
+// place; calling this again after a failure continues from where it stopped
+// instead of creating duplicates.
 export async function submitEvent(
-  { venueId, draft }: SubmitInput,
+  { venueId, layoutId, draft }: SubmitInput,
   progress: CreateProgress,
 ): Promise<CreateProgress> {
   let step: CreateStep = 'event'
@@ -263,6 +269,7 @@ export async function submitEvent(
         method: 'POST',
         body: {
           venue: venueId,
+          layout: layoutId,
           category: draft.categoryId,
           title: draft.title.trim(),
           description: draft.description.trim(),
@@ -277,7 +284,6 @@ export async function submitEvent(
           ...(draft.payeePartnerId
             ? { payee_partner: draft.payeePartnerId }
             : {}),
-          is_seated: true,
           max_tickets_per_buyer: Number(draft.maxTickets),
           // wall-clock time at the venue; the server reads it in the venue's zone
           start_datetime: draft.start,
@@ -305,30 +311,36 @@ export async function submitEvent(
       progress.tierIds[tier.key] = created.id
     }
 
-    step = 'sections'
-    for (const [section, tierKey] of Object.entries(draft.assignments)) {
-      if (progress.mapped.includes(section)) continue
-      await apiFetch(
-        `/events/${eventId}/ticket-tiers/${progress.tierIds[tierKey]}/sections/`,
-        { method: 'POST', body: { section } },
-      )
-      progress.mapped.push(section)
+    step = 'seats'
+    if (!progress.seatsCreated) {
+      try {
+        // Each open section's tier, and what the organizer turned off: the
+        // seats are the one record of all three
+        await apiFetch(`/events/${eventId}/seats/`, {
+          method: 'POST',
+          body: {
+            section_tiers: Object.fromEntries(
+              Object.entries(draft.assignments).map(([section, tierKey]) => [
+                section,
+                progress.tierIds[tierKey],
+              ]),
+            ),
+            closed_sections: draft.closedSections,
+            closed_seats: draft.closedSeats.map((key) => {
+              const { section, row, n } = seatOfKey(key)
+              return { section, row_label: row, seat_number: n }
+            }),
+          },
+        })
+      } catch (error) {
+        // A 409 means a previous attempt already generated them
+        if (!(error instanceof ApiError && error.status === 409)) throw error
+      }
+      progress.seatsCreated = true
     }
 
-    step = 'seats'
-    if (!progress.instantiated) {
-      await apiFetch(`/events/${eventId}/seats/instantiate/`, {
-        method: 'POST',
-      })
-      progress.instantiated = true
-    }
     return progress
   } catch (error) {
-    // A 409 on seats means a previous attempt already generated them
-    if (step === 'seats' && error instanceof ApiError && error.status === 409) {
-      progress.instantiated = true
-      return progress
-    }
     throw new CreateEventError(step, error)
   }
 }

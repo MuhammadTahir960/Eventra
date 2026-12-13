@@ -2,16 +2,17 @@ import { FormField } from '@/components/FormField'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
-import type { SectionSummary } from '@/features/seating/layout/summary'
 import type { DraftErrors, TierDraft } from '../create-event'
-import { MAX_TIERS, tierColor } from '@/lib/tier-colors'
+import { KeyDot } from '@/features/seating/components/SeatMapKey'
+import { MAX_TIERS, tierColor, tierRanks } from '@/lib/tier-colors'
 
 interface TierEditorProps {
   tiers: TierDraft[]
   // The tier that clicking a section on the map assigns
   activeKey: string
   assignments: Record<string, string>
-  sections: SectionSummary[]
+  // The event's open sections and how many places each holds
+  sections: { name: string; seats: number }[]
   errors: DraftErrors
   disabled: boolean
   // The venue's currency code, for the price label
@@ -43,6 +44,8 @@ export function TierEditor({
   onRemoveTier,
   onAssign,
 }: TierEditorProps) {
+  // Dearest first, as on every seat map
+  const ranks = tierRanks(tiers, (tier) => tier.key)
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -90,10 +93,9 @@ export function TierEditor({
                 className="accent-[var(--ink)]"
                 aria-label={`Apply ${tier.name || `tier ${index + 1}`} when I click a section`}
               />
-              <span
-                aria-hidden="true"
-                className="size-4 rounded-full border"
-                style={{ background: tierColor(index) }}
+              <KeyDot
+                color={tierColor(ranks.get(tier.key) ?? 0)}
+                className="size-4"
               />
             </label>
 

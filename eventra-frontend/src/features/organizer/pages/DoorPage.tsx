@@ -14,6 +14,7 @@ import { usePageTitle } from '@/lib/use-page-title'
 import { cn } from '@/lib/utils'
 import { useCheckIn, useEventSales } from '../api'
 import { DoorCamera } from '../components/DoorCamera'
+import { seatLabel } from '@/features/seating/seat-state'
 
 type Result = { code: string; at: string } & (
   | { admitted: true; seat: string; name: string }
@@ -135,7 +136,7 @@ export function DoorPage() {
           code: scanned,
           at,
           admitted: true,
-          seat: `${ticket.section}, row ${ticket.row_label}, seat ${ticket.seat_number}`,
+          seat: seatLabel(ticket),
           name: ticket.attendee_name,
         }),
       onError: (caught) =>

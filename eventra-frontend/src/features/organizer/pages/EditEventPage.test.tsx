@@ -20,7 +20,31 @@ const EVENT = {
   start_datetime: '2026-12-04T13:00:00Z',
   end_datetime: '2026-12-04T15:00:00Z',
   time_zone: 'Europe/London',
+  currency: 'gbp',
   max_tickets_per_buyer: 8,
+}
+
+const TIERS = [
+  {
+    id: 't1',
+    event: EVENT.id,
+    name: 'Stalls',
+    price: '3000.00',
+    created_at: '2026-11-01T00:00:00Z',
+  },
+  {
+    id: 't2',
+    event: EVENT.id,
+    name: 'Standing',
+    price: '0.00',
+    created_at: '2026-11-01T00:00:00Z',
+  },
+]
+const SALES = {
+  tiers: [
+    { name: 'Stalls', price: '3000.00', sold: 42, capacity: 108 },
+    { name: 'Standing', price: '0.00', sold: 64, capacity: 200 },
+  ],
 }
 
 const CATEGORIES = [
@@ -35,6 +59,10 @@ function serve(event: object = EVENT) {
         ? { ...event, ...(options.body as object), status: 'pending_approval' }
         : event
     if (path === '/categories/') return page(CATEGORIES)
+    if (path === `/events/${EVENT.id}/ticket-tiers/`) return TIERS
+    if (path === `/events/${EVENT.id}/ticket-tiers/t1/`)
+      return { ...TIERS[0], ...(options.body as object) }
+    if (path === `/events/${EVENT.id}/sales/`) return SALES
     return page([])
   })
   renderPage(<EditEventPage />, {
@@ -57,7 +85,9 @@ describe('EditEventPage', () => {
     expect(screen.getByText('Check what changes')).toBeInTheDocument()
     expect(screen.getByText(/The Glass Orchard, encore/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Save and send for review' }),
+    )
     await waitFor(() =>
       expect(apiFetch).toHaveBeenCalledWith(`/events/${EVENT.id}/`, {
         method: 'PATCH',
@@ -82,7 +112,9 @@ describe('EditEventPage', () => {
     expect(screen.getByText('Music')).toBeInTheDocument()
     expect(screen.getByText('→ Theatre')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Save and send for review' }),
+    )
     await waitFor(() =>
       expect(apiFetch).toHaveBeenCalledWith(`/events/${EVENT.id}/`, {
         method: 'PATCH',
@@ -105,6 +137,49 @@ describe('EditEventPage', () => {
     expect(apiFetch).not.toHaveBeenCalledWith(
       `/events/${EVENT.id}/`,
       expect.objectContaining({ method: 'PATCH' }),
+    )
+  })
+
+  it('lowers a price, says who gets money back, and sends only the price', async () => {
+    serve()
+    const price = await screen.findByLabelText('Stalls price')
+    fireEvent.change(price, { target: { value: '2500' } })
+    expect(
+      screen.getByText(/up to £500\.00 on each of the 42 tickets sold/),
+    ).toBeInTheDocument()
+    // A free tier stays free: no field to change it
+    expect(screen.queryByLabelText('Standing price')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    expect(screen.getByText('Stalls price')).toBeInTheDocument()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Save and send for review' }),
+    )
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        `/events/${EVENT.id}/ticket-tiers/t1/`,
+        { method: 'PATCH', body: { price: '2500.00' } },
+      ),
+    )
+    // Only the price changed, so the event itself isn't patched
+    expect(apiFetch).not.toHaveBeenCalledWith(
+      `/events/${EVENT.id}/`,
+      expect.objectContaining({ method: 'PATCH' }),
+    )
+  })
+
+  it('refuses a price it can’t read before sending anything', async () => {
+    serve()
+    fireEvent.change(await screen.findByLabelText('Stalls price'), {
+      target: { value: '25,00' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    expect(
+      screen.getByText('Enter an amount, like 2500 or 2500.50.'),
+    ).toBeInTheDocument()
+    expect(apiFetch).not.toHaveBeenCalledWith(
+      expect.stringContaining('ticket-tiers/t1/'),
+      expect.anything(),
     )
   })
 })
