@@ -1,24 +1,30 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { WS_BASE_URL } from '@/lib/config'
-import { apiFetch } from '@/lib/api-client'
 import { isUuid } from '@/lib/ids'
 import { seatingApi } from './api'
-import type { LayoutSeatInput } from './layout/layout'
 import { applySeatMessage, parseSeatMessage } from './seat-state'
 import { decideReconnect, reconnectDelay } from './socket-policy'
-import type { EventSeat } from './types'
+import type { SeatMapData } from './types'
 
-// GET /venues/{id}/seats/ is a plain array (not paginated) and needs an
-// organizer or admin login: it is the venue's reusable physical seat map.
-export function useVenueTemplate(venueId: string | undefined) {
+// A venue's seat maps (organizer or admin login). Plain lists, not paginated.
+export function useVenueLayouts(venueId: string | undefined) {
   return useQuery({
-    queryKey: ['venues', 'template', venueId],
-    queryFn: ({ signal }) =>
-      apiFetch<LayoutSeatInput[]>(`/venues/${venueId}/seats/`, { signal }),
+    queryKey: ['venues', venueId, 'layouts'],
+    queryFn: ({ signal }) => seatingApi.listLayouts(venueId ?? '', signal),
     enabled: isUuid(venueId),
-    // A venue's seat map rarely changes while someone is creating an event
-    staleTime: 5 * 60_000,
+  })
+}
+
+export function useVenueLayout(
+  venueId: string | undefined,
+  layoutId: string | undefined,
+) {
+  return useQuery({
+    queryKey: ['venues', venueId, 'layouts', layoutId],
+    queryFn: ({ signal }) =>
+      seatingApi.getLayout(venueId ?? '', layoutId ?? '', signal),
+    enabled: isUuid(venueId) && isUuid(layoutId),
   })
 }
 
@@ -50,6 +56,9 @@ export function useLiveSeats(
     queryFn: ({ signal }) => seatingApi.getSeats(eventId ?? '', signal),
     enabled: isUuid(eventId),
     refetchInterval: connection === 'polling' ? POLL_INTERVAL_MS : false,
+    // While the socket is live it keeps the cache current, so returning to
+    // the tab mustn't download every seat again
+    ...(connection === 'live' && { staleTime: Infinity }),
   })
 
   useEffect(() => {
@@ -101,7 +110,7 @@ export function useLiveSeats(
         if (typeof event.data !== 'string') return
         const message = parseSeatMessage(event.data)
         if (message) {
-          queryClient.setQueryData<EventSeat[]>(key, (current) =>
+          queryClient.setQueryData<SeatMapData>(key, (current) =>
             applySeatMessage(current, message),
           )
         }

@@ -1,10 +1,15 @@
 import { HugeiconsIcon } from '@hugeicons/react'
-import { ArrowLeft01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { LazyVenueMap } from '../map/LazyVenueMap'
+import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  CheckmarkCircle02Icon,
+} from '@hugeicons/core-free-icons'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Notice } from '@/components/Notice'
 import { SwapLabel } from '@/components/SwapLabel'
-import { TicketStub } from '@/components/TicketStub'
 import { Button } from '@/components/ui/button'
 import { useEvent } from '@/features/events/hooks'
 import { BLOCKER_MESSAGE, bookingBlocker } from '@/features/events/status'
@@ -14,15 +19,25 @@ import { isUuid } from '@/lib/ids'
 import { sumPrices } from '@/lib/money'
 import { cn } from '@/lib/utils'
 import { seatingApi } from '../api'
-import { SeatMap } from '../components/SeatMap'
+import { SeatList } from '../components/SeatList'
+import { SeatMapKey } from '../components/SeatMapKey'
+import { readSeatMap } from '../event-map'
 import { useLiveSeats, type ConnectionState } from '../hooks'
-import { compareNatural } from '../layout/layout'
-import { takenFromSelection } from '../seat-state'
+import {
+  compareNatural,
+  seatKey,
+  type SeatPlace,
+  type Section,
+} from '../map/core'
+import { eventSeatColor, eventSectionLook } from '../map/look'
+import type { SectionLook } from '../map/VenueMap'
+import { seatLabel, takenFromSelection } from '../seat-state'
 import { MAX_SEATS_PER_HOLD, type EventSeat } from '../types'
 import { usePageTitle } from '@/lib/use-page-title'
-import { TotalRow } from '@/components/TotalRow'
 import { EventNotFound } from '@/features/events/components/EventNotFound'
 import { saveCheckoutContext } from '@/features/bookings/api'
+
+// Leaflet only loads on this page
 
 const CONNECTION_TEXT: Record<ConnectionState, string> = {
   connecting: 'Connecting',
@@ -31,27 +46,22 @@ const CONNECTION_TEXT: Record<ConnectionState, string> = {
   polling: 'Updates every 15 seconds',
 }
 
-function ConnectionPill({ state }: { state: ConnectionState }) {
+function ConnectionChip({ state }: { state: ConnectionState }) {
+  const live = state === 'live'
   return (
     <span
       role="status"
-      className="inline-flex h-7 w-fit items-center gap-2 rounded-full border border-border bg-card px-3 text-[13px] text-muted-foreground"
+      className={cn(
+        'inline-flex h-7 w-fit items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold',
+        live ? 'bg-success-bg text-success' : 'bg-muted text-muted-foreground',
+      )}
     >
-      <span
-        aria-hidden
-        className={cn(
-          'size-2 rounded-full',
-          state === 'live' ? 'bg-success' : 'bg-warning-mark',
-          state !== 'live' && state !== 'polling' && 'animate-pulse',
-        )}
-      />
+      {live && (
+        <HugeiconsIcon icon={CheckmarkCircle02Icon} size={14} aria-hidden />
+      )}
       {CONNECTION_TEXT[state]}
     </span>
   )
-}
-
-function seatLabel(seat: EventSeat) {
-  return `${seat.section}, row ${seat.row_label}, seat ${seat.seat_number}`
 }
 
 function bySeatOrder(a: EventSeat, b: EventSeat) {
@@ -61,6 +71,9 @@ function bySeatOrder(a: EventSeat, b: EventSeat) {
     a.seat_number - b.seat_number
   )
 }
+
+const keyOf = (seat: EventSeat) =>
+  seatKey(seat.section, seat.row_label, seat.seat_number)
 
 export function SeatsPage() {
   const { id } = useParams()
@@ -78,7 +91,11 @@ export function SeatsPage() {
     liveSlug,
   )
 
+  // Chosen numbered seats, and how many places in each standing area
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  const [standing, setStanding] = useState<Record<string, number>>({})
+  const [picking, setPicking] = useState<string | null>(null)
+  const [listView, setListView] = useState(false)
   const [message, setMessage] = useState<{
     tone: 'error' | 'warning'
     text: string
@@ -87,16 +104,23 @@ export function SeatsPage() {
   // Seats this tab is holding: their "held" broadcast is ours, not someone else's
   const ownHold = useRef<ReadonlySet<string>>(new Set())
 
-  const allSeats = useMemo(() => seats.data ?? [], [seats.data])
+  const data = seats.data
+  const allSeats = useMemo(() => data?.seats ?? [], [data])
+  const {
+    sections,
+    tiers,
+    byKey,
+    closedSections: closed,
+    colorOfTier: colorOf,
+  } = useMemo(() => readSeatMap(data), [data])
 
-  // Arriving here from checkout means the user changed their mind: free the
-  // seats they were about to pay for. Best effort; the next hold and the
-  // expiry sweep release them too.
+  // Free the seats picked before coming back from checkout. Best effort; the
+  // next hold and the expiry sweep release them too.
   const { refetch } = seats
   useEffect(() => {
     if (!liveSlug || !isUuid(id)) return
     seatingApi
-      .releaseMyBooking(id)
+      .releaseMyHolds(id)
       .then(() => refetch())
       .catch(() => {})
   }, [id, liveSlug, refetch])
@@ -120,44 +144,130 @@ export function SeatsPage() {
     () => allSeats.filter((seat) => selected.has(seat.id)).sort(bySeatOrder),
     [allSeats, selected],
   )
-  const total = sumPrices(cart.map((seat) => seat.price))
-  const free = cart.length > 0 && Number(total) === 0
+  const standingLines = Object.entries(standing).filter(([, n]) => n > 0)
+  const count = cart.length + standingLines.reduce((sum, [, n]) => sum + n, 0)
+  const total = sumPrices([
+    ...cart.map((seat) => seat.price),
+    ...standingLines.flatMap(([name, n]) =>
+      Array<string>(n).fill(sections.get(name)?.price ?? '0'),
+    ),
+  ])
+  const free = count > 0 && Number(total) === 0
   // The server also counts tickets this buyer already has for the event
   const eventLimit = event.data?.max_tickets_per_buyer ?? MAX_SEATS_PER_HOLD
   const cap = Math.min(MAX_SEATS_PER_HOLD, eventLimit)
+  const currency = event.data?.currency
 
-  function toggle(seatId: string) {
-    if (!selected.has(seatId) && selected.size >= cap) {
+  const capMessage = useCallback(
+    () =>
       setMessage({
         tone: 'warning',
         text:
           cap < MAX_SEATS_PER_HOLD
             ? `This event allows ${plural(cap, 'ticket')} per person.`
-            : `You can book up to ${cap} seats at a time.`,
-      })
-      return
-    }
+            : `You can book up to ${cap} tickets at a time.`,
+      }),
+    [cap],
+  )
+
+  function toggle(seat: EventSeat) {
+    if (!selected.has(seat.id) && count >= cap) return capMessage()
     setMessage(null)
     setSelected((current) => {
       const next = new Set(current)
-      if (next.has(seatId)) next.delete(seatId)
-      else next.add(seatId)
+      if (next.has(seat.id)) next.delete(seat.id)
+      else next.add(seat.id)
       return next
     })
   }
 
+  function setQuantity(section: string, quantity: number) {
+    const now = standing[section] ?? 0
+    const left = sections.get(section)?.left ?? 0
+    if (quantity > now && count >= cap) return capMessage()
+    setMessage(null)
+    setStanding({
+      ...standing,
+      [section]: Math.max(0, Math.min(quantity, left)),
+    })
+  }
+
+  // ---- the map's look, from the live seats ----
+  const look = useCallback(
+    (el: Section): SectionLook => {
+      const info = sections.get(el.name)
+      return eventSectionLook({
+        color: info && colorOf(info.tierId),
+        left: info?.total ? info.left / info.total : 0,
+        closed: closed.has(el.name) || !info,
+        outlined: picking === el.name,
+      })
+    },
+    [sections, closed, colorOf, picking],
+  )
+  const seatColor = useCallback(
+    (place: SeatPlace) => {
+      const seat = byKey.get(place.key)
+      if (!seat) return null
+      return eventSeatColor(
+        seat.status,
+        colorOf(seat.ticket_tier),
+        selected.has(seat.id),
+      )
+    },
+    [byKey, selected, colorOf],
+  )
+  const ringed = useMemo(() => new Set(cart.map(keyOf)), [cart])
+  const describe = useCallback(
+    (el: Section) => {
+      const info = sections.get(el.name)
+      if (closed.has(el.name) || !info)
+        return `${el.name} · not on sale for this event`
+      return `${el.name} · ${info.tier} · ${formatMoney(info.price, currency)} · ${info.left.toLocaleString()} left`
+    },
+    [sections, closed, currency],
+  )
+  // The map reads its handlers fresh on each click, so these needn't be stable
+  function onSeat(place: SeatPlace) {
+    const seat = byKey.get(place.key)
+    if (!seat || seat.status === 'closed')
+      return setMessage({ tone: 'warning', text: 'That seat isn’t for sale.' })
+    if (seat.status !== 'available' && !selected.has(seat.id))
+      return setMessage({
+        tone: 'warning',
+        text: `${seatLabel(seat)} is taken. Pick another seat.`,
+      })
+    toggle(seat)
+  }
+  function onSection(el: Section) {
+    if (el.kind !== 'standing') return
+    if (closed.has(el.name))
+      return setMessage({
+        tone: 'warning',
+        text: `${el.name} isn’t on sale for this event.`,
+      })
+    setPicking(el.name)
+  }
+
   async function checkout() {
-    if (!event.data || cart.length === 0) return
+    if (!event.data || count === 0) return
     setPending(true)
     setMessage(null)
+    // Standing places are any free spots in their area
+    const spots = standingLines.flatMap(([name, n]) =>
+      allSeats
+        .filter(
+          (s) => s.section === name && s.standing && s.status === 'available',
+        )
+        .slice(0, n)
+        .map((s) => s.id),
+    )
+    const ids = [...cart.map((seat) => seat.id), ...spots]
     // Set before the request: the hold's broadcast can arrive before its response
-    ownHold.current = new Set(cart.map((seat) => seat.id))
+    ownHold.current = new Set(ids)
     try {
       // Shopping-cart model: hold and book on the same click
-      const hold = await seatingApi.holdSeats(
-        event.data.id,
-        cart.map((seat) => seat.id),
-      )
+      const hold = await seatingApi.holdSeats(event.data.id, ids)
       const booking = await seatingApi.createBooking(hold.hold_id)
       const context = {
         eventId: event.data.id,
@@ -171,18 +281,18 @@ export function SeatsPage() {
         // Holds are all-or-nothing, so a refused hold left none of these with us
         ownHold.current = new Set()
         // The body names seats someone else holds or bought
-        const ids = (caught.data as { seat_ids?: unknown } | undefined)
+        const taken = (caught.data as { seat_ids?: unknown } | undefined)
           ?.seat_ids
-        if (Array.isArray(ids) && ids.length > 0) {
+        if (Array.isArray(taken) && taken.length > 0) {
           setSelected((current) => {
             const next = new Set(current)
-            for (const seatId of ids) next.delete(String(seatId))
+            for (const seatId of taken) next.delete(String(seatId))
             return next
           })
           void seats.refetch()
           setMessage({
             tone: 'warning',
-            text: 'Some of those seats were taken a moment ago and have been removed. Check your selection and try again.',
+            text: 'Some of those places were taken a moment ago. Check your tickets and try again.',
           })
         } else {
           setMessage({ tone: 'error', text: caught.message })
@@ -214,7 +324,7 @@ export function SeatsPage() {
       <div
         aria-busy="true"
         aria-label="Loading seats"
-        className="gutter mx-auto max-w-[1200px] pt-10"
+        className="gutter mx-auto max-w-[1280px] pt-10"
       >
         <div className="h-12 w-1/2 animate-pulse rounded bg-muted" />
         <div className="mt-8 aspect-[16/10] animate-pulse rounded-lg bg-muted" />
@@ -233,168 +343,258 @@ export function SeatsPage() {
   const item = event.data
   const { venue } = item
   const blocker = bookingBlocker(item)
-  const fieldLabel = item.event_type === 'sports_match' ? 'Pitch' : 'Stage'
+  const pickingInfo = picking ? sections.get(picking) : undefined
+  const checkoutLabel = pending
+    ? 'Reserving…'
+    : free
+      ? 'Get free tickets'
+      : 'Continue to checkout'
 
   return (
-    <div className="gutter mx-auto max-w-[1200px] pt-6 pb-28 lg:pb-0">
-      <Link
-        to={`/events/${item.id}`}
-        className="-my-3 inline-flex items-center gap-1.5 py-3 text-sm text-muted-foreground hover:text-foreground"
-      >
-        <HugeiconsIcon icon={ArrowLeft01Icon} size={16} aria-hidden />
-        Event details
-      </Link>
+    // The brand book's colour roles, as in the workspace
+    <div className="brand min-h-dvh pb-28 lg:pb-12">
+      <div className="gutter mx-auto max-w-[1280px] pt-6">
+        <Link
+          to={`/events/${item.id}`}
+          className="-my-3 inline-flex items-center gap-1.5 py-3 text-sm font-medium text-muted-foreground hover:text-foreground"
+        >
+          <HugeiconsIcon icon={ArrowLeft01Icon} size={16} aria-hidden />
+          Back to event
+        </Link>
 
-      <header className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex flex-col gap-1.5">
-          <h1 className="font-display text-[clamp(2.25rem,5vw,3.25rem)] leading-[1.05]">
-            Choose your seats
-          </h1>
-          <p className="text-[15px] text-muted-foreground">
-            {item.title}
-            <br />
-            <time dateTime={item.start_datetime} className="tabular">
-              {formatDateTime(item.start_datetime, item.time_zone)}
-            </time>
-            {venue && `, ${venue.name}`}
-          </p>
-        </div>
-        {!blocker && <ConnectionPill state={connection} />}
-      </header>
+        <header className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex flex-col gap-2">
+            <h1 className="font-display text-[clamp(2.5rem,5vw,3.25rem)] leading-[0.98] text-balance">
+              Pick your <span className="font-turn">seats</span>
+            </h1>
+            <p className="text-muted-foreground">
+              {item.title} ·{' '}
+              <time dateTime={item.start_datetime} className="tabular">
+                {formatDateTime(item.start_datetime, item.time_zone)}
+              </time>
+              {venue && ` · ${venue.name}`}
+            </p>
+          </div>
+          {!blocker && <ConnectionChip state={connection} />}
+        </header>
 
-      {blocker ? (
-        <Notice className="mt-8">{BLOCKER_MESSAGE[blocker]}</Notice>
-      ) : (
-        <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <section aria-label="Seat map" className="min-w-0">
-            {seats.isPending ? (
-              <div
-                aria-busy="true"
-                className="aspect-[16/10] animate-pulse rounded-lg bg-muted"
-              />
-            ) : seats.isError ? (
-              <Notice tone="error">
-                The seat map could not be loaded.{' '}
-                <button
-                  type="button"
-                  className="font-medium underline"
-                  onClick={() => void seats.refetch()}
-                >
-                  Try again
-                </button>
-              </Notice>
-            ) : allSeats.length === 0 ? (
-              <Notice>This event has no seats on sale.</Notice>
-            ) : (
-              <SeatMap
-                seats={allSeats}
-                shape={venue?.layout_shape ?? 'oval'}
-                selected={selected}
-                onToggle={toggle}
-                disabled={pending}
-                fieldLabel={fieldLabel}
-                currency={event.data?.currency}
-              />
-            )}
-          </section>
-
-          <aside className="lg:sticky lg:top-24 lg:self-start">
-            <TicketStub
-              as="section"
-              aria-label="Your selection"
-              stub={
-                <div className="flex flex-col gap-4">
-                  <TotalRow total={total} currency={event.data?.currency} />
-                  <Button
-                    size="lg"
-                    className="w-full"
-                    disabled={cart.length === 0 || pending}
-                    onClick={() => void checkout()}
-                  >
-                    <SwapLabel>
-                      {pending
-                        ? 'Reserving seats…'
-                        : free
-                          ? 'Get free tickets'
-                          : 'Continue to payment'}
-                    </SwapLabel>
-                  </Button>
-                  <p className="text-[13px] text-muted-foreground">
-                    No booking fees. Your seats are held for you while you pay.
-                  </p>
-                </div>
-              }
+        {blocker ? (
+          <Notice className="mt-8">{BLOCKER_MESSAGE[blocker]}</Notice>
+        ) : (
+          <div className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,1fr)_400px]">
+            <section
+              aria-label="Seat map"
+              className="panel flex min-w-0 flex-col gap-3 p-4"
             >
-              <div className="flex items-baseline justify-between">
-                <h2 className="text-lg font-semibold tracking-tight">
-                  Your selection
-                </h2>
-                <span className="tabular text-[13px] text-muted-foreground">
-                  {cart.length} of {cap}
-                </span>
-              </div>
-
-              {message && (
-                <Notice tone={message.tone} className="mt-4">
-                  {message.text}
-                </Notice>
-              )}
-
-              {cart.length === 0 ? (
-                <p className="mt-4 text-sm text-muted-foreground">
-                  Tap open seats on the map to add them here.
+              <div className="flex items-center justify-between gap-3">
+                <p className="m-0 text-sm text-muted-foreground">
+                  {listView
+                    ? 'Pick seats from the list.'
+                    : 'Zoom in and click seats. Click a standing area to choose how many.'}
                 </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-pressed={listView}
+                  onClick={() => setListView(!listView)}
+                >
+                  {listView ? 'Show the map' : 'Pick from a list'}
+                </Button>
+              </div>
+              {seats.isPending ? (
+                <div
+                  aria-busy="true"
+                  className="aspect-[16/10] animate-pulse rounded-2xl bg-muted"
+                />
+              ) : seats.isError || !data ? (
+                <Notice tone="error">
+                  The seat map could not be loaded.{' '}
+                  <button
+                    type="button"
+                    className="font-medium underline"
+                    onClick={() => void seats.refetch()}
+                  >
+                    Try again
+                  </button>
+                </Notice>
+              ) : allSeats.length === 0 ? (
+                <Notice>This event has no seats on sale.</Notice>
+              ) : listView ? (
+                <SeatList
+                  seats={allSeats.filter((s) => !s.standing)}
+                  selected={selected}
+                  onToggle={toggle}
+                  disabled={pending}
+                />
               ) : (
-                <ul className="mt-3 flex flex-col">
-                  {cart.map((seat) => (
-                    <li
-                      key={seat.id}
-                      className="flex items-center gap-3 border-b border-border py-2.5 transition-[opacity,translate] duration-200 ease-out last:border-b-0 starting:-translate-y-1 starting:opacity-0 motion-reduce:starting:translate-y-0"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-medium">
-                          {seat.section}, row {seat.row_label}, seat{' '}
-                          {seat.seat_number}
-                        </span>
-                        <span className="block text-[13px] text-muted-foreground">
-                          {seat.tier_name}
-                        </span>
-                      </span>
-                      <span className="tabular text-sm font-medium">
-                        {formatMoney(seat.price, event.data?.currency)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => toggle(seat.id)}
-                        disabled={pending}
-                        aria-label={`Remove ${seatLabel(seat)}`}
-                        className="grid size-8 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-                      >
-                        <HugeiconsIcon icon={Cancel01Icon} size={16} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <LazyVenueMap
+                    layout={data.layout}
+                    label={`Seat map of ${venue?.name ?? 'the venue'}`}
+                    look={look}
+                    seatColor={seatColor}
+                    ringed={ringed}
+                    pickSeats
+                    onSeat={onSeat}
+                    onSection={onSection}
+                    describe={describe}
+                    fitKey={item.id}
+                    className="aspect-[16/10] min-h-[360px]"
+                  />
+                  <SeatMapKey tiers={tiers} currency={currency} states="mine" />
+                </>
               )}
-            </TicketStub>
-          </aside>
-        </div>
-      )}
+            </section>
+
+            <div className="flex flex-col gap-4 lg:sticky lg:top-24 lg:self-start">
+              {picking && pickingInfo && (
+                <section
+                  aria-label={`Standing: ${picking}`}
+                  className="panel p-5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <h2 className="text-[19px] font-semibold">{picking}</h2>
+                    <button
+                      type="button"
+                      onClick={() => setPicking(null)}
+                      aria-label="Close"
+                      className="grid size-11 place-items-center rounded-full text-muted-foreground hover:bg-muted"
+                    >
+                      <HugeiconsIcon
+                        icon={Cancel01Icon}
+                        size={16}
+                        aria-hidden
+                      />
+                    </button>
+                  </div>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {formatMoney(pickingInfo.price, currency)} each ·{' '}
+                    {pickingInfo.left.toLocaleString()} left · no seat numbers
+                  </p>
+                  <div className="mt-3 inline-flex h-11 items-center rounded-full border-[1.5px] border-foreground">
+                    <button
+                      type="button"
+                      aria-label="One fewer"
+                      className="size-11 text-lg font-semibold"
+                      onClick={() =>
+                        setQuantity(picking, (standing[picking] ?? 0) - 1)
+                      }
+                    >
+                      −
+                    </button>
+                    <output
+                      aria-live="polite"
+                      className="tabular w-9 text-center font-semibold"
+                    >
+                      {standing[picking] ?? 0}
+                    </output>
+                    <button
+                      type="button"
+                      aria-label="One more"
+                      className="size-11 text-lg font-semibold"
+                      onClick={() =>
+                        setQuantity(picking, (standing[picking] ?? 0) + 1)
+                      }
+                    >
+                      +
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              <section
+                aria-label="Your tickets"
+                className="panel flex flex-col p-5"
+              >
+                <div className="flex items-baseline justify-between">
+                  <h2 className="text-[19px] font-semibold">Your tickets</h2>
+                  <span className="tabular text-sm text-muted-foreground">
+                    {count} of {cap}
+                  </span>
+                </div>
+                {message && (
+                  <Notice tone={message.tone} className="mt-3">
+                    {message.text}
+                  </Notice>
+                )}
+                {count === 0 ? (
+                  <p className="mt-3 text-sm text-muted-foreground">
+                    Seats you pick show up here.
+                  </p>
+                ) : (
+                  <ul className="mt-2 flex flex-col">
+                    {standingLines.map(([name, n]) => (
+                      <TicketLine
+                        key={name}
+                        label={`${name} × ${n}`}
+                        price={formatMoney(
+                          sumPrices(
+                            Array<string>(n).fill(
+                              sections.get(name)?.price ?? '0',
+                            ),
+                          ),
+                          currency,
+                        )}
+                        onRemove={() => setQuantity(name, 0)}
+                        disabled={pending}
+                      />
+                    ))}
+                    {cart.map((seat) => (
+                      <TicketLine
+                        key={seat.id}
+                        label={seatLabel(seat)}
+                        hint={seat.tier_name}
+                        price={formatMoney(seat.price, currency)}
+                        onRemove={() => toggle(seat)}
+                        disabled={pending}
+                      />
+                    ))}
+                  </ul>
+                )}
+                <div className="mt-4 flex items-end justify-between">
+                  <span className="text-sm text-muted-foreground">Total</span>
+                  <span className="tabular font-display text-[34px] leading-none text-flame-text">
+                    {formatMoney(total, currency)}
+                  </span>
+                </div>
+                <Button
+                  variant="primary"
+                  size="lg"
+                  className="mt-4 h-[52px] w-full rounded-full text-[17px]"
+                  disabled={count === 0 || pending}
+                  onClick={() => void checkout()}
+                >
+                  <SwapLabel>{checkoutLabel}</SwapLabel>
+                  <HugeiconsIcon
+                    icon={ArrowRight01Icon}
+                    size={18}
+                    aria-hidden
+                  />
+                </Button>
+                <p className="mt-2.5 text-center text-[13px] text-muted-foreground">
+                  No booking fees. Held for you for 5 minutes once you continue.
+                </p>
+              </section>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Phones: total and checkout stay in reach below the map */}
       {!blocker && (
         <div className="gutter fixed inset-x-0 bottom-0 z-20 flex items-center justify-between gap-4 border-t border-border bg-card/95 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
           <div className="text-sm">
             <span className="block text-muted-foreground">
-              {plural(cart.length, 'seat')}
+              {plural(count, 'ticket')}
             </span>
             <span className="tabular font-semibold">
-              {formatMoney(total, event.data?.currency)}
+              {formatMoney(total, currency)}
             </span>
           </div>
           <Button
+            variant="primary"
             size="lg"
-            disabled={cart.length === 0 || pending}
+            disabled={count === 0 || pending}
             onClick={() => void checkout()}
           >
             <SwapLabel>
@@ -404,5 +604,42 @@ export function SeatsPage() {
         </div>
       )}
     </div>
+  )
+}
+
+function TicketLine({
+  label,
+  hint,
+  price,
+  onRemove,
+  disabled,
+}: {
+  label: string
+  hint?: string
+  price: string
+  onRemove: () => void
+  disabled: boolean
+}) {
+  return (
+    <li className="flex items-center gap-3 border-b border-border py-2.5 last:border-b-0">
+      <span className="min-w-0 flex-1">
+        <span className="block text-[15px]">{label}</span>
+        {hint && (
+          <span className="block text-[13px] text-muted-foreground">
+            {hint}
+          </span>
+        )}
+      </span>
+      <span className="tabular text-[15px]">{price}</span>
+      <button
+        type="button"
+        onClick={onRemove}
+        disabled={disabled}
+        aria-label={`Remove ${label}`}
+        className="grid size-11 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+      >
+        <HugeiconsIcon icon={Cancel01Icon} size={16} aria-hidden />
+      </button>
+    </li>
   )
 }

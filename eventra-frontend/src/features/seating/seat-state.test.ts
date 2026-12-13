@@ -4,13 +4,14 @@ import {
   parseSeatMessage,
   takenFromSelection,
 } from './seat-state'
-import type { EventSeat } from './types'
+import type { EventSeat, SeatMapData } from './types'
 
 const seat = (id: string, status: EventSeat['status']): EventSeat => ({
   id,
   section: 'A',
   row_label: 'A',
   seat_number: 1,
+  standing: false,
   ticket_tier: 't',
   tier_name: 'VIP',
   price: '50.00',
@@ -55,14 +56,19 @@ describe('parseSeatMessage', () => {
 })
 
 describe('applySeatMessage', () => {
-  const current = [seat('s1', 'available'), seat('s2', 'available')]
+  const map = (seats: EventSeat[]): SeatMapData => ({
+    layout: { name: 'Main', elements: [] },
+    closed_sections: [],
+    seats,
+  })
+  const current = map([seat('s1', 'available'), seat('s2', 'available')])
 
   it('replaces everything on a snapshot', () => {
     const next = applySeatMessage(current, {
       type: 'initial_state',
       seats: [seat('s9', 'booked')],
     })
-    expect(next).toEqual([seat('s9', 'booked')])
+    expect(next).toEqual(map([seat('s9', 'booked')]))
   })
 
   it('changes only the seats an update names', () => {
@@ -70,7 +76,7 @@ describe('applySeatMessage', () => {
       type: 'seat_update',
       seats: [seat('s2', 'held')],
     })
-    expect(next?.map((s) => s.status)).toEqual(['available', 'held'])
+    expect(next?.seats.map((s) => s.status)).toEqual(['available', 'held'])
   })
 
   it('does not mutate the previous state', () => {
@@ -78,7 +84,7 @@ describe('applySeatMessage', () => {
       type: 'seat_update',
       seats: [seat('s1', 'booked')],
     })
-    expect(current[0].status).toBe('available')
+    expect(current.seats[0].status).toBe('available')
   })
 
   it('ignores updates for seats it does not know', () => {
@@ -98,13 +104,13 @@ describe('applySeatMessage', () => {
     ).toBeUndefined()
   })
 
-  it('still accepts a snapshot before the base map loads', () => {
+  it('waits for the layout, which only REST sends, even for a snapshot', () => {
     expect(
       applySeatMessage(undefined, {
         type: 'initial_state',
         seats: [seat('s1', 'held')],
       }),
-    ).toEqual([seat('s1', 'held')])
+    ).toBeUndefined()
   })
 })
 

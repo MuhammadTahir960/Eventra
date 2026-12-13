@@ -1,15 +1,59 @@
 import { apiFetch } from '@/lib/api-client'
-import type { Booking, EventSeat, HoldResponse } from './types'
+import type { Layout } from './map/core'
+import type {
+  Booking,
+  EventSeat,
+  HoldResponse,
+  SeatMapData,
+  VenueLayoutDetail,
+  VenueLayoutSummary,
+} from './types'
+
+const layoutsUrl = (venueId: string, layoutId?: string) =>
+  `/venues/${venueId}/layouts/${layoutId ? `${layoutId}/` : ''}`
 
 export const seatingApi = {
-  // Public: the full seat map with each seat's current status
+  // Public: the event's seat map with each seat's current status
   getSeats: (eventId: string, signal?: AbortSignal) =>
-    apiFetch<EventSeat[]>(`/events/${eventId}/seats/`, { signal }),
+    apiFetch<SeatMapData>(`/events/${eventId}/seats/`, { signal }),
+
+  // The event's owner takes an unsold seat off sale, or puts it back
+  setSeatClosed: (eventId: string, seatId: string, closed: boolean) =>
+    apiFetch<EventSeat>(`/events/${eventId}/seats/${seatId}/`, {
+      method: 'PATCH',
+      body: { status: closed ? 'closed' : 'available' },
+    }),
+
+  // A venue's seat maps: organizers and admins read, admins write
+  listLayouts: (venueId: string, signal?: AbortSignal) =>
+    apiFetch<VenueLayoutSummary[]>(layoutsUrl(venueId), { signal }),
+  getLayout: (venueId: string, layoutId: string, signal?: AbortSignal) =>
+    apiFetch<VenueLayoutDetail>(layoutsUrl(venueId, layoutId), { signal }),
+  createLayout: (venueId: string, name: string, layout: Layout) =>
+    apiFetch<VenueLayoutDetail>(layoutsUrl(venueId), {
+      method: 'POST',
+      body: { name, layout },
+    }),
+  // `version` is the updated_at the editor opened (the layout's ETag): 412
+  // if someone saved since
+  saveLayout: (
+    venueId: string,
+    layoutId: string,
+    changes: { name?: string; layout?: Layout },
+    version: string,
+  ) =>
+    apiFetch<VenueLayoutDetail>(layoutsUrl(venueId, layoutId), {
+      method: 'PATCH',
+      body: changes,
+      headers: { 'If-Match': `"${version}"` },
+    }),
+  deleteLayout: (venueId: string, layoutId: string) =>
+    apiFetch<void>(layoutsUrl(venueId, layoutId), { method: 'DELETE' }),
 
   // Reserves seats for 5 minutes. 409 means some were taken (the body names
   // them in `seat_ids`); 400 means a bad request such as more than 10 seats.
   holdSeats: (eventId: string, seatIds: string[]) =>
-    apiFetch<HoldResponse>(`/events/${eventId}/seats/hold/`, {
+    apiFetch<HoldResponse>(`/events/${eventId}/seat-holds/`, {
       method: 'POST',
       body: { seat_ids: seatIds },
     }),
@@ -22,14 +66,15 @@ export const seatingApi = {
       body: { hold_id: holdId },
     }),
 
-  // Frees the signed-in user's unpaid booking for this event, so seats picked
-  // before leaving checkout (back button or "Change seats") are released
-  releaseMyBooking: (eventId: string) =>
-    apiFetch<void>(`/events/${eventId}/seats/release/`, { method: 'POST' }),
+  // Lets go of the signed-in user's holds on this event, including an unpaid
+  // booking's, so seats picked before leaving checkout (back button or
+  // "Change seats") are released. A paid booking is never touched.
+  releaseMyHolds: (eventId: string) =>
+    apiFetch<void>(`/events/${eventId}/seat-holds/`, { method: 'DELETE' }),
 
   // Single-use, 30 second ticket for opening the seat WebSocket
   getSocketTicket: () =>
-    apiFetch<{ ticket: string; expires_at: string }>('/auth/ws-ticket/', {
+    apiFetch<{ ticket: string; expires_at: string }>('/auth/ws-tickets/', {
       method: 'POST',
     }),
 }
