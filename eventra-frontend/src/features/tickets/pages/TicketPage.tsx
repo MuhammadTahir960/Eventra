@@ -14,8 +14,9 @@ import { formatDateTimeLong } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
 import { cn } from '@/lib/utils'
 import {
-  TICKET_STATUS,
   downloadTicketPdf,
+  hasEnded,
+  ticketStatus,
   useEventsById,
   useTicket,
 } from '../api'
@@ -72,7 +73,9 @@ export function TicketPage() {
   }
 
   const item = ticket.data
-  const status = TICKET_STATUS[item.status]
+  const status = ticketStatus(item, event)
+  // A valid ticket for an event that's over can't get in any more
+  const usable = item.status === 'valid' && !(event && hasEnded(event))
   const venue = event?.venue
 
   async function download() {
@@ -101,12 +104,14 @@ export function TicketPage() {
         as="article"
         aria-label={`Ticket for ${item.event_title}`}
         stub={
-          // Only a valid ticket shows its code: a used one can't get in again
-          item.status !== 'valid' ? (
+          // Only a ticket that can still get in shows its code
+          !usable ? (
             <p className="py-2 text-center text-sm text-muted-foreground">
               {item.status === 'used'
                 ? 'This ticket was already used for entry.'
-                : "This ticket was cancelled and can't be used for entry."}
+                : item.status === 'valid'
+                  ? 'This event has ended.'
+                  : "This ticket was cancelled and can't be used for entry."}
             </p>
           ) : (
             <div className="flex flex-col items-center gap-3 py-2">
@@ -153,8 +158,12 @@ export function TicketPage() {
           {[
             ...(item.attendee_name ? [['Name', item.attendee_name]] : []),
             ['Section', item.section],
-            ['Row', item.row_label],
-            ['Seat', String(item.seat_number)],
+            ...(item.standing
+              ? [['Entry', 'Standing']]
+              : [
+                  ...(item.row_label ? [['Row', item.row_label]] : []),
+                  ['Seat', String(item.seat_number)],
+                ]),
           ].map(([label, value]) => (
             <div
               key={label}
@@ -173,7 +182,7 @@ export function TicketPage() {
 
       {error && <Notice tone="error">{error}</Notice>}
       {/* The server only hands out a PDF for a ticket that can still get in */}
-      {item.status === 'valid' && (
+      {usable && (
         <Button
           variant="ink"
           size="lg"

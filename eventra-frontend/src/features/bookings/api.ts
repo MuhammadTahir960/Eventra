@@ -53,6 +53,8 @@ export function saveCheckoutContext(
   bookingId: string,
   context: CheckoutContext,
 ) {
+  // Only the latest checkout's summary is kept: older ones would pile up
+  clearCheckoutContexts()
   try {
     sessionStorage.setItem(contextKey(bookingId), JSON.stringify(context))
   } catch {

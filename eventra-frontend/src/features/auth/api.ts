@@ -74,8 +74,9 @@ export const authApi = {
     }),
 
   verifyEmail: (token: string) =>
-    apiFetch<{ detail: string; email: string }>('/auth/verify-email/', {
-      query: { token },
+    apiFetch<{ detail: string; email: string }>('/auth/email-verifications/', {
+      method: 'POST',
+      body: { token },
       auth: false,
     }),
 

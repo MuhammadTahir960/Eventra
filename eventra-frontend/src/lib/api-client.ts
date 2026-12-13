@@ -83,6 +83,7 @@ export interface RequestOptions {
   // false for public endpoints (login, register, refresh)
   auth?: boolean
   signal?: AbortSignal
+  headers?: Record<string, string>
 }
 
 function buildUrl(path: string, query?: Record<string, QueryValue>): string {
@@ -106,7 +107,10 @@ async function send(
   options: RequestOptions,
   hasRetried: boolean,
 ): Promise<Response> {
-  const headers: Record<string, string> = { Accept: 'application/json' }
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...options.headers,
+  }
   const useAuth = options.auth !== false
 
   const token = useAuth ? authHandlers?.getAccessToken() : null

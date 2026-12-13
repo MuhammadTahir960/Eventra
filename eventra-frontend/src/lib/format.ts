@@ -7,6 +7,7 @@ import {
   DATE_TIME_SHORT,
   WALL_CLOCK_PARTS,
 } from './constants'
+import { toCents } from './money'
 
 // Building an Intl formatter is slow, so each one is made once
 const formatters = new Map<string, Intl.NumberFormat | Intl.DateTimeFormat>()
@@ -45,6 +46,14 @@ export function formatMoney(
       }),
   )
   return formatter.format(amount)
+}
+
+// A ticket tier's price as buyers read it: "Free" when it costs nothing
+export function formatPrice(
+  value: string,
+  currency: string | null | undefined,
+): string {
+  return toCents(value) === 0 ? 'Free' : formatMoney(value, currency)
 }
 
 // Event times pass the venue's `timeZone`, so everyone sees the time at the

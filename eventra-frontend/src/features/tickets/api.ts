@@ -19,8 +19,11 @@ export interface Ticket {
   event_id: string
   event_title: string
   section: string
+  // '' at a table and for a standing place
   row_label: string
   seat_number: number
+  // A standing place: its number is never shown
+  standing: boolean
   // What the QR code encodes; staff scan it at the door
   ticket_code: string
   // Decimal string; "0.00" for a free ticket
@@ -37,6 +40,25 @@ export const TICKET_STATUS: Record<
   valid: { label: 'Valid', tone: 'success' },
   used: { label: 'Used', tone: 'neutral' },
   cancelled: { label: 'Cancelled', tone: 'danger' },
+}
+
+// An event is over once it has ended, even before the server marks it
+// completed (the door closes then too)
+export const hasEnded = (
+  event: Pick<EventItem, 'status' | 'end_datetime'>,
+  now = Date.now(),
+) =>
+  event.status === 'completed' || new Date(event.end_datetime).getTime() <= now
+
+// What a ticket's status means to its holder: a valid ticket for an event that
+// is over has expired, unused
+export function ticketStatus(
+  ticket: Pick<Ticket, 'status'>,
+  event?: Pick<EventItem, 'status' | 'end_datetime'>,
+) {
+  return ticket.status === 'valid' && event && hasEnded(event)
+    ? ({ label: 'Expired', tone: 'neutral' } as const)
+    : TICKET_STATUS[ticket.status]
 }
 
 // One page of a My tickets tab: upcoming soonest first, past most recent
@@ -112,7 +134,7 @@ export function canRefundPostponed(
 }
 
 export async function downloadTicketPdf(ticket: Ticket) {
-  const blob = await apiDownload(`/tickets/${ticket.id}/download/`)
+  const blob = await apiDownload(`/tickets/${ticket.id}/pdf/`)
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
