@@ -21,6 +21,34 @@ function entry(
 }
 
 describe('auditDetails', () => {
+  it('says what a lower price refunded', () => {
+    expect(
+      auditDetails(
+        entry('price_drop_refund', {
+          amount: '600.00',
+          currency: 'pkr',
+          buyers: 2,
+        }),
+      ),
+    ).toBe('had a lower ticket price refunded: PKR\u00a0600.00 to 2 buyers.')
+    expect(
+      auditDetails(
+        entry('price_drop_refund', {
+          amount: '200.00',
+          currency: 'pkr',
+          buyers: 1,
+        }),
+      ),
+    ).toBe('had a lower ticket price refunded: PKR\u00a0200.00 to 1 buyer.')
+  })
+
+  it('says what happened in the trash', () => {
+    expect(auditDetails(entry('moved_to_trash'))).toBe(
+      'was moved to the trash.',
+    )
+    expect(auditDetails(entry('deleted_forever'))).toBe('was deleted forever.')
+  })
+
   it('says what happened, with the frozen amounts', () => {
     expect(
       auditDetails(

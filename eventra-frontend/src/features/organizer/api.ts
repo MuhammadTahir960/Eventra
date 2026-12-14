@@ -8,7 +8,11 @@ import { apiFetch } from '@/lib/api-client'
 import { isUuid } from '@/lib/ids'
 import { usePagedList } from '@/lib/pagination'
 import type { StatusTone } from '@/components/StatusBadge'
-import type { EventItem, EventStatus } from '@/features/events/types'
+import type {
+  EventItem,
+  EventStatus,
+  TicketTier,
+} from '@/features/events/types'
 import type { Ticket } from '@/features/tickets/api'
 import type { PayoutState, Scope } from '@/features/dashboards/api'
 import { DOOR_REFRESH_MS } from './constants'
@@ -76,6 +80,26 @@ export function useUpdateEvent(id: string) {
   })
 }
 
+// A lower price refunds buyers who paid more; an organizer's price change
+// sends the event back for review (the backend decides both)
+export function useUpdateTierPrice(eventId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ tierId, price }: { tierId: string; price: string }) =>
+      apiFetch<TicketTier>(`/events/${eventId}/ticket-tiers/${tierId}/`, {
+        method: 'PATCH',
+        body: { price },
+      }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['events', 'tiers', eventId] })
+      void client.invalidateQueries({ queryKey: ['events', 'detail', eventId] })
+      void client.invalidateQueries({ queryKey: ['seats', eventId] })
+      void client.invalidateQueries({ queryKey: ['sales', eventId] })
+      refreshEventLists(client)
+    },
+  })
+}
+
 // Every list that shows events, after an owner or an admin changes one
 function refreshEventLists(client: QueryClient) {
   void client.invalidateQueries({ queryKey: ['organizer'] })
@@ -104,7 +128,7 @@ export function useRunningLate(id: string) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (endDatetime: string) =>
-      apiFetch<EventItem>(`/events/${id}/extend-end/`, {
+      apiFetch<EventItem>(`/events/${id}/end-extensions/`, {
         method: 'POST',
         body: { end_datetime: endDatetime },
       }),
@@ -415,7 +439,7 @@ export function useVenueRequests(
 ) {
   return usePagedList<VenueRequest>(
     ['venue-requests', query],
-    '/venues/requests/',
+    '/venue-requests/',
     query,
     { enabled },
   )
@@ -426,7 +450,7 @@ export function useCreateVenueRequest() {
   return useMutation({
     mutationFn: (
       body: Pick<VenueRequest, 'venue_name' | 'city' | 'country' | 'notes'>,
-    ) => apiFetch<VenueRequest>('/venues/requests/', { method: 'POST', body }),
+    ) => apiFetch<VenueRequest>('/venue-requests/', { method: 'POST', body }),
     onSuccess: () =>
       void client.invalidateQueries({ queryKey: ['venue-requests'] }),
   })

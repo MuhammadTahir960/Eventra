@@ -11,7 +11,6 @@ export const ORGANIZER_NOTICE_HOURS = 24
 export const CREATE_STAGE_LABEL = {
   event: 'creating the event',
   tiers: 'adding the ticket tiers',
-  sections: 'assigning sections to tiers',
   seats: 'generating the seats',
 } as const
 

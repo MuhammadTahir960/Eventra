@@ -131,6 +131,10 @@ const loadAdminVenue = page(
   () => import('@/features/admin/pages/AdminVenuePage'),
   (m) => m.AdminVenuePage,
 )
+const loadLayoutEditor = page(
+  () => import('@/features/admin/pages/LayoutEditorPage'),
+  (m) => m.LayoutEditorPage,
+)
 const loadAdminSports = page(
   () => import('@/features/admin/pages/AdminSportsPage'),
   (m) => m.AdminSportsPage,
@@ -231,6 +235,10 @@ export const router = createBrowserRouter([
                   { path: 'admin/venues', lazy: loadAdminVenues },
                   { path: 'admin/venues/new', lazy: loadAdminVenue },
                   { path: 'admin/venues/:id', lazy: loadAdminVenue },
+                  {
+                    path: 'admin/venues/:id/layouts/:layoutId',
+                    lazy: loadLayoutEditor,
+                  },
                   { path: 'admin/sports', lazy: loadAdminSports },
                   {
                     path: 'admin/venue-requests',

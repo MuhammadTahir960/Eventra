@@ -2,8 +2,8 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 
-from ..factories import SeatFactory, VenueFactory
-from ..models import Seat, Venue
+from ..factories import VenueFactory, VenueLayoutFactory
+from ..models import Venue, VenueLayout
 
 pytestmark = pytest.mark.django_db
 
@@ -100,32 +100,18 @@ def test_default_ordering_is_by_name():
 
 
 # ==================================================
-# Seat — uniqueness constraint per venue
+# VenueLayout
 # ==================================================
 
 
-def test_duplicate_seat_same_venue_section_row_number_rejected():
-    venue = VenueFactory()
-    SeatFactory(venue=venue, section="A", row_label="1", seat_number=5)
+def test_layout_names_are_unique_per_venue_ignoring_case():
+    layout = VenueLayoutFactory(name="Concert")
+    VenueLayoutFactory(name="Concert")
     with pytest.raises(IntegrityError):
-        SeatFactory(venue=venue, section="A", row_label="1", seat_number=5)
+        VenueLayoutFactory(venue=layout.venue, name="CONCERT")
 
 
-def test_same_section_row_number_allowed_across_different_venues():
-    SeatFactory(section="A", row_label="1", seat_number=5)
-    SeatFactory(section="A", row_label="1", seat_number=5)
-
-
-def test_seat_cascades_on_venue_hard_delete():
-    venue = VenueFactory()
-    SeatFactory(venue=venue)
-    venue.delete()
-    assert Seat.objects.count() == 0
-
-
-def test_seat_str_includes_venue_section_row_and_number():
-    seat = SeatFactory(section="B", row_label="2", seat_number=10)
-    text = str(seat)
-    assert "B" in text
-    assert "2" in text
-    assert "10" in text
+def test_layouts_go_with_their_venue_on_hard_delete():
+    layout = VenueLayoutFactory()
+    layout.venue.delete()
+    assert not VenueLayout.objects.filter(pk=layout.pk).exists()

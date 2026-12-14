@@ -1,8 +1,10 @@
+import copy
+
 import factory
 from factory.django import DjangoModelFactory
 
 from apps.users.factories import UserFactory
-from apps.venues.models import Seat, Venue, VenueRequest
+from apps.venues.models import Venue, VenueLayout, VenueRequest
 
 
 class VenueFactory(DjangoModelFactory):
@@ -18,14 +20,31 @@ class VenueFactory(DjangoModelFactory):
     is_active = True
 
 
-class SeatFactory(DjangoModelFactory):
+SIMPLE_LAYOUT = {
+    "elements": [
+        {
+            "id": "s1",
+            "kind": "rows",
+            "shape": "grid",
+            "name": "Main",
+            "rows": [["A", 10]],
+            "x": 0,
+            "y": 0,
+            "rot": 0,
+            "rowGap": 10,
+            "seatGap": 10,
+        }
+    ]
+}
+
+
+class VenueLayoutFactory(DjangoModelFactory):
     class Meta:
-        model = Seat
+        model = VenueLayout
 
     venue = factory.SubFactory(VenueFactory)
-    section = "Main"
-    row_label = "A"
-    seat_number = factory.Sequence(lambda n: n + 1)
+    name = factory.Sequence(lambda n: f"Layout {n}")
+    layout = factory.LazyFunction(lambda: copy.deepcopy(SIMPLE_LAYOUT))
 
 
 class VenueRequestFactory(DjangoModelFactory):

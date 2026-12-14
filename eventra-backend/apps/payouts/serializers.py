@@ -80,7 +80,7 @@ class OrganizerPayoutSerializer(serializers.ModelSerializer):
 
 class TicketSaleSerializer(serializers.ModelSerializer):
     buyer_name = serializers.CharField(source="booking.user.full_name", read_only=True)
-    seat = serializers.CharField(source="event_seat.seat.label", read_only=True)
+    seat = serializers.CharField(source="event_seat.label", read_only=True)
     bought_at = serializers.DateTimeField(source="booking.created_at", read_only=True)
     refunded = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
     status = serializers.SerializerMethodField()

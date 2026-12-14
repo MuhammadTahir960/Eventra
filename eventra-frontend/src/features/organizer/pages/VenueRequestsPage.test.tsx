@@ -27,7 +27,7 @@ const NEWER = request('r2', 'Harbour Hall', '2026-11-20T10:00:00Z')
 function serve(scope: 'organizer' | 'admin') {
   // The server orders them: "asked" oldest first, "-asked" newest first
   vi.mocked(apiFetch).mockImplementation(async (path, options = {}) =>
-    path === '/venues/requests/'
+    path === '/venue-requests/'
       ? page(
           options.query?.ordering === '-asked'
             ? [NEWER, OLDER]
@@ -52,7 +52,7 @@ describe('VenueRequestsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Decline request' }))
 
     await waitFor(() =>
-      expect(apiFetch).toHaveBeenCalledWith('/venues/requests/r1/reject/', {
+      expect(apiFetch).toHaveBeenCalledWith('/venue-requests/r1/reject/', {
         method: 'POST',
         body: { admin_notes: 'It closed last year.' },
       }),
@@ -68,7 +68,7 @@ describe('VenueRequestsPage', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Mark added' }))
 
     await waitFor(() =>
-      expect(apiFetch).toHaveBeenCalledWith('/venues/requests/r2/fulfil/', {
+      expect(apiFetch).toHaveBeenCalledWith('/venue-requests/r2/fulfil/', {
         method: 'POST',
         body: undefined,
       }),

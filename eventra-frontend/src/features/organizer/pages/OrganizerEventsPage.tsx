@@ -30,7 +30,6 @@ import {
   formatMoney,
   plural,
   toLocalInput,
-  waitedFor,
 } from '@/lib/format'
 import {
   type EventListFilters,
@@ -47,18 +46,19 @@ import { canPostpone, canRunLate } from '../running-late'
 import { listParams } from '@/lib/pagination'
 import { usePageTitle } from '@/lib/use-page-title'
 import { cn } from '@/lib/utils'
-import { EventTitleCell } from '@/features/events/components/EventTitleCell'
-import { TableFrame } from '@/components/TableFrame'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { Facts, KeyFigure, Workbench } from '@/components/Workbench'
+import { EventSeatMap } from '@/features/seating/components/EventSeatMap'
 import { Pagination } from '@/components/Pagination'
 import { SearchForm } from '@/components/SearchForm'
+import { Tabs } from '@/components/Tabs'
+import { EventTable } from '../components/EventTable'
 import { ViewTabs } from '@/components/ViewTabs'
 import { NativeSelect } from '@/components/ui/native-select'
 import { pageParam } from '@/lib/ids'
 import type { Scope } from '@/features/dashboards/api'
 import { doorIsOpen, doorPath, salesPath } from '@/features/dashboards/paths'
-import { SELECTED_ROW, useSelection } from '@/lib/use-selection'
+import { useSelection } from '@/lib/use-selection'
 
 function RunningLateButton({
   event,
@@ -503,7 +503,7 @@ function ReviewActions({
           <ConfirmDialog
             trigger={approveButton}
             title="Approve the changes?"
-            description={`${event.title} goes back on sale with its edited details, and its buyers are emailed them.`}
+            description={`${event.title} goes back on sale with its edited details, and its buyers are emailed them. If a ticket price went down, buyers who paid more are refunded the difference now.`}
             confirmLabel="Approve the changes"
             open={confirming}
             onOpenChange={setConfirming}
@@ -581,6 +581,8 @@ function EventPanel({
     open: dialog === name,
     onOpenChange: (next: boolean) => setDialog(next ? name : null),
   })
+  // The event's seat map: admins see it as set up, its organizer closes seats on it
+  const [tab, setTab] = useState<'details' | 'map'>('details')
   const figures =
     data &&
     (event.status === 'approved' || event.status === 'completed' || sold > 0)
@@ -654,97 +656,117 @@ function EventPanel({
           <p className="text-sm text-muted-foreground">{subtitle}</p>
         )}
       </div>
-      <Facts
-        className="sm:grid-cols-[max-content_minmax(0,1fr)]"
-        items={[
-          ['When', formatDateTimeZoned(event.start_datetime, event.time_zone)],
-          ['Where', venue ? `${venue.name}, ${venue.city}` : '—'],
-        ]}
-      />
-      {data && data.tiers.length > 0 && (
-        <ul className="flex flex-wrap gap-2">
-          {data.tiers.map((tier) => (
-            <li
-              key={tier.name}
-              className="rounded-full border border-border px-3 py-1 text-[13px]"
-            >
-              {tier.name}{' '}
-              <span className="tabular font-semibold">
-                {formatMoney(tier.price, data.currency)}
-              </span>
-              {sold > 0 && (
-                <span className="tabular text-muted-foreground">
-                  {' '}
-                  · {tier.sold} of {tier.capacity}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
+      {(scope === 'admin' || !terminal) && (
+        <Tabs
+          label="Event"
+          tabs={[
+            ['details', 'Details'],
+            ['map', 'Seat map'],
+          ]}
+          current={tab}
+          onChange={setTab}
+        />
       )}
-      {event.description && <Description text={event.description} />}
-
-      {event.status === 'rejected' && (
-        <div className="flex flex-col gap-2">
-          {event.rejection_reason && (
-            <p className="rounded-2xl bg-danger-bg px-4 py-3 text-danger">
-              <span className="font-semibold">Sent back: </span>
-              {event.rejection_reason}
-            </p>
-          )}
-          <p className="text-sm text-muted-foreground">
-            {scope === 'admin'
-              ? 'Waiting for the organizer to edit and resubmit. It comes back here as pending.'
-              : 'Edit it and resubmit; an admin reviews it again.'}
-            {hasBuyers && ' Buyers keep their tickets while it’s fixed.'}
-          </p>
-        </div>
-      )}
-
-      {figures && (
-        <KeyFigure
-          label="Sold"
-          value={`${sold.toLocaleString()} / ${data.capacity.toLocaleString()}`}
-        >
+      {tab === 'map' ? (
+        <EventSeatMap eventId={event.id} currency={event.currency} />
+      ) : (
+        <>
           <Facts
-            className="flex flex-wrap gap-x-7"
-            items={cardFigures(event, data)}
+            className="sm:grid-cols-[max-content_minmax(0,1fr)]"
+            items={[
+              [
+                'When',
+                formatDateTimeZoned(event.start_datetime, event.time_zone),
+              ],
+              ['Where', venue ? `${venue.name}, ${venue.city}` : '—'],
+            ]}
           />
-        </KeyFigure>
-      )}
-
-      <div className="flex flex-wrap gap-x-5 gap-y-2">
-        {editable && (
-          <Link to={`/${scope}/events/${event.id}`} className="link">
-            Edit event →
-          </Link>
-        )}
-        {(event.status === 'approved' ||
-          event.status === 'completed' ||
-          sold > 0) && (
-          <Link to={salesPath(scope, event.id)} className="link">
-            Sales report →
-          </Link>
-        )}
-        {event.status !== 'cancelled' && (
-          <Link to={`/events/${event.id}`} className="link">
-            View listing →
-          </Link>
-        )}
-        {/* Only once the door is open, as on the dashboard */}
-        {event.status === 'approved' &&
-          event.door_opens_at &&
-          doorIsOpen(event.door_opens_at) && (
-            <Link to={doorPath(scope, event.id)} className="link">
-              Door check →
-            </Link>
+          {data && data.tiers.length > 0 && (
+            <ul className="flex flex-wrap gap-2">
+              {data.tiers.map((tier) => (
+                <li
+                  key={tier.name}
+                  className="rounded-full border border-border px-3 py-1 text-[13px]"
+                >
+                  {tier.name}{' '}
+                  <span className="tabular font-semibold">
+                    {formatMoney(tier.price, data.currency)}
+                  </span>
+                  {sold > 0 && (
+                    <span className="tabular text-muted-foreground">
+                      {' '}
+                      · {tier.sold} of {tier.capacity}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
           )}
-        {event.status === 'completed' && (
-          <Link to={`/${scope}/payouts`} className="link">
-            Payout →
-          </Link>
-        )}
-      </div>
+          {event.description && <Description text={event.description} />}
+
+          {event.status === 'rejected' && (
+            <div className="flex flex-col gap-2">
+              {event.rejection_reason && (
+                <p className="rounded-2xl bg-danger-bg px-4 py-3 text-danger">
+                  <span className="font-semibold">Sent back: </span>
+                  {event.rejection_reason}
+                </p>
+              )}
+              <p className="text-sm text-muted-foreground">
+                {scope === 'admin'
+                  ? 'Waiting for the organizer to edit and resubmit. It comes back here as pending.'
+                  : 'Edit it and resubmit; an admin reviews it again.'}
+                {hasBuyers && ' Buyers keep their tickets while it’s fixed.'}
+              </p>
+            </div>
+          )}
+
+          {figures && (
+            <KeyFigure
+              label="Sold"
+              value={`${sold.toLocaleString()} / ${data.capacity.toLocaleString()}`}
+            >
+              <Facts
+                className="flex flex-wrap gap-x-7"
+                items={cardFigures(event, data)}
+              />
+            </KeyFigure>
+          )}
+
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            {editable && (
+              <Link to={`/${scope}/events/${event.id}`} className="link">
+                Edit event →
+              </Link>
+            )}
+            {(event.status === 'approved' ||
+              event.status === 'completed' ||
+              sold > 0) && (
+              <Link to={salesPath(scope, event.id)} className="link">
+                Sales report →
+              </Link>
+            )}
+            {event.status !== 'cancelled' && (
+              <Link to={`/events/${event.id}`} className="link">
+                View listing →
+              </Link>
+            )}
+            {/* Only once the door is open, as on the dashboard */}
+            {event.status === 'approved' &&
+              event.door_opens_at &&
+              doorIsOpen(event.door_opens_at) && (
+                <Link to={doorPath(scope, event.id)} className="link">
+                  Door check →
+                </Link>
+              )}
+            {event.status === 'completed' && (
+              <Link to={`/${scope}/payouts`} className="link">
+                Payout →
+              </Link>
+            )}
+          </div>
+        </>
+      )}
 
       {reviewing && review && <ReviewActions event={event} handlers={review} />}
 
@@ -1129,74 +1151,5 @@ export function EventsWorkbench({
         </>
       }
     />
-  )
-}
-
-// `review` adds what matters in a queue: how long a listing has waited (or
-// when it was sent back), who listed it (for admins), and whether it's an
-// on-sale event whose buyers are waiting too
-function EventTable({
-  list,
-  selected,
-  onSelect,
-  dimmed = false,
-  review = false,
-}: {
-  list: EventItem[]
-  selected: string | null
-  onSelect: (id: string) => void
-  dimmed?: boolean
-  review?: Scope | false
-}) {
-  return (
-    <TableFrame dimmed={dimmed}>
-      <thead>
-        <tr>
-          <th scope="col">Event</th>
-          <th scope="col">Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        {list.map((event) => {
-          const status = EVENT_STATUS[event.status]
-          return (
-            <tr
-              key={event.id}
-              className={event.id === selected ? SELECTED_ROW : ''}
-            >
-              <EventTitleCell event={event} onSelect={() => onSelect(event.id)}>
-                {review && <ReviewFacts event={event} scope={review} />}
-              </EventTitleCell>
-              <td>
-                <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-              </td>
-            </tr>
-          )
-        })}
-      </tbody>
-    </TableFrame>
-  )
-}
-
-function ReviewFacts({ event, scope }: { event: EventItem; scope: Scope }) {
-  const held = event.tickets_held ?? 0
-  return (
-    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
-      <span className="text-muted-foreground">
-        <span className="font-semibold text-foreground">
-          {event.status === 'rejected' && event.sent_back_at
-            ? `Sent back ${formatDay(event.sent_back_at)}`
-            : `Waiting ${waitedFor(event.updated_at)}`}
-        </span>
-        {scope === 'admin' &&
-          event.organizer_name &&
-          ` · ${event.organizer_name}`}
-      </span>
-      {held > 0 && (
-        <span className="rounded-full bg-foreground px-2 py-0.5 text-xs font-semibold text-background">
-          Edited · {plural(held, 'ticket')} sold
-        </span>
-      )}
-    </span>
   )
 }

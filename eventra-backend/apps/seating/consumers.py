@@ -116,7 +116,5 @@ class SeatConsumer(AsyncJsonWebsocketConsumer):
             return None
 
     def _current_seat_state(self, event):
-        seats = EventSeat.objects.filter(event=event).select_related(
-            "seat", "ticket_tier"
-        )
+        seats = EventSeat.objects.filter(event=event).select_related("ticket_tier")
         return serialize_seats_for_ws(seats)

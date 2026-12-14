@@ -27,14 +27,21 @@ class AuditEntry(UUIDBaseModel):
         VOIDED_EVENT = "voided_event", "Voided event"
         PARTIAL_REFUND = "partial_refund", "Partial refund"
         RETRIED_REFUNDS = "retried_refunds", "Retried refunds"
+        PRICE_DROP_REFUND = "price_drop_refund", "Price drop refund"
         SENT_PAYOUT = "sent_payout", "Sent payout"
         ADDED_VENUE = "added_venue", "Added venue"
+        ADDED_LAYOUT = "added_layout", "Added seat map"
+        EDITED_LAYOUT = "edited_layout", "Edited seat map"
+        DELETED_LAYOUT = "deleted_layout", "Deleted seat map"
         FULFILLED_VENUE_REQUEST = "fulfilled_venue_request", "Fulfilled venue request"
         TURNED_DOWN_VENUE_REQUEST = (
             "turned_down_venue_request",
             "Turned down venue request",
         )
         CHANGED_ROLE = "changed_role", "Changed role"
+        MOVED_TO_TRASH = "moved_to_trash", "Moved to the trash"
+        RESTORED = "restored", "Restored"
+        DELETED_FOREVER = "deleted_forever", "Deleted forever"
 
     class TargetType(models.TextChoices):
         EVENT = "event", "Event"

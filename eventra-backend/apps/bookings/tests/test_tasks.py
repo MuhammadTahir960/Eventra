@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 from django.utils import timezone
 
-from apps.events.factories import EventFactory
+from apps.events.factories import EventFactory, TicketTierFactory
 from apps.seating.factories import EventSeatFactory, SeatHoldFactory
 from apps.seating.models import EventSeat
 from apps.users.factories import UserFactory
@@ -21,7 +21,9 @@ def _stale_pending_booking(user):
     event = EventFactory(status="approved")
     group_id = uuid.uuid4()
     seat = EventSeatFactory(
-        event=event, status=EventSeat.Status.HELD, price_override=Decimal("25.00")
+        event=event,
+        status=EventSeat.Status.HELD,
+        ticket_tier=TicketTierFactory(event=event, price=Decimal("25.00")),
     )
     SeatHoldFactory(
         group_id=group_id,

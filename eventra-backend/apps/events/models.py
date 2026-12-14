@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
+from django.db.models.functions import Lower
 from django.utils.text import slugify
 from django.utils.timezone import now
 
@@ -85,7 +86,7 @@ class Event(SoftDeleteModel):
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.PENDING_APPROVAL
     )
-    is_seated = models.BooleanField(default=True)
+    layout_snapshot = models.JSONField()
     max_tickets_per_buyer = models.PositiveSmallIntegerField(
         default=10, validators=[MinValueValidator(1), MaxValueValidator(50)]
     )
@@ -141,12 +142,26 @@ class Event(SoftDeleteModel):
                 return slug
 
     @property
+    def has_seats(self) -> bool:
+        return self.event_seats.exists()
+
+    @property
     def time_zone(self) -> str:
         return self.venue.time_zone if self.venue_id else "UTC"
 
     @property
     def currency(self) -> str | None:
         return self.venue.currency if self.venue_id else None
+
+    @staticmethod
+    def ended_q(prefix: str = "") -> Q:
+        return Q(**{f"{prefix}status": Event.Status.COMPLETED}) | Q(
+            **{f"{prefix}end_datetime__lte": now()}
+        )
+
+    @property
+    def has_ended(self) -> bool:
+        return self.status == Event.Status.COMPLETED or self.end_datetime <= now()
 
     @property
     def on_sale(self) -> bool:
@@ -178,7 +193,7 @@ class Event(SoftDeleteModel):
 
 class TicketTier(UUIDBaseModel):
     event = models.ForeignKey(
-        Event, on_delete=models.CASCADE, related_name="ticket_tiers"
+        Event, on_delete=models.CASCADE, related_name="ticket_tiers", db_index=False
     )
     name = models.CharField(max_length=100, validators=[validate_display_name])
     price = models.DecimalField(
@@ -188,6 +203,11 @@ class TicketTier(UUIDBaseModel):
 
     class Meta:
         ordering = ["price"]
+        constraints = [
+            models.UniqueConstraint(
+                "event", Lower("name"), name="unique_tier_name_per_event"
+            )
+        ]
 
     def __str__(self) -> str:
         return f"{self.name} — {self.event.title} ({self.price})"
@@ -195,27 +215,3 @@ class TicketTier(UUIDBaseModel):
     def clean(self):
         if self.event_id and self.price is not None:
             validate_ticket_price(self.price, self.event.currency, "price")
-
-
-class TierSectionMapping(UUIDBaseModel):
-    ticket_tier = models.ForeignKey(
-        TicketTier, on_delete=models.CASCADE, related_name="section_mappings"
-    )
-    event = models.ForeignKey(
-        Event,
-        on_delete=models.CASCADE,
-        related_name="tier_section_mappings",
-        db_index=False,
-    )
-    section = models.CharField(max_length=50)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(
-                fields=["event", "section"], name="unique_event_section_mapping"
-            ),
-        ]
-
-    def __str__(self) -> str:
-        return f"{self.event.title} — {self.section} → {self.ticket_tier.name}"

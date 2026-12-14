@@ -78,7 +78,7 @@ class User(AbstractBaseUser, PermissionsMixin):
         max_length=10, choices=Gender.choices, blank=True, default=""
     )
 
-    # False until GET /auth/verify-email/ flips it
+    # False until POST /auth/email-verifications/ flips it
     is_active = models.BooleanField(default=False)
     is_email_verified = models.BooleanField(default=False)
 

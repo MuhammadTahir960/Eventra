@@ -2,10 +2,9 @@ from django.urls import path
 from rest_framework.routers import SimpleRouter
 
 from apps.seating.views import (
+    EventSeatDetailView,
     EventSeatHoldView,
-    EventSeatInstantiateView,
     EventSeatListView,
-    EventSeatReleaseView,
 )
 
 from .views import (
@@ -26,19 +25,14 @@ urlpatterns = router.urls + [
         name="event-seats",
     ),
     path(
-        "events/<uuid:event_id>/seats/instantiate/",
-        EventSeatInstantiateView.as_view(),
-        name="event-seats-instantiate",
+        "events/<uuid:event_id>/seats/<uuid:seat_id>/",
+        EventSeatDetailView.as_view(),
+        name="event-seat-detail",
     ),
     path(
-        "events/<uuid:event_id>/seats/hold/",
+        "events/<uuid:event_id>/seat-holds/",
         EventSeatHoldView.as_view(),
-        name="event-seats-hold",
-    ),
-    path(
-        "events/<uuid:event_id>/seats/release/",
-        EventSeatReleaseView.as_view(),
-        name="event-seats-release",
+        name="event-seat-holds",
     ),
     path(
         "organizer/events/",

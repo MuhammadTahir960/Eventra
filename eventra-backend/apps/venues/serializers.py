@@ -11,7 +11,8 @@ from apps.common.serializers import (
 from apps.events.models import Event
 
 from .constants import COUNTRY_TIME_ZONES
-from .models import Seat, Venue, VenueRequest
+from .layouts import seat_total, validate_layout
+from .models import Venue, VenueLayout, VenueRequest
 
 
 class VenueSerializer(
@@ -33,7 +34,6 @@ class VenueSerializer(
             "country",
             "time_zone",
             "capacity",
-            "layout_shape",
             "photo",
             "created_at",
             "updated_at",
@@ -65,6 +65,19 @@ class VenueSerializer(
                 }
             )
 
+    def validate_capacity(self, value):
+        if self.instance is not None:
+            largest = max(
+                (seat_total(layout.layout) for layout in self.instance.layouts.all()),
+                default=0,
+            )
+            if value < largest:
+                raise serializers.ValidationError(
+                    f"A seat map here has {largest:,} seats, "
+                    "so the capacity can't be lower."
+                )
+        return value
+
     def validate(self, attrs):
         if "country" in attrs or "time_zone" in attrs:
             self._validate_place(attrs)
@@ -82,54 +95,52 @@ class VenueSerializer(
         return attrs
 
 
-class SeatSerializer(serializers.ModelSerializer):
+class VenueLayoutSummarySerializer(serializers.ModelSerializer):
+    seat_total = serializers.SerializerMethodField()
+
     class Meta:
-        model = Seat
-        fields = ["id", "section", "row_label", "seat_number"]
+        model = VenueLayout
+        fields = ["id", "venue", "name", "seat_total", "created_at", "updated_at"]
         read_only_fields = fields
 
+    def get_seat_total(self, layout) -> int:
+        return seat_total(layout.layout)
 
-class RowSpecSerializer(
-    RejectUnknownFieldsMixin, AllowedTextMixin, serializers.Serializer
+
+class VenueLayoutSerializer(
+    RejectUnknownFieldsMixin,
+    AllowedTextMixin,
+    IntegrityErrorHandlingMixin,
+    VenueLayoutSummarySerializer,
 ):
-    row_label = serializers.CharField(max_length=10)
-    seat_count = serializers.IntegerField(
-        min_value=1,
-        max_value=500,
-    )
+    integrity_error_field = "name"
+    integrity_error_message = "This venue already has a layout with this name."
 
+    class Meta(VenueLayoutSummarySerializer.Meta):
+        fields = [*VenueLayoutSummarySerializer.Meta.fields, "layout"]
+        read_only_fields = ["id", "venue", "seat_total", "created_at", "updated_at"]
 
-class SectionSpecSerializer(
-    RejectUnknownFieldsMixin, AllowedTextMixin, serializers.Serializer
-):
-    name = serializers.CharField(max_length=50)
-    rows = RowSpecSerializer(many=True, allow_empty=False)
+    def validate_layout(self, value):
+        try:
+            return validate_layout(value, capacity=self.context["venue"].capacity)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
 
-
-class BulkSeatTemplateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
-    sections = SectionSpecSerializer(many=True, allow_empty=False)
-
-    def validate_sections(self, sections):
-        seen_row_keys = set()
-        for section in sections:
-            for row in section["rows"]:
-                row_key = (section["name"], row["row_label"])
-                if row_key in seen_row_keys:
-                    raise serializers.ValidationError(
-                        f"Duplicate row '{row['row_label']}' in section "
-                        f"'{section['name']}' — each row must be unique "
-                        "within a single payload."
-                    )
-                seen_row_keys.add(row_key)
-
-        total_seats = sum(
-            row["seat_count"] for section in sections for row in section["rows"]
-        )
-        if total_seats > 2000:
-            raise serializers.ValidationError(
-                f"Payload would create {total_seats} seats — over the 2000-seat sanity limit."
+    def validate(self, attrs):
+        if "name" in attrs:
+            ensure_unique(
+                self,
+                VenueLayout.objects.filter(
+                    venue=self.context["venue"], name__iexact=attrs["name"]
+                ),
+                "name",
+                "This venue already has a layout with this name.",
             )
-        return sections
+        return attrs
+
+    def create(self, validated_data):
+        validated_data["venue"] = self.context["venue"]
+        return super().create(validated_data)
 
 
 class VenueRequestSerializer(

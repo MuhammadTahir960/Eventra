@@ -11,9 +11,6 @@ export interface Venue {
   // IANA zone, e.g. "Asia/Karachi"
   time_zone: string
   capacity: number
-  // Drives the shape of the bird's-eye seat map. Treated as a plain string
-  // here; the seating feature validates it and falls back to an oval.
-  layout_shape: string
   photo: string | null
   created_at: string
   updated_at: string

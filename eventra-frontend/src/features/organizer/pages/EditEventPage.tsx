@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router-dom'
 import { FormField } from '@/components/FormField'
 import { Notice } from '@/components/Notice'
 import { Steps } from '@/components/Steps'
+import { Tabs } from '@/components/Tabs'
+import { TableFrame } from '@/components/TableFrame'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
@@ -10,13 +12,28 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { useCategories } from '@/features/catalog/hooks'
-import { useEvent } from '@/features/events/hooks'
+import { useEvent, useTicketTiers } from '@/features/events/hooks'
 import { EVENT_STATUS } from '@/features/events/status'
 import type { EventItem } from '@/features/events/types'
-import { errorMessage, firstFieldErrors } from '@/lib/api-client'
-import { formatAsTyped, toLocalInput } from '@/lib/format'
+import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import {
+  formatAsTyped,
+  formatMoney,
+  formatPrice,
+  plural,
+  toLocalInput,
+} from '@/lib/format'
+import { sumPrices, toCents } from '@/lib/money'
+import { tierColor, tierRanks } from '@/lib/tier-colors'
+import { KeyDot } from '@/features/seating/components/SeatMapKey'
+import { SeatClosing } from '../components/SeatClosing'
 import { isUuid } from '@/lib/ids'
-import { useUpdateEvent, type EventPatch } from '../api'
+import {
+  useEventSales,
+  useUpdateEvent,
+  useUpdateTierPrice,
+  type EventPatch,
+} from '../api'
 import { usePageTitle } from '@/lib/use-page-title'
 import {
   EVENT_SERVER_FIELD,
@@ -83,20 +100,44 @@ function EditForm({ event }: { event: EventItem }) {
     text: string
   } | null>(null)
 
+  const tiers = useTicketTiers(event.id)
+  const tierList = tiers.data ?? []
+  const sales = useEventSales(event.id)
+  const updateTier = useUpdateTierPrice(event.id)
+  // Prices as typed, by tier id; a tier not in here keeps its price
+  const [prices, setPrices] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const ranks = useMemo(
+    () => tierRanks(tiers.data ?? [], (tier) => tier.id),
+    [tiers.data],
+  )
+  const soldOf = (name: string) =>
+    sales.data?.tiers.find((tier) => tier.name === name)
+  const repriced = tierList.filter(
+    (tier) =>
+      prices[tier.id] !== undefined &&
+      prices[tier.id].trim() !== '' &&
+      toCents(prices[tier.id]) !== toCents(tier.price),
+  )
+
   const patch = diff(event, values)
-  const changed = Object.keys(patch).length > 0
+  const changed = Object.keys(patch).length > 0 || repriced.length > 0
+  // An admin's own event never goes back to review
   const needsReview =
+    !isAdmin &&
     event.status !== 'pending_approval' &&
     ('title' in patch ||
       'category' in patch ||
       'start_datetime' in patch ||
-      'end_datetime' in patch)
+      'end_datetime' in patch ||
+      repriced.length > 0)
+  const refundWhen = isAdmin ? 'when you save' : 'once an admin approves'
 
   function set<K extends keyof Values>(key: K, value: Values[K]) {
     setValues((current) => ({ ...current, [key]: value }))
   }
 
-  function handleSubmit(submit: FormEvent) {
+  async function handleSubmit(submit: FormEvent) {
     submit.preventDefault()
     if (step === 0) {
       const found = validate()
@@ -105,30 +146,52 @@ function EditForm({ event }: { event: EventItem }) {
       if (Object.keys(found).length === 0) setStep(1)
       return
     }
-    update.mutate(patch, {
-      onSuccess: (saved) => {
-        setValues(initialValues(saved))
-        setStep(0)
-        setNotice({
-          tone: 'success',
-          text:
-            saved.status === 'pending_approval' &&
-            event.status !== 'pending_approval'
-              ? 'Saved. The event is back with an admin for approval.'
-              : 'Changes saved.',
-        })
-      },
-      onError: (caught) => {
-        const fields = firstFieldErrors(caught)
-        setErrors(fields)
-        if (Object.keys(fields).length > 0) setStep(0)
-        else
-          setNotice({
-            tone: 'error',
-            text: errorMessage(caught, 'Your changes could not be saved.'),
+    setSaving(true)
+    try {
+      // Prices first: each one is its own request, and a refused price
+      // stops the save before the details change
+      for (const tier of repriced) {
+        try {
+          await updateTier.mutateAsync({
+            tierId: tier.id,
+            price: sumPrices([prices[tier.id]]),
           })
-      },
-    })
+        } catch (caught) {
+          setErrors({
+            [`price-${tier.id}`]:
+              firstFieldErrors(caught).price ??
+              errorMessage(caught, 'This price could not be saved.'),
+          })
+          setStep(0)
+          return
+        }
+      }
+      const saved = Object.keys(patch).length
+        ? await update.mutateAsync(patch)
+        : await apiFetch<EventItem>(`/events/${event.id}/`)
+      setValues(initialValues(saved))
+      setPrices({})
+      setStep(0)
+      setNotice({
+        tone: 'success',
+        text:
+          saved.status === 'pending_approval' &&
+          event.status !== 'pending_approval'
+            ? 'Saved. The event is back with an admin for approval.'
+            : 'Changes saved.',
+      })
+    } catch (caught) {
+      const fields = firstFieldErrors(caught)
+      setErrors(fields)
+      if (Object.keys(fields).length > 0) setStep(0)
+      else
+        setNotice({
+          tone: 'error',
+          text: errorMessage(caught, 'Your changes could not be saved.'),
+        })
+    } finally {
+      setSaving(false)
+    }
   }
 
   function validate() {
@@ -141,16 +204,41 @@ function EditForm({ event }: { event: EventItem }) {
     // checked against the end too. Errors show under the API's field names.
     const sent = new Set(Object.keys(patch))
     if (sent.has('start_datetime')) sent.add('end_datetime')
-    return Object.fromEntries(
-      Object.entries(found)
+    const priceErrors = tierList
+      .filter(
+        (tier) =>
+          prices[tier.id] !== undefined &&
+          Number.isNaN(toCents(prices[tier.id])),
+      )
+      .map((tier) => [
+        `price-${tier.id}`,
+        'Enter an amount, like 2500 or 2500.50.',
+      ])
+    return Object.fromEntries([
+      ...Object.entries(found)
         .map(([field, message]) => [FORM_TO_SERVER_FIELD[field], message])
         .filter(([field]) => sent.has(field)),
-    )
+      ...priceErrors,
+    ])
+  }
+
+  // What a new price means for buyers who already paid
+  function priceNote(tier: { name: string; price: string }, next: string) {
+    const sold = soldOf(tier.name)?.sold ?? 0
+    const was = formatMoney(tier.price, event.currency)
+    const drop = toCents(tier.price) - toCents(next)
+    if (drop > 0)
+      return sold
+        ? `Was ${was}. Buyers who paid more get the difference back ${refundWhen}: up to ${formatMoney(drop / 100, event.currency)} on each of the ${plural(sold, 'ticket')} sold.`
+        : `Was ${was}. No tickets are sold yet, so nobody needs a refund.`
+    return sold
+      ? `Was ${was}. The ${plural(sold, 'ticket')} already sold keep their price; new buyers pay ${formatMoney(next, event.currency)}.`
+      : `Was ${was}.`
   }
 
   const categoryName = (id: string) =>
     categories.data?.list.find((category) => category.id === id)?.name ?? '—'
-  const changes: [string, string, string][] = [
+  const changes: [string, string, string, string?][] = [
     ['title' in patch, 'Title', event.title, values.title.trim()],
     [
       'category' in patch,
@@ -180,6 +268,13 @@ function EditForm({ event }: { event: EventItem }) {
   ]
     .filter(([changedField]) => changedField)
     .map(([, ...rest]) => rest as [string, string, string])
+  for (const tier of repriced)
+    changes.push([
+      `${tier.name} price`,
+      formatMoney(tier.price, event.currency),
+      formatMoney(prices[tier.id], event.currency),
+      priceNote(tier, prices[tier.id]),
+    ])
 
   return (
     <form onSubmit={handleSubmit} noValidate>
@@ -193,7 +288,7 @@ function EditForm({ event }: { event: EventItem }) {
         current={step}
         reached={1}
         onJump={(target) => target === 0 && setStep(0)}
-        note="The venue, seat map and ticket prices are fixed once seats are on sale."
+        note="The venue and seat map are fixed once seats are on sale."
         footer={
           <>
             {step === 1 ? (
@@ -212,13 +307,15 @@ function EditForm({ event }: { event: EventItem }) {
             <Button
               type="submit"
               variant="primary"
-              disabled={!changed || update.isPending}
+              disabled={!changed || saving}
             >
               {step === 0
                 ? 'Review changes'
-                : update.isPending
+                : saving
                   ? 'Saving…'
-                  : 'Save changes'}
+                  : needsReview
+                    ? 'Save and send for review'
+                    : 'Save changes'}
             </Button>
           </>
         }
@@ -226,8 +323,9 @@ function EditForm({ event }: { event: EventItem }) {
         {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
         {needsReview && (
           <Notice tone="warning">
-            Changing the title, category or dates sends the event back to an
-            admin for approval. It comes off sale until it's approved again.
+            Changing the title, category, dates or a ticket price sends the
+            event back to an admin for approval. It comes off sale until it's
+            approved again. Buyers keep their tickets either way.
           </Notice>
         )}
         {step === 0 ? (
@@ -335,12 +433,112 @@ function EditForm({ event }: { event: EventItem }) {
                 />
               )}
             </FormField>
+
+            <h3 className="mt-2 font-display text-2xl">Ticket prices</h3>
+            <p className="-mt-2 text-sm text-muted-foreground">
+              Tiers are fixed once seats are on sale, so they can’t be added or
+              removed here. A price can change: buyers who already paid keep
+              their price, and a lower price refunds them the difference. A free
+              tier stays free.
+            </p>
+            {tiers.isError ? (
+              <Notice tone="error">
+                The ticket tiers could not be loaded.
+              </Notice>
+            ) : (
+              <TableFrame>
+                <thead>
+                  <tr>
+                    <th scope="col">Tier</th>
+                    <th scope="col">
+                      Price
+                      {event.currency
+                        ? ` (${event.currency.toUpperCase()})`
+                        : ''}
+                    </th>
+                    <th scope="col" className="num">
+                      Places
+                    </th>
+                    <th scope="col" className="num">
+                      Sold
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tierList
+                    .toSorted((a, b) => ranks.get(a.id)! - ranks.get(b.id)!)
+                    .map((tier) => {
+                      const typed = prices[tier.id]
+                      const error = errors[`price-${tier.id}`]
+                      const moved = repriced.includes(tier)
+                      const counts = soldOf(tier.name)
+                      return (
+                        <tr key={tier.id}>
+                          <td>
+                            <span className="flex items-center gap-2 font-semibold">
+                              <KeyDot
+                                color={tierColor(ranks.get(tier.id) ?? 0)}
+                              />
+                              {tier.name}
+                            </span>
+                          </td>
+                          <td className="min-w-48">
+                            {toCents(tier.price) === 0 ? (
+                              formatPrice(tier.price, event.currency)
+                            ) : (
+                              <>
+                                <Input
+                                  id={`price-${tier.id}`}
+                                  aria-label={`${tier.name} price`}
+                                  aria-invalid={Boolean(error)}
+                                  aria-describedby={
+                                    error || moved
+                                      ? `price-${tier.id}-note`
+                                      : undefined
+                                  }
+                                  inputMode="decimal"
+                                  className="w-36"
+                                  value={typed ?? tier.price}
+                                  onChange={(e) =>
+                                    setPrices((current) => ({
+                                      ...current,
+                                      [tier.id]: e.target.value,
+                                    }))
+                                  }
+                                />
+                                {(error || moved) && (
+                                  <p
+                                    id={`price-${tier.id}-note`}
+                                    className={
+                                      error
+                                        ? 'mt-1.5 text-sm text-danger'
+                                        : 'mt-1.5 max-w-sm text-sm text-muted-foreground'
+                                    }
+                                  >
+                                    {error ?? priceNote(tier, typed)}
+                                  </p>
+                                )}
+                              </>
+                            )}
+                          </td>
+                          <td className="num tabular">
+                            {counts ? counts.capacity.toLocaleString() : '—'}
+                          </td>
+                          <td className="num tabular">
+                            {counts ? counts.sold.toLocaleString() : '—'}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                </tbody>
+              </TableFrame>
+            )}
           </>
         ) : (
           <>
             <h2 className="font-display text-3xl">Check what changes</h2>
             <dl className="flex flex-col">
-              {changes.map(([term, before, after]) => (
+              {changes.map(([term, before, after, note]) => (
                 <div
                   key={term}
                   className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border py-3"
@@ -353,6 +551,11 @@ function EditForm({ event }: { event: EventItem }) {
                       {before}
                     </span>{' '}
                     → {after}
+                    {note && (
+                      <span className="mt-1 block text-sm text-muted-foreground">
+                        {note}
+                      </span>
+                    )}
                   </dd>
                 </div>
               ))}
@@ -367,6 +570,7 @@ function EditForm({ event }: { event: EventItem }) {
 export function EditEventPage() {
   const { id } = useParams()
   const event = useEvent(id)
+  const [tab, setTab] = useState<'details' | 'seats'>('details')
   usePageTitle(event.data ? `Edit: ${event.data.title}` : 'Edit event')
 
   if (!isUuid(id) || event.isError) {
@@ -401,8 +605,25 @@ export function EditEventPage() {
           A {status.label.toLowerCase()} event can no longer be edited.
         </Notice>
       ) : (
-        // Keyed by id, not updated_at: a save must not remount the form and drop its notice
-        <EditForm key={item.id} event={item} />
+        <>
+          <Tabs
+            label="Edit"
+            tabs={[
+              ['details', 'Details'],
+              ['seats', 'Seats'],
+            ]}
+            current={tab}
+            onChange={setTab}
+          />
+          {tab === 'seats' && (
+            <SeatClosing eventId={item.id} currency={item.currency} />
+          )}
+          {/* Hidden, not unmounted: what was typed survives a look at the seats.
+              Keyed by id, not updated_at: a save must not remount the form and drop its notice */}
+          <div hidden={tab !== 'details'}>
+            <EditForm key={item.id} event={item} />
+          </div>
+        </>
       )}
     </div>
   )

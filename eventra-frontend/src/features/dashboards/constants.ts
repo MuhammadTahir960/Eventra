@@ -20,6 +20,7 @@ export const AUDIT_ACTION_GROUPS: {
       ['cancelled_event', 'Cancelled event'],
       ['voided_event', 'Voided event'],
       ['partial_refund', 'Partial refund'],
+      ['price_drop_refund', 'Price drop refund'],
       ['retried_refunds', 'Retried refunds'],
       ['sent_payout', 'Sent payout'],
     ],
@@ -28,9 +29,20 @@ export const AUDIT_ACTION_GROUPS: {
     label: 'Venues and people',
     actions: [
       ['added_venue', 'Added venue'],
+      ['added_layout', 'Added seat map'],
+      ['edited_layout', 'Edited seat map'],
+      ['deleted_layout', 'Deleted seat map'],
       ['fulfilled_venue_request', 'Fulfilled venue request'],
       ['turned_down_venue_request', 'Turned down venue request'],
       ['changed_role', 'Changed role'],
+    ],
+  },
+  {
+    label: 'Trash',
+    actions: [
+      ['moved_to_trash', 'Moved to the trash'],
+      ['restored', 'Restored'],
+      ['deleted_forever', 'Deleted forever'],
     ],
   },
 ]

@@ -198,7 +198,10 @@ def with_sales(events: models.QuerySet) -> models.QuerySet:
             models.Value(ZERO),
         ),
         capacity=_per_event(
-            EventSeat.objects.all(), "event", models.Count("id"), count
+            EventSeat.objects.exclude(status=EventSeat.Status.CLOSED),
+            "event",
+            models.Count("id"),
+            count,
         ),
         kept_amount=_kept_amount(),
     )
@@ -209,7 +212,11 @@ def get_event_sales(event: Event) -> dict:
     tiers = list(
         TicketTier.objects.filter(event=event)
         .annotate(
-            capacity=models.Count("event_seats", distinct=True),
+            capacity=models.Count(
+                "event_seats",
+                filter=~models.Q(event_seats__status=EventSeat.Status.CLOSED),
+                distinct=True,
+            ),
             sold=models.Count("event_seats__tickets", filter=paid, distinct=True),
             gross_revenue=Coalesce(
                 models.Sum("event_seats__tickets__price", filter=paid),
@@ -245,7 +252,7 @@ def event_tickets(event: Event) -> models.QuerySet:
     return (
         Ticket.objects.paid()
         .filter(event_seat__event=event)
-        .select_related("booking__user", "event_seat__seat")
+        .select_related("booking__user", "event_seat")
         .annotate(refunded=refunded_so_far())
         .order_by("-booking__created_at", "ticket_code")
     )

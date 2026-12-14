@@ -6,7 +6,8 @@ import type { EventItem } from './types'
 function makeEvent(overrides: Partial<EventItem>): EventItem {
   return {
     status: 'approved',
-    is_seated: true,
+    layout_name: 'Concert',
+    closed_sections: [],
     start_datetime: '2026-11-01T18:00:00Z',
     ...overrides,
   } as EventItem
@@ -32,10 +33,6 @@ describe('bookingBlocker', () => {
     expect(bookingBlocker(makeEvent({ status: 'cancelled' }))).toBe(
       'not_on_sale',
     )
-  })
-
-  it('blocks events without a seat map', () => {
-    expect(bookingBlocker(makeEvent({ is_seated: false }))).toBe('not_seated')
   })
 
   it('blocks events that have already started', () => {

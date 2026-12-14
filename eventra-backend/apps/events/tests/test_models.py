@@ -9,10 +9,9 @@ from django.db.models import ProtectedError
 from django.utils import timezone
 
 from apps.categories.factories import CategoryFactory
-from apps.seating.factories import EventSeatFactory
 from apps.venues.factories import VenueFactory
 
-from ..factories import EventFactory, TicketTierFactory, TierSectionMappingFactory
+from ..factories import EventFactory, TicketTierFactory
 from ..models import Event, TicketTier
 
 pytestmark = pytest.mark.django_db
@@ -182,13 +181,6 @@ def test_hard_deleting_event_cascades_to_ticket_tiers():
     assert not TicketTier.objects.filter(id=tier.id).exists()
 
 
-def test_hard_deleting_ticket_tier_cascades_to_section_mappings():
-    mapping = TierSectionMappingFactory()
-    tier = mapping.ticket_tier
-    tier.delete()
-    assert not tier.section_mappings.model.objects.filter(id=mapping.id).exists()
-
-
 # ==================================================
 # TicketTier
 # ==================================================
@@ -200,23 +192,6 @@ def test_ticket_tier_price_must_be_positive():
         tier.full_clean()
 
 
-# ==================================================
-# TierSectionMapping
-# ==================================================
-
-
-def test_duplicate_section_for_same_event_rejected_at_db_level():
-    tier = TicketTierFactory()
-    TierSectionMappingFactory(event=tier.event, ticket_tier=tier, section="A")
-    with pytest.raises(IntegrityError), transaction.atomic():
-        TierSectionMappingFactory(event=tier.event, ticket_tier=tier, section="A")
-
-
-def test_same_section_label_allowed_across_different_events():
-    TierSectionMappingFactory(section="A")
-    TierSectionMappingFactory(section="A")
-
-
 def test_django_admin_checks_tier_and_seat_prices_against_the_currency():
     event = EventFactory(venue=VenueFactory(country="PK", time_zone="Asia/Karachi"))
     with pytest.raises(ValidationError) as tier_error:
@@ -224,8 +199,21 @@ def test_django_admin_checks_tier_and_seat_prices_against_the_currency():
     assert "price" in tier_error.value.message_dict
     TicketTier(event=event, name="VIP", price=Decimal("500.00")).full_clean()
 
-    seat = EventSeatFactory(event=event, ticket_tier=TicketTierFactory(event=event))
-    seat.price_override = Decimal("50.00")
-    with pytest.raises(ValidationError) as seat_error:
-        seat.full_clean()
-    assert "price_override" in seat_error.value.message_dict
+
+@pytest.mark.parametrize(
+    ("status", "ends_in_hours", "ended"),
+    [
+        (Event.Status.APPROVED, 2, False),
+        (Event.Status.APPROVED, -1, True),
+        (Event.Status.COMPLETED, 2, True),
+    ],
+)
+def test_an_event_has_ended_the_same_way_in_python_and_in_queries(
+    status, ends_in_hours, ended
+):
+    end = timezone.now() + timedelta(hours=ends_in_hours)
+    event = EventFactory(
+        status=status, start_datetime=end - timedelta(hours=3), end_datetime=end
+    )
+    assert event.has_ended is ended
+    assert Event.objects.filter(Event.ended_q(), pk=event.pk).exists() is ended

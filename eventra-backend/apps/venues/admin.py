@@ -3,7 +3,7 @@ from django.contrib import admin
 from apps.common.admin import SoftDeleteAdminMixin
 from apps.events.models import Event
 
-from .models import Seat, Venue, VenueRequest
+from .models import Venue, VenueRequest
 
 
 @admin.register(Venue)
@@ -16,14 +16,6 @@ class VenueAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         if obj is not None and Event.all_objects.filter(venue=obj).exists():
             return ("country", "time_zone")
         return ()
-
-
-@admin.register(Seat)
-class SeatAdmin(admin.ModelAdmin):
-    list_display = ("venue", "section", "row_label", "seat_number")
-    list_filter = ("venue",)
-    search_fields = ("venue__name", "section")
-    list_select_related = ("venue",)
 
 
 @admin.register(VenueRequest)

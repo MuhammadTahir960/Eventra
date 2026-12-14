@@ -5,15 +5,11 @@ from .models import EventSeat, SeatHold
 
 @admin.register(EventSeat)
 class EventSeatAdmin(admin.ModelAdmin):
-    list_display = ("event", "seat", "ticket_tier", "status")
+    list_display = ("event", "section", "row_label", "seat_number", "status")
     list_filter = ("status",)
-    search_fields = ("event__title", "seat__section")
-    list_select_related = ("event", "seat", "ticket_tier")
-
-    def get_readonly_fields(self, request, obj=None):
-        if obj is not None and obj.status != EventSeat.Status.AVAILABLE:
-            return ("price_override",)
-        return ()
+    search_fields = ("event__title", "section")
+    list_select_related = ("event", "ticket_tier")
+    readonly_fields = ("event", "section", "row_label", "seat_number", "standing")
 
 
 @admin.register(SeatHold)

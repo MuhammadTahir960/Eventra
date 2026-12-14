@@ -1,8 +1,6 @@
-from django.core.validators import MinValueValidator
 from django.db import models
 
 from apps.common.models import UUIDBaseModel
-from apps.common.validators import validate_ticket_price
 
 
 class EventSeat(UUIDBaseModel):
@@ -10,6 +8,7 @@ class EventSeat(UUIDBaseModel):
         AVAILABLE = "available", "Available"
         HELD = "held", "Held"
         BOOKED = "booked", "Booked"
+        CLOSED = "closed", "Closed"
 
     event = models.ForeignKey(
         "events.Event",
@@ -17,45 +16,42 @@ class EventSeat(UUIDBaseModel):
         related_name="event_seats",
         db_index=False,
     )
-    seat = models.ForeignKey(
-        "venues.Seat", on_delete=models.PROTECT, related_name="event_seats"
-    )
+    section = models.CharField(max_length=50)
+    row_label = models.CharField(max_length=10, blank=True, default="")
+    seat_number = models.PositiveIntegerField()
+    standing = models.BooleanField(default=False)
     ticket_tier = models.ForeignKey(
         "events.TicketTier", on_delete=models.RESTRICT, related_name="event_seats"
     )
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.AVAILABLE
     )
-    price_override = models.DecimalField(
-        max_digits=18,
-        decimal_places=2,
-        null=True,
-        blank=True,
-        validators=[MinValueValidator(0)],
-    )
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["event", "seat"], name="unique_event_seat"),
+            models.UniqueConstraint(
+                fields=["event", "section", "row_label", "seat_number"],
+                name="unique_event_seat",
+            ),
         ]
         indexes = [
             models.Index(fields=["event", "status"]),
         ]
-        ordering = ["seat__section", "seat__row_label", "seat__seat_number"]
+        ordering = ["section", "row_label", "seat_number"]
 
     def __str__(self) -> str:
-        return f"{self.event.title} — {self.seat} ({self.status})"
+        return f"{self.event.title} — {self.label} ({self.status})"
 
-    def clean(self):
-        if self.event_id and self.price_override is not None:
-            validate_ticket_price(
-                self.price_override, self.event.currency, "price_override"
-            )
+    @property
+    def label(self) -> str:
+        if self.standing:
+            return self.section
+        if not self.row_label:
+            return f"{self.section}, seat {self.seat_number}"
+        return f"{self.section}, row {self.row_label}, seat {self.seat_number}"
 
     @property
     def price(self):
-        if self.price_override is not None:
-            return self.price_override
         return self.ticket_tier.price
 
 

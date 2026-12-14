@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
+import { useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Notice } from '@/components/Notice'
 import { ButtonLink } from '@/components/ui/button-link'
@@ -12,13 +13,12 @@ export function VerifyEmailPage() {
   const [params] = useSearchParams()
   const token = params.get('token')
 
-  const result = useQuery({
-    queryKey: ['verify-email', token],
-    queryFn: () => authApi.verifyEmail(token ?? ''),
-    enabled: Boolean(token),
-    retry: false,
-    staleTime: Infinity,
-  })
+  // Verifying changes the account, so it's a mutation, sent once per link
+  const result = useMutation({ mutationFn: authApi.verifyEmail })
+  const { mutate } = result
+  useEffect(() => {
+    if (token) mutate(token)
+  }, [token, mutate])
 
   return (
     <AuthLayout title="Email verification">
@@ -28,7 +28,9 @@ export function VerifyEmailPage() {
           email again.
         </Notice>
       )}
-      {token && result.isPending && <Notice>Verifying your email…</Notice>}
+      {token && (result.isIdle || result.isPending) && (
+        <Notice>Verifying your email…</Notice>
+      )}
       {result.isError && (
         <Notice tone="error">
           {errorMessage(

@@ -1,18 +1,23 @@
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EmptyState } from '@/components/EmptyState'
 import { ImageWithFallback } from '@/components/ImageWithFallback'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
-import { TableFrame } from '@/components/TableFrame'
 import { Facts, Workbench } from '@/components/Workbench'
+import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { useVenues } from '@/features/catalog/hooks'
 import type { Venue } from '@/features/catalog/types'
-import { VenueMapPreview } from '@/features/seating/components/VenueMapPreview'
-import { useVenueTemplate } from '@/features/seating/hooks'
+import { useVenueLayouts } from '@/features/seating/hooks'
+import { errorMessage } from '@/lib/api-client'
 import { countryName } from '@/lib/format'
-import { SELECTED_ROW, useSelection } from '@/lib/use-selection'
+import { useSelection } from '@/lib/use-selection'
 import { usePageTitle } from '@/lib/use-page-title'
+import { VenueTable } from '../components/VenueTable'
+import { useTrashVenue } from '../api'
 
 function NoPhoto({ text }: { text: string }) {
   return (
@@ -22,8 +27,57 @@ function NoPhoto({ text }: { text: string }) {
   )
 }
 
-function VenuePanel({ venue }: { venue: Venue }) {
-  const template = useVenueTemplate(venue.id)
+// Refused while the venue has events that haven't finished; the server says how many
+function MoveToTrashButton({
+  venue,
+  onDone,
+}: {
+  venue: Venue
+  onDone: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const trash = useTrashVenue()
+
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) trash.reset()
+      }}
+      trigger={<Button variant="destructive">Move to trash</Button>}
+      title={`Move ${venue.name} to the trash?`}
+      description="It leaves the venue list and new events can’t choose it. Restore it from the Trash to bring it back with its seat maps."
+      confirmLabel="Move to trash"
+      destructive
+      pending={trash.isPending}
+      onConfirm={() =>
+        trash.mutate(venue.id, {
+          onSuccess: () => {
+            setOpen(false)
+            onDone()
+            toast.success('Moved to the trash', { description: venue.name })
+          },
+        })
+      }
+    >
+      {trash.isError && (
+        <Notice tone="error">
+          {errorMessage(trash.error, 'The venue could not be moved.')}
+        </Notice>
+      )}
+    </ConfirmDialog>
+  )
+}
+
+function VenuePanel({
+  venue,
+  onTrashed,
+}: {
+  venue: Venue
+  onTrashed: () => void
+}) {
+  const layouts = useVenueLayouts(venue.id)
   return (
     <>
       <div className="aspect-[16/9] overflow-hidden rounded-2xl bg-muted">
@@ -47,16 +101,33 @@ function VenuePanel({ venue }: { venue: Venue }) {
           ['Seats', venue.capacity.toLocaleString()],
         ]}
       />
-      {template.data && template.data.length > 0 && (
-        <VenueMapPreview seats={template.data} shape={venue.layout_shape} />
-      )}
-      <ButtonLink
-        variant="primary"
-        to={`/admin/venues/${venue.id}`}
-        className="self-start"
-      >
-        Edit venue
-      </ButtonLink>
+      <div className="flex flex-col gap-1.5">
+        <h3 className="text-[13px] font-semibold">Seat maps</h3>
+        {layouts.data?.length === 0 && (
+          <p className="text-sm text-muted-foreground">
+            None yet, so this venue can’t hold events.
+          </p>
+        )}
+        <ul className="flex flex-col">
+          {layouts.data?.map((layout) => (
+            <li
+              key={layout.id}
+              className="flex items-center justify-between gap-3 border-b border-border py-2 last:border-b-0"
+            >
+              <span className="font-semibold">{layout.name}</span>
+              <span className="tabular text-sm text-muted-foreground">
+                {layout.seat_total.toLocaleString()} places
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="flex flex-wrap gap-2 border-t border-border pt-4">
+        <ButtonLink variant="primary" to={`/admin/venues/${venue.id}`}>
+          Edit venue
+        </ButtonLink>
+        <MoveToTrashButton venue={venue} onDone={onTrashed} />
+      </div>
     </>
   )
 }
@@ -98,42 +169,9 @@ export function AdminVenuesPage() {
           open={open}
           onBack={close}
           backLabel="Venues"
-          panel={chosen && <VenuePanel venue={chosen} />}
+          panel={chosen && <VenuePanel venue={chosen} onTrashed={close} />}
           list={
-            <TableFrame>
-              <thead>
-                <tr>
-                  <th scope="col">Venue</th>
-                  <th scope="col" className="num">
-                    Seats
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {list.map((venue) => (
-                  <tr
-                    key={venue.id}
-                    className={venue.id === selected ? SELECTED_ROW : ''}
-                  >
-                    <td className="min-w-56">
-                      <button
-                        type="button"
-                        onClick={() => select(venue.id)}
-                        className="row-button"
-                      >
-                        {venue.name}
-                      </button>
-                      <span className="block text-[13px] text-muted-foreground">
-                        {venue.city}, {countryName(venue.country)}
-                      </span>
-                    </td>
-                    <td className="num tabular">
-                      {venue.capacity.toLocaleString()}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </TableFrame>
+            <VenueTable venues={list} selected={selected} onSelect={select} />
           }
         />
       )}

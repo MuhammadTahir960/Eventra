@@ -1,6 +1,5 @@
 import threading
 from datetime import timedelta
-from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,23 +17,27 @@ from apps.bookings.models import Booking
 from apps.categories.factories import CategoryFactory
 from apps.common.constants import Roles
 from apps.payments.models import Refund, RefundItem
+from apps.payouts.factories import PartnerFactory
 from apps.seating.factories import EventSeatFactory
 from apps.sports.factories import LeagueFactory, SportFactory, TeamFactory
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory, VenueFactory
+from apps.venues.factories import VenueFactory, VenueLayoutFactory
 from tests.helpers import (
+    add_sections,
     auth_client,
     event_payload,
     paid_booking,
+    race,
     results,
     sell_ticket,
     wall_clock,
+    with_a_seat,
 )
 
-from ..factories import EventFactory, TicketTierFactory, TierSectionMappingFactory
-from ..models import Event, TicketTier, TierSectionMapping
+from ..factories import EventFactory, TicketTierFactory
+from ..models import Event, TicketTier
 from ..services import reject_event
 
 pytestmark = pytest.mark.django_db
@@ -691,10 +694,12 @@ class TestUpdateEvent:
 
     def test_sensitive_field_update_retriggers_approval(self, organizer_user):
         event = EventFactory(organizer=organizer_user, status=Event.Status.APPROVED)
-        new_venue = VenueFactory()
+        new_layout = VenueLayoutFactory()
         client = auth_client(organizer_user)
         response = client.patch(
-            f"/events/{event.pk}/", {"venue": str(new_venue.id)}, format="json"
+            f"/events/{event.pk}/",
+            {"venue": str(new_layout.venue_id), "layout": str(new_layout.id)},
+            format="json",
         )
         assert response.status_code == status.HTTP_200_OK
         assert response.data["status"] == Event.Status.PENDING_APPROVAL
@@ -855,6 +860,29 @@ class TestDeleteEvent:
         response = auth_client(organizer_user).delete(f"/events/{event.pk}/?hard=true")
         assert response.status_code == status.HTTP_409_CONFLICT
         assert Event.all_objects.filter(id=event.id).exists()
+        assert not AuditEntry.objects.filter(
+            action=AuditEntry.Action.DELETED_FOREVER
+        ).exists()
+
+    def test_trash_restore_and_delete_forever_are_audited(self, organizer_user):
+        event = EventFactory(organizer=organizer_user, status=Event.Status.CANCELLED)
+        client = auth_client(organizer_user)
+
+        client.delete(f"/events/{event.pk}/")
+        client.post(f"/events/{event.pk}/restore/")
+        client.delete(f"/events/{event.pk}/")
+        client.delete(f"/events/{event.pk}/?hard=true")
+
+        entries = AuditEntry.objects.filter(target_id=event.pk).order_by("created_at")
+        assert [e.action for e in entries] == [
+            AuditEntry.Action.MOVED_TO_TRASH,
+            AuditEntry.Action.RESTORED,
+            AuditEntry.Action.MOVED_TO_TRASH,
+            AuditEntry.Action.DELETED_FOREVER,
+        ]
+        assert {(e.actor, e.target_type, e.target_label) for e in entries} == {
+            (organizer_user, AuditEntry.TargetType.EVENT, event.title)
+        }
 
     def test_attendee_cannot_delete(self, attendee_user):
         event = EventFactory(status=Event.Status.CANCELLED)
@@ -991,18 +1019,28 @@ class TestRestoreEvent:
 
 class TestApproveRejectEvent:
     def test_admin_can_approve_pending_event(self, admin_client):
-        event = EventFactory(status=Event.Status.PENDING_APPROVAL)
+        event = with_a_seat(EventFactory(status=Event.Status.PENDING_APPROVAL))
         response = admin_client.post(f"/admin/events/{event.pk}/approve/")
         assert response.status_code == status.HTTP_200_OK
         event.refresh_from_db()
         assert event.status == Event.Status.APPROVED
 
     def test_approve_bumps_updated_at(self, admin_client):
-        event = EventFactory(status=Event.Status.PENDING_APPROVAL)
+        event = with_a_seat(EventFactory(status=Event.Status.PENDING_APPROVAL))
         original_updated_at = event.updated_at
         admin_client.post(f"/admin/events/{event.pk}/approve/")
         event.refresh_from_db()
         assert event.updated_at > original_updated_at
+
+    def test_an_event_without_seats_cant_be_approved(self, admin_client):
+        event = EventFactory(status=Event.Status.PENDING_APPROVAL)
+
+        response = admin_client.post(f"/admin/events/{event.pk}/approve/")
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "no seats yet" in response.data["detail"]
+        event.refresh_from_db()
+        assert event.status == Event.Status.PENDING_APPROVAL
 
     def test_admin_can_reject_pending_event(self, admin_client):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
@@ -1046,8 +1084,8 @@ class TestApproveRejectEvent:
     def test_reject_reason_persists_through_resubmission_and_clears_on_approve(
         self, admin_client, organizer_user
     ):
-        event = EventFactory(
-            organizer=organizer_user, status=Event.Status.PENDING_APPROVAL
+        event = with_a_seat(
+            EventFactory(organizer=organizer_user, status=Event.Status.PENDING_APPROVAL)
         )
         admin_client.post(
             f"/admin/events/{event.pk}/reject/", {"reason": "Fix the start time."}
@@ -1263,6 +1301,88 @@ class TestTicketTiers:
         assert response.status_code == status.HTTP_201_CREATED, response.data
         assert TicketTier.objects.filter(event=event, name="General").exists()
 
+    @pytest.mark.parametrize("name", ["Gold", "  gold  ", "GOLD"])
+    def test_two_tiers_of_one_event_cant_share_a_name(self, organizer_user, name):
+        event = EventFactory(organizer=organizer_user)
+        TicketTierFactory(event=event, name="Gold")
+
+        response = auth_client(organizer_user).post(
+            f"/events/{event.pk}/ticket-tiers/",
+            {"name": name, "price": "10.00"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "already has a tier with that name" in str(response.data["name"])
+
+    def test_a_tier_keeps_its_own_name_when_edited(self, organizer_user):
+        event = EventFactory(organizer=organizer_user)
+        tier = TicketTierFactory(event=event, name="Gold")
+
+        response = auth_client(organizer_user).patch(
+            f"/events/{event.pk}/ticket-tiers/{tier.pk}/",
+            {"name": "Gold", "price": "30.00"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.data
+
+    def test_another_event_may_reuse_a_tier_name(self, organizer_user):
+        TicketTierFactory(name="Gold")
+        event = EventFactory(organizer=organizer_user)
+
+        response = auth_client(organizer_user).post(
+            f"/events/{event.pk}/ticket-tiers/",
+            {"name": "Gold", "price": "10.00"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED
+
+    def test_no_tier_can_be_added_once_seats_exist(self, organizer_user):
+        event = with_a_seat(EventFactory(organizer=organizer_user))
+
+        response = auth_client(organizer_user).post(
+            f"/events/{event.pk}/ticket-tiers/",
+            {"name": "Late add", "price": "10.00"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "its tiers can no longer change" in response.data["detail"]
+        assert not event.ticket_tiers.filter(name="Late add").exists()
+
+    def test_an_event_has_at_most_eight_tiers(self, organizer_user):
+        event = EventFactory(organizer=organizer_user)
+        TicketTierFactory.create_batch(8, event=event)
+
+        response = auth_client(organizer_user).post(
+            f"/events/{event.pk}/ticket-tiers/",
+            {"name": "Ninth", "price": "10.00"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "up to 8 ticket tiers" in response.data["detail"]
+        assert event.ticket_tiers.count() == 8
+
+    @pytest.mark.django_db(transaction=True)
+    def test_two_tiers_added_at_once_never_pass_eight(self, organizer_user):
+        event = EventFactory(organizer=organizer_user)
+        TicketTierFactory.create_batch(7, event=event)
+
+        def add(name):
+            return lambda: auth_client(organizer_user).post(
+                f"/events/{event.pk}/ticket-tiers/",
+                {"name": name, "price": "10.00"},
+                format="json",
+            )
+
+        codes = sorted(r.status_code for r in race(add("Eighth"), add("Ninth")))
+
+        assert codes == [status.HTTP_201_CREATED, status.HTTP_409_CONFLICT]
+        assert event.ticket_tiers.count() == 8
+
     def test_non_owner_cannot_create_tier(self, organizer_user):
         other = UserFactory(role=Roles.ORGANIZER)
         event = EventFactory(organizer=other)
@@ -1393,151 +1513,6 @@ class TestTicketTiers:
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
-# ==================================================
-# POST /events/{id}/ticket-tiers/{tier_id}/sections/
-# ==================================================
-
-
-class TestTierSectionMappings:
-    def test_owner_can_create_section_mapping(self, organizer_user):
-        event = EventFactory(organizer=organizer_user)
-        SeatFactory(venue=event.venue, section="A")
-        tier = TicketTierFactory(event=event)
-        client = auth_client(organizer_user)
-        response = client.post(
-            f"/events/{event.pk}/ticket-tiers/{tier.pk}/sections/",
-            {"section": "A"},
-            format="json",
-        )
-        assert response.status_code == status.HTTP_201_CREATED, response.data
-        assert TierSectionMapping.objects.filter(
-            event=event, ticket_tier=tier, section="A"
-        ).exists()
-
-    def test_duplicate_section_for_same_event_returns_409_or_400(self, organizer_user):
-        event = EventFactory(organizer=organizer_user)
-        tier = TicketTierFactory(event=event)
-        TierSectionMappingFactory(event=event, ticket_tier=tier, section="A")
-        client = auth_client(organizer_user)
-        response = client.post(
-            f"/events/{event.pk}/ticket-tiers/{tier.pk}/sections/",
-            {"section": "A"},
-            format="json",
-        )
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-
-    def test_non_owner_cannot_create_section_mapping(self, organizer_user):
-        other = UserFactory(role=Roles.ORGANIZER)
-        event = EventFactory(organizer=other)
-        tier = TicketTierFactory(event=event)
-        client = auth_client(organizer_user)
-        response = client.post(
-            f"/events/{event.pk}/ticket-tiers/{tier.pk}/sections/",
-            {"section": "A"},
-            format="json",
-        )
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-
-    def test_section_mapping_for_tier_from_different_event_returns_404(
-        self, organizer_user
-    ):
-        event = EventFactory(organizer=organizer_user)
-        foreign_tier = TicketTierFactory()
-        client = auth_client(organizer_user)
-        response = client.post(
-            f"/events/{event.pk}/ticket-tiers/{foreign_tier.pk}/sections/",
-            {"section": "A"},
-            format="json",
-        )
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-
-    def test_malformed_tier_id_in_url_returns_404_not_500(self, organizer_user):
-        event = EventFactory(organizer=organizer_user)
-        client = auth_client(organizer_user)
-        response = client.post(
-            f"/events/{event.pk}/ticket-tiers/not-a-real-uuid/sections/",
-            {"section": "A"},
-            format="json",
-        )
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-
-    def test_mapping_on_approved_organizer_event_sends_it_back_to_review(
-        self, organizer_user
-    ):
-        event = EventFactory(organizer=organizer_user, status=Event.Status.APPROVED)
-        SeatFactory(venue=event.venue, section="Upper")
-        tier = TicketTierFactory(event=event, price=Decimal("999.99"))
-
-        response = auth_client(organizer_user).post(
-            f"/events/{event.pk}/ticket-tiers/{tier.pk}/sections/",
-            {"section": "Upper"},
-            format="json",
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        event.refresh_from_db()
-        assert event.status == Event.Status.PENDING_APPROVAL
-
-    def test_rejected_duplicate_mapping_leaves_the_status_alone(self, organizer_user):
-        event = EventFactory(organizer=organizer_user, status=Event.Status.APPROVED)
-        tier = TicketTierFactory(event=event)
-        TierSectionMappingFactory(event=event, ticket_tier=tier, section="A")
-
-        response = auth_client(organizer_user).post(
-            f"/events/{event.pk}/ticket-tiers/{tier.pk}/sections/",
-            {"section": "A"},
-            format="json",
-        )
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        event.refresh_from_db()
-        assert event.status == Event.Status.APPROVED
-
-    def test_mapping_on_admin_event_keeps_it_approved(self, admin_user):
-        event = EventFactory(organizer=admin_user, status=Event.Status.APPROVED)
-        SeatFactory(venue=event.venue, section="Upper")
-        tier = TicketTierFactory(event=event)
-
-        response = auth_client(admin_user).post(
-            f"/events/{event.pk}/ticket-tiers/{tier.pk}/sections/",
-            {"section": "Upper"},
-            format="json",
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        event.refresh_from_db()
-        assert event.status == Event.Status.APPROVED
-
-    def test_mapping_after_seats_exist_returns_409(self, organizer_user):
-        event = EventFactory(organizer=organizer_user, status=Event.Status.APPROVED)
-        tier = TicketTierFactory(event=event)
-        EventSeatFactory(
-            event=event, ticket_tier=tier, seat=SeatFactory(venue=event.venue)
-        )
-
-        response = auth_client(organizer_user).post(
-            f"/events/{event.pk}/ticket-tiers/{tier.pk}/sections/",
-            {"section": "Upper"},
-            format="json",
-        )
-
-        assert response.status_code == status.HTTP_409_CONFLICT
-        assert not TierSectionMapping.objects.filter(event=event).exists()
-        event.refresh_from_db()
-        assert event.status == Event.Status.APPROVED
-
-    def test_cannot_add_section_mapping_on_completed_event(self, organizer_user):
-        event = EventFactory(organizer=organizer_user, status=Event.Status.COMPLETED)
-        tier = TicketTierFactory(event=event)
-        client = auth_client(organizer_user)
-        response = client.post(
-            f"/events/{event.pk}/ticket-tiers/{tier.pk}/sections/",
-            {"section": "A"},
-            format="json",
-        )
-        assert response.status_code == status.HTTP_409_CONFLICT
-
-
 class TestCreateValidation:
     def test_two_events_with_the_same_title_can_both_be_created(self, admin_user):
         client = auth_client(admin_user)
@@ -1623,18 +1598,17 @@ class TestEditingTerminalAndSeatedEvents:
         assert event.status == Event.Status.PENDING_APPROVAL
         assert event.rejection_reason == "Unclear description"
 
-    def test_venue_cannot_change_once_seats_are_instantiated(self, admin_user):
+    def test_venue_cannot_change_once_seats_exist(self, admin_user):
         event = EventFactory(organizer=admin_user)
         EventSeatFactory(
             event=event,
             ticket_tier=TicketTierFactory(event=event),
-            seat=SeatFactory(venue=event.venue),
         )
         response = auth_client(admin_user).patch(
             f"/events/{event.id}/", {"venue": str(VenueFactory().id)}, format="json"
         )
         assert response.status_code == 400
-        assert "venue" in response.json()
+        assert "layout" in response.json()
 
 
 class TestHardDelete:
@@ -1645,7 +1619,6 @@ class TestHardDelete:
         seat = EventSeatFactory(
             event=event,
             ticket_tier=TicketTierFactory(event=event),
-            seat=SeatFactory(venue=event.venue),
         )
         TicketFactory(booking=BookingFactory(), event_seat=seat)
 
@@ -1661,7 +1634,6 @@ class TestHardDelete:
         EventSeatFactory(
             event=event,
             ticket_tier=TicketTierFactory(event=event),
-            seat=SeatFactory(venue=event.venue),
         )
         response = auth_client(organizer_user).delete(f"/events/{event.id}/?hard=true")
         assert response.status_code == 204
@@ -1762,7 +1734,7 @@ class TestRunningLateEndpoint:
         event = self._running(organizer_user)
         new_end = event.end_datetime + timedelta(hours=1)
         response = auth_client(organizer_user).post(
-            f"/events/{event.id}/extend-end/",
+            f"/events/{event.id}/end-extensions/",
             {"end_datetime": wall_clock(new_end)},
             format="json",
         )
@@ -1774,7 +1746,7 @@ class TestRunningLateEndpoint:
     def test_admin_may_extend_any_event(self, organizer_user, admin_user):
         event = self._running(organizer_user)
         response = auth_client(admin_user).post(
-            f"/events/{event.id}/extend-end/",
+            f"/events/{event.id}/end-extensions/",
             {"end_datetime": wall_clock(event.end_datetime + timedelta(hours=1))},
             format="json",
         )
@@ -1786,7 +1758,7 @@ class TestRunningLateEndpoint:
         event.save(update_fields=["status"])
         other = UserFactory(role=Roles.ORGANIZER)
         response = auth_client(other).post(
-            f"/events/{event.id}/extend-end/",
+            f"/events/{event.id}/end-extensions/",
             {"end_datetime": wall_clock(event.end_datetime + timedelta(hours=1))},
             format="json",
         )
@@ -1796,7 +1768,7 @@ class TestRunningLateEndpoint:
         event = self._running(organizer_user)
         other = UserFactory(role=Roles.ORGANIZER)
         response = auth_client(other).post(
-            f"/events/{event.id}/extend-end/",
+            f"/events/{event.id}/end-extensions/",
             {"end_datetime": wall_clock(event.end_datetime + timedelta(hours=1))},
             format="json",
         )
@@ -1805,7 +1777,7 @@ class TestRunningLateEndpoint:
     def test_earlier_end_is_a_field_error(self, organizer_user):
         event = self._running(organizer_user)
         response = auth_client(organizer_user).post(
-            f"/events/{event.id}/extend-end/",
+            f"/events/{event.id}/end-extensions/",
             {"end_datetime": wall_clock(event.end_datetime - timedelta(minutes=5))},
             format="json",
         )
@@ -1815,7 +1787,7 @@ class TestRunningLateEndpoint:
     def test_completed_event_is_a_conflict(self, admin_user):
         event = EventFactory(status=Event.Status.COMPLETED)
         response = auth_client(admin_user).post(
-            f"/events/{event.id}/extend-end/",
+            f"/events/{event.id}/end-extensions/",
             {"end_datetime": wall_clock(timezone.now() + timedelta(hours=1))},
             format="json",
         )
@@ -1929,21 +1901,6 @@ def test_postponing_is_rate_limited_because_each_one_emails_every_buyer():
         for _ in range(11)
     ]
     assert codes[:10] == [400] * 10 and codes[10] == 429
-
-
-def test_a_tier_can_only_be_mapped_to_a_section_the_venue_has():
-    organizer = UserFactory(role=Roles.ORGANIZER)
-    venue = VenueFactory()
-    SeatFactory(venue=venue, section="Stalls")
-    event = EventFactory(
-        organizer=organizer, venue=venue, status=Event.Status.PENDING_APPROVAL
-    )
-    tier = TicketTierFactory(event=event)
-    url = f"/events/{event.id}/ticket-tiers/{tier.id}/sections/"
-    client = auth_client(organizer)
-
-    assert client.post(url, {"section": "Nowhere"}, format="json").status_code == 400
-    assert client.post(url, {"section": "Stalls"}, format="json").status_code == 201
 
 
 class TestCancelledEventEmails:
@@ -2121,14 +2078,14 @@ class TestEventRetryRefundsAction:
 
 class TestEditRacingCancel:
     @pytest.mark.django_db(transaction=True)
-    @pytest.mark.parametrize("edit", ["event", "tier", "tier_create", "mapping"])
+    @pytest.mark.parametrize("edit", ["event", "tier", "tier_create"])
     def test_edit_that_read_before_the_cancel_gets_409(self, monkeypatch, edit):
         monkeypatch.setattr(
             "apps.events.views.refund_event_bookings_task.delay", MagicMock()
         )
         owner = UserFactory(role=Roles.ORGANIZER)
         event = EventFactory(organizer=owner, status=Event.Status.APPROVED)
-        SeatFactory(venue=event.venue, section="Upper")
+        add_sections(event, "Upper")
         tier = TicketTierFactory(event=event)
         request = {
             "event": ("patch", f"/events/{event.id}/", {"description": "Edited"}),
@@ -2141,11 +2098,6 @@ class TestEditRacingCancel:
                 "post",
                 f"/events/{event.id}/ticket-tiers/",
                 {"name": "Late", "price": "20.00"},
-            ),
-            "mapping": (
-                "post",
-                f"/events/{event.id}/ticket-tiers/{tier.id}/sections/",
-                {"section": "Upper"},
             ),
         }[edit]
 
@@ -2302,3 +2254,27 @@ class TestAdminEventLists:
     def test_unknown_ordering_or_status_is_refused(self, admin_client):
         assert admin_client.get("/events/", {"status": "nope"}).status_code == 400
         assert admin_client.get("/events/", {"ordering": "title"}).status_code == 400
+
+
+class TestFixedOnceSeated:
+    def test_type_and_payee_can_change_until_seats_exist(self, admin_user):
+        event = EventFactory(organizer=admin_user)
+        partner = PartnerFactory()
+
+        response = auth_client(admin_user).patch(
+            f"/events/{event.pk}/", {"payee_partner": str(partner.pk)}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.data
+
+    @pytest.mark.parametrize("field", ["event_type", "payee_partner"])
+    def test_type_and_payee_are_fixed_once_seats_exist(self, admin_user, field):
+        event = with_a_seat(EventFactory(organizer=admin_user))
+        value = "sports_match" if field == "event_type" else str(PartnerFactory().pk)
+
+        response = auth_client(admin_user).patch(
+            f"/events/{event.pk}/", {field: value}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "can't change once seats" in str(response.data[field])

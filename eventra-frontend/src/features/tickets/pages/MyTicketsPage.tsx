@@ -13,21 +13,22 @@ import { TicketStub } from '@/components/TicketStub'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { PostponedFrom } from '@/features/events/components/PostponedFrom'
-import { compareNatural } from '@/features/seating/layout/layout'
+import { compareNatural } from '@/features/seating/map/core'
 import type { EventItem } from '@/features/events/types'
 import { errorMessage } from '@/lib/api-client'
 import { formatDateTimeLong } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import {
-  TICKET_STATUS,
-  useEventsById,
-  useMyTickets,
   canRefundPostponed,
   canReturnFree,
-  useCancelBooking,
+  ticketStatus,
   type Ticket,
+  useCancelBooking,
+  useEventsById,
+  useMyTickets,
 } from '../api'
 import { usePageTitle } from '@/lib/use-page-title'
+import { seatLabel } from '@/features/seating/seat-state'
 
 type Tab = 'upcoming' | 'past'
 
@@ -235,7 +236,7 @@ export function MyTicketsPage() {
                   stub={
                     <ul className="flex flex-col">
                       {order.tickets.map((ticket) => {
-                        const status = TICKET_STATUS[ticket.status]
+                        const status = ticketStatus(ticket, order.event)
                         return (
                           <li
                             key={ticket.id}
@@ -243,8 +244,7 @@ export function MyTicketsPage() {
                           >
                             <span className="min-w-0">
                               <span className="block font-medium">
-                                {ticket.section}, row {ticket.row_label}, seat{' '}
-                                {ticket.seat_number}
+                                {seatLabel(ticket)}
                               </span>
                               <span className="tabular block text-[13px] text-muted-foreground">
                                 {ticket.ticket_code}

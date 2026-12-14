@@ -3,6 +3,8 @@ from rest_framework.routers import SimpleRouter
 
 from .views import (
     CountryListView,
+    VenueLayoutDetailView,
+    VenueLayoutListCreateView,
     VenueRequestFulfilView,
     VenueRequestListCreateView,
     VenueRequestRejectView,
@@ -15,18 +17,28 @@ router.register("venues", VenueViewSet, basename="venue")
 urlpatterns = [
     path("countries/", CountryListView.as_view(), name="country-list"),
     path(
-        "venues/requests/",
+        "venue-requests/",
         VenueRequestListCreateView.as_view(),
         name="venue-requests-list-create",
     ),
     path(
-        "venues/requests/<uuid:request_id>/reject/",
+        "venue-requests/<uuid:request_id>/reject/",
         VenueRequestRejectView.as_view(),
         name="venue-request-reject",
     ),
     path(
-        "venues/requests/<uuid:request_id>/fulfil/",
+        "venue-requests/<uuid:request_id>/fulfil/",
         VenueRequestFulfilView.as_view(),
         name="venue-request-fulfil",
+    ),
+    path(
+        "venues/<uuid:venue_id>/layouts/",
+        VenueLayoutListCreateView.as_view(),
+        name="venue-layouts",
+    ),
+    path(
+        "venues/<uuid:venue_id>/layouts/<uuid:layout_id>/",
+        VenueLayoutDetailView.as_view(),
+        name="venue-layout-detail",
     ),
 ] + router.urls

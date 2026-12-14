@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useMemo, useRef, useState, type FormEvent } from 'react'
+import { LazyVenueMap } from '@/features/seating/map/LazyVenueMap'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ErrorSummary, type ErrorItem } from '@/components/ErrorSummary'
 import { FormField } from '@/components/FormField'
@@ -18,9 +19,16 @@ import {
   useVenues,
 } from '@/features/catalog/hooks'
 import { useAuth } from '@/features/auth/auth-store'
-import { VenueMapPreview } from '@/features/seating/components/VenueMapPreview'
-import { useVenueTemplate } from '@/features/seating/hooks'
-import { summarizeSections } from '@/features/seating/layout/summary'
+import { useVenueLayout, useVenueLayouts } from '@/features/seating/hooks'
+import {
+  placesIn,
+  placesOf,
+  sectionOfKey,
+  sectionsOf,
+  type SeatPlace,
+  type Section,
+} from '@/features/seating/map/core'
+import type { SectionLook } from '@/features/seating/map/VenueMap'
 import { ApiError, errorMessage, firstFieldErrors } from '@/lib/api-client'
 import {
   countryName,
@@ -44,7 +52,9 @@ import {
   type EventDraft,
   type TierDraft,
 } from '../create-event'
-import { MAX_TIERS, tierColor } from '@/lib/tier-colors'
+import { KeyDot } from '@/features/seating/components/SeatMapKey'
+import { eventSeatColor, eventSectionLook } from '@/features/seating/map/look'
+import { MAX_TIERS, tierColor, tierRanks } from '@/lib/tier-colors'
 import {
   CREATE_EVENT_STEPS,
   CREATE_STAGE_LABEL,
@@ -55,6 +65,17 @@ import {
   ORGANIZER_NOTICE_HOURS,
 } from '../constants'
 import { usePageTitle } from '@/lib/use-page-title'
+
+// Leaflet only loads once the wizard shows a map
+
+type MapTool = 'price' | 'section' | 'seat'
+const TOOL_HINT: Record<MapTool, string> = {
+  price:
+    'Pick a tier, then click sections to give them its price. Click again to clear.',
+  section:
+    'Click a section to close it for this event, and again to reopen it.',
+  seat: 'Zoom in and click single seats to close or reopen them, for example seats behind the stage.',
+}
 
 // Where each validation message lives on the page, for the error summary
 function fieldIdFor(key: string): string {
@@ -85,6 +106,8 @@ function blankDraft(): EventDraft {
     tiers: [{ key: newTierKey(), name: '', price: '' }],
     maxTickets: String(DEFAULT_TICKETS_PER_BUYER),
     assignments: {},
+    closedSections: [],
+    closedSeats: [],
   }
 }
 
@@ -104,7 +127,12 @@ export function CreateEventPage() {
   // if it is a real venue from the list.
   const requested = params.get('venue')
   const venue = isUuid(requested) ? venues.data?.byId.get(requested) : undefined
-  const template = useVenueTemplate(venue?.id)
+  const layouts = useVenueLayouts(venue?.id)
+  // The chosen seat map, also in the URL; the venue's first one by default
+  const requestedLayout = params.get('layout')
+  const layoutSummary =
+    layouts.data?.find((l) => l.id === requestedLayout) ?? layouts.data?.[0]
+  const template = useVenueLayout(venue?.id, layoutSummary?.id)
   // The pickers' minimum: when the page opened, on the venue's clock (the
   // submit check uses the real time)
   const [openedAt] = useState(() => new Date().toISOString())
@@ -127,12 +155,23 @@ export function CreateEventPage() {
     live: boolean
   } | null>(null)
 
-  const sections = useMemo(
-    () => (template.data ? summarizeSections(template.data) : []),
+  const [tool, setTool] = useState<MapTool>('price')
+  const allSections = useMemo(
+    () => (template.data ? sectionsOf(template.data.layout) : []),
     [template.data],
   )
+  // Closed sections get no seats, so they need no price
+  const sections = useMemo(
+    () =>
+      allSections
+        .filter((el) => !draft.closedSections.includes(el.name))
+        .map((el) => ({ name: el.name, seats: placesIn(el) })),
+    [allSections, draft.closedSections],
+  )
   const sectionNames = useMemo(() => sections.map((s) => s.name), [sections])
-  const seatCount = template.data?.length ?? 0
+  const seatCount = placesOf(allSections)
+  const forSale =
+    sections.reduce((sum, s) => sum + s.seats, 0) - draft.closedSeats.length
 
   const suggestion = useMemo(
     () => suggestTiersFromSections(sectionNames),
@@ -144,21 +183,6 @@ export function CreateEventPage() {
     !draft.tiers[0].price &&
     Object.keys(draft.assignments).length === 0
 
-  // Colour and label each section by the tier it was given
-  const { sectionColors, sectionHints } = useMemo(() => {
-    const colors: Record<string, string> = {}
-    const hints: Record<string, string> = {}
-    for (const [section, tierKey] of Object.entries(draft.assignments)) {
-      const index = draft.tiers.findIndex((tier) => tier.key === tierKey)
-      if (index >= 0) {
-        colors[section] = tierColor(index)
-        hints[section] =
-          `${draft.tiers[index].name || `tier ${index + 1}`} tier`
-      }
-    }
-    return { sectionColors: colors, sectionHints: hints }
-  }, [draft.assignments, draft.tiers])
-
   const locked = phase === 'working' || created
 
   function patch(changes: Partial<EventDraft>) {
@@ -167,8 +191,42 @@ export function CreateEventPage() {
 
   function chooseVenue(id: string) {
     setParams(id ? { venue: id } : {}, { replace: true })
-    // Sections differ between venues, so earlier assignments no longer apply
-    patch({ assignments: {} })
+    // Sections differ between seat maps, so earlier choices no longer apply
+    patch({ assignments: {}, closedSections: [], closedSeats: [] })
+  }
+
+  function chooseLayout(id: string) {
+    if (!venue) return
+    setParams({ venue: venue.id, layout: id }, { replace: true })
+    patch({ assignments: {}, closedSections: [], closedSeats: [] })
+  }
+
+  function toggleSection(name: string) {
+    setDraft((current) => {
+      const closing = !current.closedSections.includes(name)
+      const assignments = { ...current.assignments }
+      if (closing) delete assignments[name]
+      return {
+        ...current,
+        assignments,
+        closedSections: closing
+          ? [...current.closedSections, name]
+          : current.closedSections.filter((n) => n !== name),
+        // A closed section has no seats left to close one by one
+        closedSeats: current.closedSeats.filter(
+          (key) => sectionOfKey(key) !== name,
+        ),
+      }
+    })
+  }
+
+  function toggleSeat(place: SeatPlace) {
+    setDraft((current) => ({
+      ...current,
+      closedSeats: current.closedSeats.includes(place.key)
+        ? current.closedSeats.filter((key) => key !== place.key)
+        : [...current.closedSeats, place.key],
+    }))
   }
 
   function updateTier(
@@ -214,10 +272,61 @@ export function CreateEventPage() {
     })
   }
 
-  // Clicking a section on the map gives it the selected tier (or clears it)
-  function handleMapClick(section: string) {
-    assign(section, draft.assignments[section] === activeKey ? '' : activeKey)
+  // A click on the map: price, close or reopen the section, per the tool
+  function handleMapClick(el: Section) {
+    if (locked) return
+    if (tool === 'section') return toggleSection(el.name)
+    if (draft.closedSections.includes(el.name)) return
+    assign(el.name, draft.assignments[el.name] === activeKey ? '' : activeKey)
   }
+
+  const closedSeatSet = useMemo(
+    () => new Set(draft.closedSeats),
+    [draft.closedSeats],
+  )
+  // Dearest first, as the review card and the buyer's map colour them
+  const ranks = useMemo(
+    () => tierRanks(draft.tiers, (tier) => tier.key),
+    [draft.tiers],
+  )
+  // A section's tier colour; none until it has a price
+  const colorOf = useCallback(
+    (section: string) => {
+      const rank = ranks.get(draft.assignments[section] ?? '')
+      return rank === undefined ? undefined : tierColor(rank)
+    },
+    [ranks, draft.assignments],
+  )
+  // As buyers will see it: nothing is sold yet, so every place is free
+  const look = useCallback(
+    (el: Section): SectionLook =>
+      eventSectionLook({
+        color: colorOf(el.name),
+        left: 1,
+        closed: draft.closedSections.includes(el.name),
+      }),
+    [colorOf, draft.closedSections],
+  )
+  // Seats closed one by one, or with their whole section, are hollow rings
+  const seatColor = useCallback(
+    (place: SeatPlace) =>
+      eventSeatColor(
+        closedSeatSet.has(place.key) ||
+          draft.closedSections.includes(place.section)
+          ? 'closed'
+          : 'available',
+        colorOf(place.section),
+      ),
+    [closedSeatSet, draft.closedSections, colorOf],
+  )
+  const describe = useCallback(
+    (el: Section) => {
+      if (draft.closedSections.includes(el.name)) return `${el.name} · closed`
+      const tier = draft.tiers.find((t) => t.key === draft.assignments[el.name])
+      return `${el.name} · ${tier ? tier.name || 'unnamed tier' : 'no price yet'} · ${placesIn(el).toLocaleString()} places`
+    },
+    [draft.closedSections, draft.tiers, draft.assignments],
+  )
 
   function applySuggestion() {
     if (!suggestion) return
@@ -234,7 +343,11 @@ export function CreateEventPage() {
     setFailure(null)
     setPhase('working')
     try {
-      await submitEvent({ venueId: venue.id, draft }, progress.current)
+      if (!layoutSummary) return
+      await submitEvent(
+        { venueId: venue.id, layoutId: layoutSummary.id, draft },
+        progress.current,
+      )
       setCreated(true)
       const { eventId, eventStatus } = progress.current
       if (eventId)
@@ -287,7 +400,7 @@ export function CreateEventPage() {
   // Continue checks only the step being left
   function next() {
     if (step === 0) {
-      if (venue && seatCount > 0) go(1)
+      if (venue && template.data && seatCount > 0) go(1)
       return
     }
     const mine = Object.fromEntries(
@@ -368,7 +481,6 @@ export function CreateEventPage() {
     )
   }
 
-  const noSeats = template.isSuccess && seatCount === 0
   const currency = countries.data?.find(
     (country) => country.code === venue?.country,
   )?.currency
@@ -410,6 +522,19 @@ export function CreateEventPage() {
   const review: [string, string, number][] = venue
     ? [
         ['Venue', `${venue.name}, ${venue.city}`, 0],
+        [
+          'Seat map',
+          [
+            template.data?.name,
+            draft.closedSections.length > 0 &&
+              `closed: ${draft.closedSections.join(', ')}`,
+            draft.closedSeats.length > 0 &&
+              `${draft.closedSeats.length} single ${draft.closedSeats.length === 1 ? 'seat' : 'seats'} closed`,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          2,
+        ],
         [
           'Title',
           [
@@ -470,7 +595,7 @@ export function CreateEventPage() {
               variant="primary"
               disabled={
                 phase === 'working' ||
-                (step === 0 && (!venue || seatCount === 0))
+                (step === 0 && (!venue || !template.data || seatCount === 0))
               }
             >
               {step < CREATE_EVENT_STEPS.length - 1
@@ -538,39 +663,65 @@ export function CreateEventPage() {
               </Link>
               . Prices are in the venue’s currency.
             </p>
-            {template.isPending && venue && (
+            {venue && layouts.isSuccess && layouts.data.length === 0 && (
+              <Notice>
+                This venue has no seat map yet, so it can't hold events. Ask an
+                admin to draw one first.
+              </Notice>
+            )}
+            {(layouts.isError || template.isError) && (
+              <Notice tone="error">
+                {errorMessage(
+                  layouts.error ?? template.error,
+                  'Could not load this venue’s seat maps.',
+                )}
+              </Notice>
+            )}
+            {venue && layouts.data && layouts.data.length > 0 && (
+              <fieldset className="flex flex-col gap-2" disabled={locked}>
+                <legend className="mb-1.5 text-sm font-semibold">
+                  Seat map
+                </legend>
+                <div className="flex flex-wrap gap-2">
+                  {layouts.data.map((layout) => (
+                    <button
+                      key={layout.id}
+                      type="button"
+                      aria-pressed={layout.id === layoutSummary?.id}
+                      onClick={() => chooseLayout(layout.id)}
+                      className={cn(
+                        'flex min-h-11 flex-col rounded-2xl border px-4 py-2 text-left',
+                        layout.id === layoutSummary?.id
+                          ? 'border-transparent bg-flame-tint shadow-[inset_4px_0_0_var(--flame)]'
+                          : 'border-border bg-card hover:bg-muted',
+                      )}
+                    >
+                      <span className="font-semibold">{layout.name}</span>
+                      <span className="tabular text-[13px] text-muted-foreground">
+                        {layout.seat_total.toLocaleString()} places
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  Your event gets its own copy of this map. You set prices and
+                  close sections on it in step 3.
+                </p>
+              </fieldset>
+            )}
+            {template.isPending && layoutSummary && (
               <p role="status" className="text-sm text-muted-foreground">
                 Loading seat map…
               </p>
             )}
-            {template.isError && (
-              <Notice tone="error">
-                {errorMessage(
-                  template.error,
-                  'Could not load this venue’s seat map.',
-                )}
-              </Notice>
-            )}
-            {noSeats && (
-              <Notice>
-                This venue has no seat map yet, so events here can't have
-                assigned seating. Ask an admin to set up its seats first.
-              </Notice>
-            )}
-            {venue && template.isSuccess && seatCount > 0 && (
-              <>
-                <p className="text-sm">
-                  {venue.address}, {venue.city} ·{' '}
-                  <span className="tabular">{seatCount}</span> seats in{' '}
-                  <span className="tabular">{sections.length}</span>{' '}
-                  {sections.length === 1 ? 'section' : 'sections'}
-                </p>
-                <VenueMapPreview
-                  seats={template.data}
-                  shape={venue.layout_shape}
-                  showTable={false}
-                />
-              </>
+            {venue && template.data && (
+              <LazyVenueMap
+                layout={template.data.layout}
+                label={`Seat map: ${template.data.name}`}
+                look={() => ({ fill: 'var(--sand-raised)' })}
+                fitKey={template.data.id}
+                className="aspect-[16/10] min-h-[320px]"
+              />
             )}
           </>
         )}
@@ -785,46 +936,103 @@ export function CreateEventPage() {
                 Times are local to the venue ({venue.time_zone}).
               </p>
             )}
-            {venue && (
-              <p className="text-sm text-muted-foreground">
-                Times are local to the venue ({venue.time_zone}).
-              </p>
-            )}
           </>
         )}
 
-        {step === 2 && venue && template.isSuccess && (
+        {step === 2 && venue && template.data && (
           <>
-            <h2 className="font-display text-3xl">Price each section</h2>
+            <h2 className="font-display text-3xl">Prices and seats</h2>
             <p className="text-muted-foreground">
-              {venue.name} has {sections.length}{' '}
-              {sections.length === 1 ? 'section' : 'sections'}. Put each in a
-              tier; one tier can cover several. Click a section on the map to
-              give it the selected tier.
+              {venue.name}, {template.data.name}: {allSections.length}{' '}
+              {allSections.length === 1 ? 'section' : 'sections'}. Give each
+              open section a tier; one tier can cover several.
             </p>
-            <VenueMapPreview
-              seats={template.data}
-              shape={venue.layout_shape}
-              sectionColors={sectionColors}
-              sectionHints={sectionHints}
-              onSectionSelect={locked ? undefined : handleMapClick}
-              showTable={false}
+            <div
+              role="group"
+              aria-label="Map tool"
+              className="inline-flex w-fit flex-wrap rounded-full bg-muted p-1"
+            >
+              {(
+                [
+                  ['price', 'Set prices'],
+                  ['section', 'Close sections'],
+                  ['seat', 'Close seats'],
+                ] as const
+              ).map(([value, text]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={tool === value}
+                  onClick={() => setTool(value)}
+                  className={cn(
+                    'min-h-11 rounded-full px-4 text-sm font-semibold',
+                    tool === value
+                      ? 'bg-ink text-sand'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+            <p className="text-sm text-muted-foreground">{TOOL_HINT[tool]}</p>
+            <LazyVenueMap
+              layout={template.data.layout}
+              label={`Seat map: ${template.data.name}`}
+              look={look}
+              seatColor={seatColor}
+              pickSeats={tool === 'seat'}
+              onSection={handleMapClick}
+              onSeat={locked ? undefined : toggleSeat}
+              describe={describe}
+              fitKey={template.data.id}
+              className="aspect-[16/10] min-h-[360px]"
             />
             <ul
-              aria-label="Tier colours"
+              aria-label="Key"
               className="flex flex-wrap gap-x-4 gap-y-1 text-sm"
             >
               {draft.tiers.map((tier, index) => (
                 <li key={tier.key} className="flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="size-3 rounded-full border"
-                    style={{ background: tierColor(index) }}
-                  />
+                  <KeyDot color={tierColor(ranks.get(tier.key) ?? 0)} />
                   {tier.name || `Tier ${index + 1}`}
                 </li>
               ))}
+              <li className="flex items-center gap-1.5">
+                <KeyDot className="border-dashed border-flame bg-card" />
+                No price yet
+              </li>
+              <li className="flex items-center gap-1.5">
+                <KeyDot className="bg-sand-raised [background-image:repeating-linear-gradient(45deg,transparent_0_2px,var(--hairline-strong)_2px_4px)]" />
+                Closed for this event
+              </li>
             </ul>
+            <dl className="flex flex-wrap gap-x-8 gap-y-2">
+              <div>
+                <dt className="text-[13px] text-muted-foreground">
+                  Tickets for sale
+                </dt>
+                <dd className="tabular font-display text-2xl">
+                  {forSale.toLocaleString()}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[13px] text-muted-foreground">
+                  Sections closed
+                </dt>
+                <dd className="tabular font-display text-2xl">
+                  {draft.closedSections.length}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[13px] text-muted-foreground">
+                  Single seats closed
+                </dt>
+                <dd className="tabular font-display text-2xl">
+                  {draft.closedSeats.length}
+                </dd>
+              </div>
+            </dl>
             <TierEditor
               currency={currency}
               tiers={draft.tiers}

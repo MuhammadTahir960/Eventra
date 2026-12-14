@@ -1,3 +1,4 @@
+import copy
 from datetime import timedelta
 
 import factory
@@ -7,9 +8,9 @@ from factory.django import DjangoModelFactory
 from apps.categories.factories import CategoryFactory
 from apps.common.constants import Roles
 from apps.users.factories import UserFactory
-from apps.venues.factories import VenueFactory
+from apps.venues.factories import SIMPLE_LAYOUT, VenueFactory
 
-from .models import Event, TicketTier, TierSectionMapping
+from .models import Event, TicketTier
 
 
 class EventFactory(DjangoModelFactory):
@@ -23,7 +24,9 @@ class EventFactory(DjangoModelFactory):
     description = "A great event."
     event_type = Event.EventType.GENERAL
     status = Event.Status.APPROVED
-    is_seated = True
+    layout_snapshot = factory.LazyFunction(
+        lambda: {"name": "Layout", **copy.deepcopy(SIMPLE_LAYOUT)}
+    )
     is_active = True
     start_datetime = factory.LazyFunction(lambda: timezone.now() + timedelta(days=7))
     end_datetime = factory.LazyFunction(
@@ -43,14 +46,5 @@ class TicketTierFactory(DjangoModelFactory):
         model = TicketTier
 
     event = factory.SubFactory(EventFactory)
-    name = "General Admission"
+    name = factory.Sequence(lambda n: f"Tier {n + 1}")
     price = "25.00"
-
-
-class TierSectionMappingFactory(DjangoModelFactory):
-    class Meta:
-        model = TierSectionMapping
-
-    ticket_tier = factory.SubFactory(TicketTierFactory)
-    event = factory.LazyAttribute(lambda obj: obj.ticket_tier.event)
-    section = "Main"

@@ -17,18 +17,23 @@ const VENUE = {
   country: 'GB',
   time_zone: 'Europe/London',
   capacity: 2,
-  layout_shape: 'semicircle',
   photo: null,
 }
-const SEATS = [
-  { id: 's1', section: 'Stalls', row_label: 'A', seat_number: 1 },
-  { id: 's2', section: 'Stalls', row_label: 'A', seat_number: 2 },
+const LAYOUTS = [
+  {
+    id: 'l1',
+    venue: VENUE.id,
+    name: 'Concert',
+    seat_total: 2,
+    created_at: '2026-12-01T10:00:00Z',
+    updated_at: '2026-12-01T10:00:00Z',
+  },
 ]
 
-function serve(url: string, seats: unknown[] = []) {
+function serve(url: string, layouts: unknown[] = []) {
   vi.mocked(apiFetch).mockImplementation(async (path) => {
     if (path === '/venues/') return page([VENUE])
-    if (path === `/venues/${VENUE.id}/seats/`) return seats
+    if (path === `/venues/${VENUE.id}/layouts/`) return layouts
     if (path === '/countries/')
       return [{ code: 'GB', time_zones: ['Europe/London'], currency: 'GBP' }]
     return page([])
@@ -55,16 +60,28 @@ describe('AdminVenuePage', () => {
     expect(screen.getByRole('button', { name: /Seat map/ })).toBeDisabled()
   })
 
-  it('offers to create the seat map of a venue that has none', async () => {
+  it('says a venue without a seat map can’t hold events, and offers one', async () => {
     serve(`/admin/venues/${VENUE.id}?step=seats`)
 
     expect(
-      await screen.findByRole('button', { name: 'Create seat map' }),
+      await screen.findByText(/no seat map yet, so it can’t hold events/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Create and open the editor' }),
     ).toBeInTheDocument()
   })
 
-  it('finishes back on the venue once it has seats', async () => {
-    serve(`/admin/venues/${VENUE.id}?step=seats`, SEATS)
+  it('lists the seat maps, each with its editor', async () => {
+    serve(`/admin/venues/${VENUE.id}?step=seats`, LAYOUTS)
+
+    expect(
+      await screen.findByRole('link', { name: 'Open the editor' }),
+    ).toHaveAttribute('href', `/admin/venues/${VENUE.id}/layouts/l1`)
+    expect(screen.getByText('2 places')).toBeInTheDocument()
+  })
+
+  it('finishes back on the venue', async () => {
+    serve(`/admin/venues/${VENUE.id}?step=seats`, LAYOUTS)
 
     expect(await screen.findByRole('link', { name: 'Done' })).toHaveAttribute(
       'href',

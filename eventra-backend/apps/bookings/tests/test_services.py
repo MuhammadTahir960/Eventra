@@ -39,7 +39,9 @@ def _held_seat_with_hold(user, event=None, price=Decimal("25.00"), group_id=None
     event = event or EventFactory(status="approved")
     group_id = group_id or uuid.uuid4()
     seat = EventSeatFactory(
-        event=event, status=EventSeat.Status.HELD, price_override=price
+        event=event,
+        status=EventSeat.Status.HELD,
+        ticket_tier=TicketTierFactory(event=event, price=price),
     )
     SeatHoldFactory(
         group_id=group_id,
@@ -158,7 +160,9 @@ class TestCreateBookingFromHold:
         group_id = uuid.uuid4()
         for price in (Decimal("25.00"), Decimal("40.00"), Decimal("15.50")):
             seat = EventSeatFactory(
-                event=event, status=EventSeat.Status.HELD, price_override=price
+                event=event,
+                status=EventSeat.Status.HELD,
+                ticket_tier=TicketTierFactory(event=event, price=price),
             )
             SeatHoldFactory(
                 group_id=group_id,

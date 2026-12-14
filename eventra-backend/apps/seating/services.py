@@ -13,6 +13,7 @@ from psycopg import errors as pg_errors
 from apps.common.exceptions import ConflictError, InvalidRequestError
 from apps.events.models import Event
 from apps.tickets.models import Ticket
+from apps.venues.layouts import seat_specs, sections
 
 from .constants import (
     HOLD_DURATION_MINUTES,
@@ -23,11 +24,11 @@ from .models import EventSeat, SeatHold
 from .serializers import serialize_seats_for_ws
 
 
-class NotSeatedEventError(InvalidRequestError):
+class SeatsAlreadyCreatedError(ConflictError):
     pass
 
 
-class AlreadyInstantiatedError(ConflictError):
+class InvalidSeatPlanError(InvalidRequestError):
     pass
 
 
@@ -35,7 +36,7 @@ class UncoveredSectionsError(InvalidRequestError):
     def __init__(self, sections: list[str]):
         self.sections = sections
         super().__init__(
-            "These venue sections have no ticket-tier mapping: " + ", ".join(sections)
+            "Give these sections a tier or close them: " + ", ".join(sections)
         )
 
     def extra(self) -> dict:
@@ -100,41 +101,92 @@ class SeatLockConflictError(ConflictError):
     pass
 
 
-def instantiate_event_seats(event: Event) -> list[EventSeat]:
-    if not event.is_seated:
-        raise NotSeatedEventError("This event does not use assigned seating.")
-    if event.venue_id is None:
-        raise NotSeatedEventError("This event has no venue to instantiate seats from.")
-    if EventSeat.objects.filter(event=event).exists():
-        raise AlreadyInstantiatedError(
-            "Seats have already been instantiated for this event."
+def create_event_seats(
+    event: Event,
+    section_tiers: dict[str, uuid.UUID],
+    closed_sections: frozenset[str] = frozenset(),
+    closed_seats: frozenset[tuple[str, str, int]] = frozenset(),
+) -> list[EventSeat]:
+    if event.has_seats:
+        raise SeatsAlreadyCreatedError(
+            "Seats have already been created for this event."
         )
 
-    venue_sections = set(event.venue.seats.values_list("section", flat=True).distinct())
-    tier_by_section = {
-        mapping.section: mapping.ticket_tier
-        for mapping in event.tier_section_mappings.select_related("ticket_tier")
-    }
-    uncovered = sorted(venue_sections - set(tier_by_section))
-    if uncovered:
+    names = {s["name"] for s in sections(event.layout_snapshot)}
+    closed = set(closed_sections)
+    if unknown := sorted((set(section_tiers) | closed) - names):
+        raise InvalidSeatPlanError(f"This seat map has no section {unknown[0]}.")
+    if both := sorted(set(section_tiers) & closed):
+        raise InvalidSeatPlanError(f"{both[0]} is closed, so it can't have a tier.")
+    if uncovered := sorted(names - set(section_tiers) - closed):
         raise UncoveredSectionsError(uncovered)
+    if not section_tiers:
+        raise InvalidSeatPlanError("Leave at least one section open.")
+    tiers = {
+        tier.id: tier
+        for tier in event.ticket_tiers.filter(id__in=set(section_tiers.values()))
+    }
+    if len(tiers) != len(set(section_tiers.values())):
+        raise InvalidSeatPlanError("Every tier must be one of this event's tiers.")
+    tier_by_section = {name: tiers[tier_id] for name, tier_id in section_tiers.items()}
 
     seats_to_create = [
         EventSeat(
             event=event,
-            seat=seat,
-            ticket_tier=tier_by_section[seat.section],
+            section=section,
+            row_label=row_label,
+            seat_number=seat_number,
+            standing=standing,
+            ticket_tier=tier_by_section[section],
+            status=(
+                EventSeat.Status.CLOSED
+                if (section, row_label, seat_number) in closed_seats
+                else EventSeat.Status.AVAILABLE
+            ),
         )
-        for seat in event.venue.seats.all()
+        for section, row_label, seat_number, standing in seat_specs(
+            event.layout_snapshot, closed
+        )
     ]
+    numbered = {
+        (seat.section, seat.row_label, seat.seat_number)
+        for seat in seats_to_create
+        if not seat.standing
+    }
+    if not closed_seats <= numbered:
+        raise InvalidSeatPlanError(
+            "Some of the seats to close aren't numbered seats in an open section."
+        )
 
     try:
         with transaction.atomic():
-            return EventSeat.objects.bulk_create(seats_to_create)
+            return EventSeat.objects.bulk_create(seats_to_create, batch_size=5000)
     except IntegrityError as exc:
-        raise AlreadyInstantiatedError(
-            "Seats have already been instantiated for this event."
+        raise SeatsAlreadyCreatedError(
+            "Seats have already been created for this event."
         ) from exc
+
+
+class SeatNotClosableError(ConflictError):
+    pass
+
+
+def set_seat_closed(seat: EventSeat, closed: bool) -> EventSeat:
+    with transaction.atomic():
+        seat = EventSeat.objects.select_for_update(of=("self",)).get(pk=seat.pk)
+        wanted = EventSeat.Status.CLOSED if closed else EventSeat.Status.AVAILABLE
+        if seat.status == wanted:
+            return seat
+        if seat.status not in (EventSeat.Status.AVAILABLE, EventSeat.Status.CLOSED):
+            raise SeatNotClosableError(
+                "This seat is held or sold, so it can't be closed."
+            )
+        seat.status = wanted
+        seat.save(update_fields=["status"])
+        transaction.on_commit(
+            lambda: broadcast_seat_update(event=seat.event, seats=[seat]), robust=True
+        )
+    return seat
 
 
 def hold_seats(
@@ -146,8 +198,6 @@ def hold_seats(
         raise EmptySeatSelectionError("seat_ids must not be empty.")
     if len(seat_ids) > MAX_SEATS_PER_HOLD:
         raise TooManySeatsError(len(seat_ids))
-    if not event.is_seated:
-        raise NotSeatedEventError("This event does not use assigned seating.")
     if not event.on_sale:
         raise EventNotHoldableError("Tickets for this event are no longer on sale.")
 
@@ -160,7 +210,7 @@ def hold_seats(
 
             locked_seats = list(
                 EventSeat.objects.select_for_update(nowait=True, of=("self",))
-                .select_related("seat", "ticket_tier")
+                .select_related("ticket_tier")
                 .filter(event=event, id__in=seat_ids)
             )
             found_ids = {seat.id for seat in locked_seats}
@@ -275,7 +325,7 @@ def release_seats(seats) -> None:
                 event=event,
                 seats=list(
                     EventSeat.objects.filter(id__in=seat_ids).select_related(
-                        "seat", "ticket_tier"
+                        "ticket_tier"
                     )
                 ),
             ),
@@ -284,11 +334,16 @@ def release_seats(seats) -> None:
 
 
 def release_expired_holds() -> None:
-    now = timezone.now()
+    _release_holds(expires_at__lt=timezone.now())
+
+
+def release_user_holds(*, user, event: Event) -> None:
+    _release_holds(user=user, event_seat__event=event)
+
+
+def _release_holds(**filters) -> None:
     candidate_seat_ids = list(
-        SeatHold.objects.filter(expires_at__lt=now).values_list(
-            "event_seat_id", flat=True
-        )
+        SeatHold.objects.filter(**filters).values_list("event_seat_id", flat=True)
     )
     if not candidate_seat_ids:
         return
@@ -300,14 +355,14 @@ def release_expired_holds() -> None:
             .select_related("event")
             .order_by("id")
         )
-        expired_holds = list(
+        holds = list(
             SeatHold.objects.select_for_update(of=("self",)).filter(
-                event_seat_id__in=[seat.id for seat in seats], expires_at__lt=now
+                event_seat_id__in=[seat.id for seat in seats], **filters
             )
         )
-        if not expired_holds:
+        if not holds:
             return
 
-        expired_seat_ids = {hold.event_seat_id for hold in expired_holds}
-        SeatHold.objects.filter(id__in=[hold.id for hold in expired_holds]).delete()
-        release_seats([seat for seat in seats if seat.id in expired_seat_ids])
+        held_seat_ids = {hold.event_seat_id for hold in holds}
+        SeatHold.objects.filter(id__in=[hold.id for hold in holds]).delete()
+        release_seats([seat for seat in seats if seat.id in held_seat_ids])

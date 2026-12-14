@@ -20,12 +20,12 @@ from tests.helpers import auth_client, failed_refund, results
 
 from ..factories import UserFactory
 from ..models import User
+from ..serializers import TOKEN_MAX_LENGTH
 from ..services import delete_account
 from ..tokens import generate_password_reset_token, generate_verification_token
 from ..views import AdminUserListView
 
 pytestmark = pytest.mark.django_db
-
 
 # ==================================================
 # POST /auth/register/
@@ -231,18 +231,18 @@ class TestRegister:
 
 
 # ==================================================
-# GET /auth/verify-email/
+# POST /auth/email-verifications/
 # ==================================================
 
 
 class TestVerifyEmail:
-    url = "/auth/verify-email/"
+    url = "/auth/email-verifications/"
 
     def test_valid_token_activates_account(self, api_client):
         user = UserFactory(is_active=False, is_email_verified=False)
         token = generate_verification_token(user.id)
 
-        response = api_client.get(self.url, {"token": token})
+        response = api_client.post(self.url, {"token": token})
 
         assert response.status_code == status.HTTP_200_OK
         user.refresh_from_db()
@@ -251,14 +251,14 @@ class TestVerifyEmail:
 
     @pytest.mark.parametrize("params", [{}, {"token": ""}, {"token": "garbage"}])
     def test_missing_or_invalid_token_returns_400(self, api_client, params):
-        response = api_client.get(self.url, params)
+        response = api_client.post(self.url, params)
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_already_verified_replay_still_returns_200(self, api_client):
         user = UserFactory(is_active=True, is_email_verified=True)
         token = generate_verification_token(user.id)
 
-        response = api_client.get(self.url, {"token": token})
+        response = api_client.post(self.url, {"token": token})
 
         assert response.status_code == status.HTTP_200_OK
         assert response.data["detail"] == "Email already verified."
@@ -267,8 +267,8 @@ class TestVerifyEmail:
         user = UserFactory(is_active=False, is_email_verified=False)
         token = generate_verification_token(user.id)
 
-        first = api_client.get(self.url, {"token": token})
-        second = api_client.get(self.url, {"token": token})
+        first = api_client.post(self.url, {"token": token})
+        second = api_client.post(self.url, {"token": token})
 
         assert first.status_code == status.HTTP_200_OK
         assert second.status_code == status.HTTP_200_OK
@@ -277,8 +277,8 @@ class TestVerifyEmail:
 
     def test_throttled_after_rate_exceeded(self, api_client):
         for _ in range(20):
-            api_client.get(self.url, {"token": "garbage"})
-        response = api_client.get(self.url, {"token": "garbage"})
+            api_client.post(self.url, {"token": "garbage"})
+        response = api_client.post(self.url, {"token": "garbage"})
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
 
 
@@ -634,12 +634,12 @@ class TestPasswordResetConfirm:
 
 
 # ==================================================
-# POST /auth/ws-ticket/
+# POST /auth/ws-tickets/
 # ==================================================
 
 
 class TestWsTicket:
-    url = "/auth/ws-ticket/"
+    url = "/auth/ws-tickets/"
 
     def test_requires_authentication(self, api_client):
         response = api_client.post(self.url)
@@ -938,7 +938,7 @@ def test_an_old_verification_link_does_not_revive_a_deleted_account():
     token = generate_verification_token(user.id)
     delete_account(user, "testpass123")
 
-    response = APIClient().get(f"/auth/verify-email/?token={token}")
+    response = APIClient().post("/auth/email-verifications/", {"token": token})
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     user.refresh_from_db()
@@ -1062,3 +1062,19 @@ class TestOrganizerPayoutDetails:
 
         organizer.payout_account.refresh_from_db()
         assert organizer.payout_account.holder_name == "Deleted user"
+
+
+@pytest.mark.parametrize(
+    ("url", "field", "extra"),
+    [
+        ("/auth/email-verifications/", "token", {}),
+        ("/auth/password-reset/confirm/", "token", {"new_password": "Str0ng-pass!"}),
+        ("/auth/logout/", "refresh", {}),
+        ("/auth/refresh/", "refresh", {}),
+    ],
+)
+def test_an_overlong_token_is_refused_before_it_is_checked(url, field, extra):
+    client = auth_client(UserFactory()) if url == "/auth/logout/" else APIClient()
+    response = client.post(url, {field: "x" * (TOKEN_MAX_LENGTH + 1), **extra})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert field in response.data

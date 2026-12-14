@@ -8,12 +8,11 @@ from django.test import override_settings
 from apps.events.factories import (
     EventFactory,
     TicketTierFactory,
-    TierSectionMappingFactory,
 )
 from apps.events.models import Event
 from apps.users.factories import UserFactory
 from apps.users.services import issue_ws_ticket
-from apps.venues.factories import SeatFactory, VenueFactory
+from apps.venues.factories import SIMPLE_LAYOUT
 
 from ..constants import (
     CLOSE_INVALID_TICKET,
@@ -23,7 +22,7 @@ from ..constants import (
 from ..consumers import SeatConsumer
 from ..models import EventSeat
 from ..routing import websocket_urlpatterns
-from ..services import hold_seats, instantiate_event_seats
+from ..services import create_event_seats, hold_seats
 
 pytestmark = pytest.mark.django_db(transaction=True)
 application = URLRouter(websocket_urlpatterns)
@@ -205,12 +204,10 @@ async def test_group_broadcast_reaches_connected_client():
 
 async def test_initial_state_with_real_seats_serializes_correctly():
     def _setup():
-        venue = VenueFactory()
-        SeatFactory(venue=venue, section="Main", row_label="A", seat_number=1)
-        event = EventFactory(venue=venue, is_seated=True)
+        main = {**SIMPLE_LAYOUT["elements"][0], "rows": [["A", 1]]}
+        event = EventFactory(layout_snapshot={"name": "L", "elements": [main]})
         tier = TicketTierFactory(event=event)
-        TierSectionMappingFactory(event=event, ticket_tier=tier, section="Main")
-        instantiate_event_seats(event)
+        create_event_seats(event, {"Main": tier.id})
         return event
 
     event = await database_sync_to_async(_setup)()
@@ -233,12 +230,10 @@ async def test_initial_state_with_real_seats_serializes_correctly():
 
 async def test_hold_seats_broadcasts_to_connected_clients():
     def _setup():
-        venue = VenueFactory()
-        SeatFactory(venue=venue, section="Main", row_label="A", seat_number=1)
-        event = EventFactory(venue=venue, is_seated=True)
+        main = {**SIMPLE_LAYOUT["elements"][0], "rows": [["A", 1]]}
+        event = EventFactory(layout_snapshot={"name": "L", "elements": [main]})
         tier = TicketTierFactory(event=event)
-        TierSectionMappingFactory(event=event, ticket_tier=tier, section="Main")
-        instantiate_event_seats(event)
+        create_event_seats(event, {"Main": tier.id})
         seat = EventSeat.objects.get(event=event)
         holding_user = UserFactory()
         return event, seat, holding_user

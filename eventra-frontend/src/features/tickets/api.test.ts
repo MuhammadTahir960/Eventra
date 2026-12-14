@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { EventItem } from '@/features/events/types'
-import { canRefundPostponed, canReturnFree } from './api'
+import {
+  canRefundPostponed,
+  canReturnFree,
+  hasEnded,
+  ticketStatus,
+} from './api'
 
 const HOUR = 60 * 60 * 1000
 const start = Date.parse('2026-11-14T14:00:00Z')
@@ -53,4 +58,32 @@ describe('canReturnFree', () => {
       expect(canReturnFree(event(status, null), start - HOUR)).toBe(true)
     },
   )
+})
+
+describe('ticketStatus', () => {
+  const NOW = Date.parse('2026-12-08T12:00:00Z')
+  const ended = {
+    status: 'approved',
+    end_datetime: '2026-12-08T11:00:00Z',
+  } as const
+  const ahead = {
+    status: 'approved',
+    end_datetime: '2026-12-09T11:00:00Z',
+  } as const
+
+  it('counts an event as over once it ends, or once it is completed', () => {
+    expect(hasEnded(ended, NOW)).toBe(true)
+    expect(hasEnded(ahead, NOW)).toBe(false)
+    expect(hasEnded({ ...ahead, status: 'completed' }, NOW)).toBe(true)
+  })
+
+  it('calls a valid ticket for an event that is over "Expired"', () => {
+    const done = {
+      status: 'completed',
+      end_datetime: ended.end_datetime,
+    } as const
+    expect(ticketStatus({ status: 'valid' }, done).label).toBe('Expired')
+    expect(ticketStatus({ status: 'valid' }, undefined).label).toBe('Valid')
+    expect(ticketStatus({ status: 'used' }, done).label).toBe('Used')
+  })
 })

@@ -9,6 +9,7 @@ import {
   validateDraft,
   type EventDraft,
 } from './create-event'
+import { seatKey } from '@/features/seating/map/core'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api-client')>()),
@@ -31,6 +32,8 @@ function makeDraft(overrides: Partial<EventDraft> = {}): EventDraft {
     ],
     maxTickets: '10',
     assignments: { North: 'a', South: 'b' },
+    closedSections: [],
+    closedSeats: [],
     ...overrides,
   }
 }
@@ -266,25 +269,28 @@ describe('submitEvent', () => {
     })
   }
 
-  it('creates the event, tiers, section mappings and seats in order', async () => {
+  it('creates the event, then its tiers, then all its seats at once', async () => {
     happyPath()
     const progress = await submitEvent(
-      { venueId: 'v1', draft: makeDraft() },
+      { venueId: 'v1', layoutId: 'l1', draft: makeDraft() },
       emptyProgress(),
     )
 
     const paths = apiFetchMock.mock.calls.map((call) => call[0])
     expect(paths[0]).toBe('/events/')
     expect(paths.filter((p) => p.endsWith('/ticket-tiers/'))).toHaveLength(2)
-    expect(paths.filter((p) => p.endsWith('/sections/'))).toHaveLength(2)
-    expect(paths.at(-1)).toBe('/events/evt-1/seats/instantiate/')
+    expect(paths).toHaveLength(4)
+    expect(paths.at(-1)).toBe('/events/evt-1/seats/')
     expect(progress.eventStatus).toBe('pending_approval')
-    expect(progress.instantiated).toBe(true)
+    expect(progress.seatsCreated).toBe(true)
   })
 
-  it('sends prices as two-decimal strings and the event as a seated general event', async () => {
+  it('sends prices as two-decimal strings and the event with its seat map', async () => {
     happyPath()
-    await submitEvent({ venueId: 'v1', draft: makeDraft() }, emptyProgress())
+    await submitEvent(
+      { venueId: 'v1', layoutId: 'l1', draft: makeDraft() },
+      emptyProgress(),
+    )
 
     const eventBody = apiFetchMock.mock.calls[0][1]?.body as Record<
       string,
@@ -294,8 +300,9 @@ describe('submitEvent', () => {
       venue: 'v1',
       category: 'cat-1',
       event_type: 'general',
-      is_seated: true,
+      layout: 'l1',
     })
+    expect(eventBody).not.toHaveProperty('closed_sections')
     const tierBodies = apiFetchMock.mock.calls
       .filter((call) => call[0].endsWith('/ticket-tiers/'))
       .map((call) => (call[1]?.body as { price: string } | undefined)?.price)
@@ -307,6 +314,7 @@ describe('submitEvent', () => {
     await submitEvent(
       {
         venueId: 'v1',
+        layoutId: 'l1',
         draft: makeDraft({
           match: { leagueId: '', homeTeamId: 't1', awayTeamId: 't2' },
         }),
@@ -337,7 +345,7 @@ describe('submitEvent', () => {
       return {}
     })
     await expect(
-      submitEvent({ venueId: 'v1', draft }, progress),
+      submitEvent({ venueId: 'v1', layoutId: 'l1', draft }, progress),
     ).rejects.toMatchObject({ name: 'CreateEventError', step: 'tiers' })
     expect(progress.eventId).toBe('evt-1')
     expect(progress.tierIds).toEqual({ a: 'tier-1' })
@@ -347,12 +355,12 @@ describe('submitEvent', () => {
     apiFetchMock.mockImplementation(async (path: string) =>
       path.endsWith('/ticket-tiers/') ? { id: 'tier-2' } : {},
     )
-    await submitEvent({ venueId: 'v1', draft }, progress)
+    await submitEvent({ venueId: 'v1', layoutId: 'l1', draft }, progress)
 
     const paths = apiFetchMock.mock.calls.map((call) => call[0])
     expect(paths).not.toContain('/events/')
     expect(paths.filter((p) => p.endsWith('/ticket-tiers/'))).toHaveLength(1)
-    expect(progress.instantiated).toBe(true)
+    expect(progress.seatsCreated).toBe(true)
   })
 
   it('treats "seats already generated" (409) as success on retry', async () => {
@@ -360,19 +368,39 @@ describe('submitEvent', () => {
     apiFetchMock.mockImplementation(async (path: string) => {
       if (path === '/events/') return { id: 'evt-1', status: 'approved' }
       if (path.endsWith('/ticket-tiers/')) return { id: 't' }
-      if (path.endsWith('/instantiate/'))
-        throw new ApiError(409, 'Already done')
+      if (path.endsWith('/seats/')) throw new ApiError(409, 'Already done')
       return {}
     })
     await expect(
-      submitEvent({ venueId: 'v1', draft: makeDraft() }, progress),
-    ).resolves.toMatchObject({ instantiated: true })
+      submitEvent(
+        { venueId: 'v1', layoutId: 'l1', draft: makeDraft() },
+        progress,
+      ),
+    ).resolves.toMatchObject({ seatsCreated: true })
+  })
+
+  it("sends each section's tier and what's closed with the seats", async () => {
+    happyPath()
+    const draft = makeDraft({
+      assignments: { North: 'a' },
+      closedSections: ['South'],
+      closedSeats: [seatKey('North', 'A', 3)],
+    })
+    await submitEvent({ venueId: 'v1', layoutId: 'l1', draft }, emptyProgress())
+
+    const call = apiFetchMock.mock.calls.find((c) => c[0].endsWith('/seats/'))
+    // happyPath numbers tier ids by call: the event is call 1, tier a call 2
+    expect(call?.[1]?.body).toEqual({
+      section_tiers: { North: 'tier-2' },
+      closed_sections: ['South'],
+      closed_seats: [{ section: 'North', row_label: 'A', seat_number: 3 }],
+    })
   })
 
   it('reports which step failed', async () => {
     apiFetchMock.mockRejectedValueOnce(new ApiError(400, 'Bad dates'))
     const error = await submitEvent(
-      { venueId: 'v1', draft: makeDraft() },
+      { venueId: 'v1', layoutId: 'l1', draft: makeDraft() },
       emptyProgress(),
     ).catch((caught: unknown) => caught)
 

@@ -12,7 +12,6 @@ from apps.seating.factories import EventSeatFactory
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
-from apps.venues.factories import SeatFactory
 from tests.helpers import paid_booking
 
 from ..models import Notification
@@ -90,7 +89,6 @@ class TestSendEventRemindersTask:
         seat = EventSeatFactory(
             event=event,
             ticket_tier=TicketTierFactory(event=event),
-            seat=SeatFactory(venue=event.venue),
         )
         TicketFactory(
             booking=BookingFactory(status="confirmed"),

@@ -38,6 +38,7 @@ import {
 import { usePageTitle } from '@/lib/use-page-title'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { TotalRow } from '@/components/TotalRow'
+import { seatLabel } from '@/features/seating/seat-state'
 
 // Stripe's form drawn in the brand's tokens (it renders in its own iframe,
 // so CSS variables don't reach it and the values are repeated here)
@@ -179,7 +180,7 @@ function OrderSummary({
                 className="flex justify-between gap-4 border-b border-border py-2 text-sm last:border-b-0"
               >
                 <span>
-                  {seat.section}, row {seat.row_label}, seat {seat.seat_number}
+                  {seatLabel(seat)}
                   <span className="block text-[13px] text-muted-foreground">
                     {seat.tier_name}
                   </span>

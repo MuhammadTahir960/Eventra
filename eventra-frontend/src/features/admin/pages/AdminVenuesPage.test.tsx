@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch } from '@/lib/api-client'
+import { ApiError, apiFetch } from '@/lib/api-client'
 import { page, renderPage } from '@/test/render-page'
 import { AdminVenuesPage } from './AdminVenuesPage'
 
@@ -17,14 +17,14 @@ const VENUE = {
   country: 'GB',
   time_zone: 'Europe/London',
   capacity: 168,
-  layout_shape: 'semicircle',
   photo: null,
 }
 
-function serve(venues: unknown[]) {
-  vi.mocked(apiFetch).mockImplementation(async (path) =>
-    path === '/venues/' ? page(venues) : [],
-  )
+function serve(venues: unknown[], trash: () => unknown = () => undefined) {
+  vi.mocked(apiFetch).mockImplementation(async (path, options = {}) => {
+    if (options.method === 'DELETE') return trash()
+    return path === '/venues/' ? page(venues) : []
+  })
   renderPage(<AdminVenuesPage />)
 }
 
@@ -44,6 +44,25 @@ describe('AdminVenuesPage', () => {
       'href',
       `/admin/venues/${VENUE.id}`,
     )
+  })
+
+  it("moves a venue to the trash, and shows the server's reason when it can't", async () => {
+    const reason =
+      "This venue has 2 events that haven't finished, so it can't go to the trash yet."
+    serve([VENUE], () => {
+      throw new ApiError(409, reason, { detail: reason })
+    })
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'The Lantern Theatre' }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }))
+    const dialog = within(await screen.findByRole('alertdialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Move to trash' }))
+
+    expect(await dialog.findByText(reason)).toBeInTheDocument()
+    expect(apiFetch).toHaveBeenCalledWith(`/venues/${VENUE.id}/`, {
+      method: 'DELETE',
+    })
   })
 
   it('says when there are no venues', async () => {

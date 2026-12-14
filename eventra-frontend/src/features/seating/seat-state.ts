@@ -1,6 +1,11 @@
-import type { EventSeat, SeatSocketMessage, SeatStatus } from './types'
+import type {
+  EventSeat,
+  SeatMapData,
+  SeatSocketMessage,
+  SeatStatus,
+} from './types'
 
-const STATUSES: readonly string[] = ['available', 'held', 'booked']
+const STATUSES: readonly string[] = ['available', 'held', 'booked', 'closed']
 
 function isSeat(value: unknown): value is EventSeat {
   if (typeof value !== 'object' || value === null) return false
@@ -10,6 +15,7 @@ function isSeat(value: unknown): value is EventSeat {
     typeof seat.section === 'string' &&
     typeof seat.row_label === 'string' &&
     typeof seat.seat_number === 'number' &&
+    typeof seat.standing === 'boolean' &&
     typeof seat.status === 'string' &&
     STATUSES.includes(seat.status)
   )
@@ -38,17 +44,19 @@ export function parseSeatMessage(raw: string): SeatSocketMessage | null {
 
 // A full snapshot replaces everything (also what a reconnect sends);
 // an update changes only the seats it names.
+// The layout only comes over REST, so without it a message waits for that load.
 export function applySeatMessage(
-  current: EventSeat[] | undefined,
+  current: SeatMapData | undefined,
   message: SeatSocketMessage,
-): EventSeat[] | undefined {
-  if (message.type === 'initial_state') return message.seats
-  // An update without a base map means the REST load hasn't landed yet;
-  // it will fetch the current state itself.
+): SeatMapData | undefined {
   if (!current) return current
-
+  if (message.type === 'initial_state')
+    return { ...current, seats: message.seats }
   const changes = new Map(message.seats.map((seat) => [seat.id, seat]))
-  return current.map((seat) => changes.get(seat.id) ?? seat)
+  return {
+    ...current,
+    seats: current.seats.map((seat) => changes.get(seat.id) ?? seat),
+  }
 }
 
 // Seats from `selected` that someone else has taken in the meantime
@@ -58,11 +66,24 @@ export function takenFromSelection(
   selected: ReadonlySet<string>,
   ownHold: ReadonlySet<string> = new Set(),
 ): EventSeat[] {
-  const unavailable: SeatStatus[] = ['held', 'booked']
+  const unavailable: SeatStatus[] = ['held', 'booked', 'closed']
   return seats.filter(
     (seat) =>
       selected.has(seat.id) &&
       !ownHold.has(seat.id) &&
       unavailable.includes(seat.status),
   )
+}
+
+// How a place reads on tickets and lists, as the backend's EventSeat.label:
+// "Pit" for a standing spot, "T5, seat 2" at a table, else section, row, seat
+export function seatLabel(seat: {
+  section: string
+  row_label: string
+  seat_number: number
+  standing: boolean
+}): string {
+  if (seat.standing) return seat.section
+  if (!seat.row_label) return `${seat.section}, seat ${seat.seat_number}`
+  return `${seat.section}, row ${seat.row_label}, seat ${seat.seat_number}`
 }

@@ -4,6 +4,7 @@ import { formatDate, formatMoney } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { EventSeat } from '@/features/seating/types'
 import { SwapLabel } from '@/components/SwapLabel'
+import { seatLabel } from '@/features/seating/seat-state'
 
 export type PrinterStage = 'processing' | 'printing' | 'complete'
 
@@ -134,7 +135,7 @@ export function ReceiptPrinter({
             {seats.map((seat) => (
               <Row
                 key={seat.id}
-                label={`${seat.section} ${seat.row_label}${seat.seat_number}`}
+                label={seatLabel(seat)}
                 value={formatMoney(seat.price, currency)}
               />
             ))}

@@ -29,7 +29,8 @@ export interface EventItem {
   tickets_held?: number | null
   sent_back_at?: string | null
   door_opens_at?: string
-  is_seated: boolean
+  // The name of the venue seat map the event copied
+  layout_name: string | null
   max_tickets_per_buyer: number
   // Instants (UTC). Shown, and written, as the wall-clock time in `time_zone`
   start_datetime: string

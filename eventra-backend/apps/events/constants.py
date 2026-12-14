@@ -12,13 +12,24 @@ SCHEDULABLE_STATUSES = (Event.Status.APPROVED, Event.Status.PENDING_APPROVAL)
 
 EVENT_RELATED = ("venue", "category", "organizer", "league", "home_team", "away_team")
 
+FIXED_ONCE_SEATED = ("event_type", "league", "home_team", "away_team", "payee_partner")
+
 SENSITIVE_EVENT_FIELDS = frozenset(
-    {"title", "venue", "category", "start_datetime", "end_datetime"}
+    {
+        "title",
+        "venue",
+        "layout_snapshot",
+        "category",
+        "start_datetime",
+        "end_datetime",
+    }
 )
 
 COMPLETE_PAST_EVENTS_BUFFER_HOURS = 2
 
 MAX_EVENT_LENGTH_DAYS = 14
+
+MAX_TICKET_TIERS = 8
 
 MAX_EVENT_LEAD_DAYS = 730
 

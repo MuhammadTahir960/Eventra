@@ -93,6 +93,19 @@
   --ember-deeper: #b23a1a;
   --ember-wash: #fdf0eb;
 
+  /* Ticket tiers on every seat map, dearest first ("muted jewel", chosen
+     2026-12-07; order in lib/tier-colors.ts). Dusty enough to sit on sand, at
+     least 3:1 on the map, and far from flame (your seats) and ink tint (on
+     hold). Eight: the most tiers an event can have. */
+  --tier-rose-wine: #9b3f55;
+  --tier-cobalt: #34559c;
+  --tier-jade: #1f7a64;
+  --tier-saffron: #a0740c;
+  --tier-aubergine: #5a3a75;
+  --tier-petrol: #2b6a80;
+  --tier-olive: #6a7424;
+  --tier-mauve: #87607a;
+
   /* Brand book: 60% sand, 30% ink, 10% flame. Flame never carries text on sand
      (2.8:1); flame-text (5.1:1 on sand) does. Ink on flame is 5.9:1, flame on ink 5.9:1. */
   --sand: #f3eee3;
@@ -400,4 +413,42 @@
 }
 .receipt-feed {
   animation: receipt-feed 1750ms steps(20, end) both;
+}
+
+/* Venue seat map (features/seating/map): Leaflet draws into it */
+.venue-map .leaflet-container {
+  background: transparent;
+  font: inherit;
+}
+.venue-map .leaflet-tooltip.venue-map-label {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  /* A sand halo, so a name stays readable on top of seats */
+  text-shadow:
+    0 0 3px var(--background),
+    0 0 3px var(--background),
+    0 0 6px var(--background);
+}
+.venue-map .leaflet-tooltip.venue-map-label::before {
+  display: none;
+}
+.venue-map .venue-map-handle {
+  border-radius: 999px;
+  background: var(--foreground);
+  border: 3px solid var(--background);
+  box-shadow: var(--card-shadow);
+  cursor: grab;
+}
+.venue-map .leaflet-bar a {
+  width: 44px;
+  height: 44px;
+  line-height: 44px;
+  background: var(--card);
+  color: var(--foreground);
 }
