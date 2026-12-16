@@ -62,9 +62,7 @@ export interface Booking {
 }
 
 // Messages sent over /ws/seats/{slug}/ (read-only for the client)
-export type SeatSocketMessage =
-  | { type: 'initial_state'; seats: EventSeat[] }
-  | { type: 'seat_update'; seats: EventSeat[] }
+export type SeatSocketMessage = { type: 'seat_update'; seats: EventSeat[] }
 
 // Limits enforced by the backend (apps/seating/constants.py)
 export const MAX_SEATS_PER_HOLD = 10

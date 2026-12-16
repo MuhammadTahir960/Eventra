@@ -1,9 +1,4 @@
-import type {
-  EventSeat,
-  SeatMapData,
-  SeatSocketMessage,
-  SeatStatus,
-} from './types'
+import type { EventSeat, SeatMapData, SeatSocketMessage } from './types'
 
 const STATUSES: readonly string[] = ['available', 'held', 'booked', 'closed']
 
@@ -33,7 +28,7 @@ export function parseSeatMessage(raw: string): SeatSocketMessage | null {
   const message = data as Record<string, unknown>
 
   if (
-    (message.type === 'initial_state' || message.type === 'seat_update') &&
+    message.type === 'seat_update' &&
     Array.isArray(message.seats) &&
     message.seats.every(isSeat)
   ) {
@@ -42,16 +37,13 @@ export function parseSeatMessage(raw: string): SeatSocketMessage | null {
   return null
 }
 
-// A full snapshot replaces everything (also what a reconnect sends);
-// an update changes only the seats it names.
-// The layout only comes over REST, so without it a message waits for that load.
+// An update changes only the seats it names. The seats come over REST, so
+// without them an update waits for that load.
 export function applySeatMessage(
   current: SeatMapData | undefined,
   message: SeatSocketMessage,
 ): SeatMapData | undefined {
   if (!current) return current
-  if (message.type === 'initial_state')
-    return { ...current, seats: message.seats }
   const changes = new Map(message.seats.map((seat) => [seat.id, seat]))
   return {
     ...current,
@@ -59,20 +51,13 @@ export function applySeatMessage(
   }
 }
 
-// Seats from `selected` that someone else has taken in the meantime
-// `ownHold`: seats this tab is holding, so their "held" update is not a loss
-export function takenFromSelection(
+// Places in the buyer's cart that are no longer held for them: the hold ran
+// out and was released, or the seat was sold or closed since
+export function lostHolds(
   seats: EventSeat[],
-  selected: ReadonlySet<string>,
-  ownHold: ReadonlySet<string> = new Set(),
+  mine: ReadonlySet<string>,
 ): EventSeat[] {
-  const unavailable: SeatStatus[] = ['held', 'booked', 'closed']
-  return seats.filter(
-    (seat) =>
-      selected.has(seat.id) &&
-      !ownHold.has(seat.id) &&
-      unavailable.includes(seat.status),
-  )
+  return seats.filter((seat) => mine.has(seat.id) && seat.status !== 'held')
 }
 
 // How a place reads on tickets and lists, as the backend's EventSeat.label:

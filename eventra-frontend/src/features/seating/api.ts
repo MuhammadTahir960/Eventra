@@ -50,16 +50,27 @@ export const seatingApi = {
   deleteLayout: (venueId: string, layoutId: string) =>
     apiFetch<void>(layoutsUrl(venueId, layoutId), { method: 'DELETE' }),
 
-  // Reserves seats for 5 minutes. 409 means some were taken (the body names
-  // them in `seat_ids`); 400 means a bad request such as more than 10 seats.
-  holdSeats: (eventId: string, seatIds: string[]) =>
+  // Holds places as they're picked: numbered seats by id, or a number of
+  // standing places the server picks. Every hold on the event joins one group
+  // that ends 5 minutes after the first. 409 means some were taken (`seat_ids`
+  // names them) or too few standing places are left.
+  holdSeats: (
+    eventId: string,
+    places: { seat_ids: string[] } | { section: string; quantity: number },
+  ) =>
     apiFetch<HoldResponse>(`/events/${eventId}/seat-holds/`, {
       method: 'POST',
-      body: { seat_ids: seatIds },
+      body: places,
     }),
 
-  // Turns a hold into a pending booking. Safe to repeat with the same hold id:
-  // the backend returns the existing booking instead of creating another.
+  // Lets go of one held seat or standing place
+  releaseSeat: (eventId: string, seatId: string) =>
+    apiFetch<void>(`/events/${eventId}/seat-holds/${seatId}/`, {
+      method: 'DELETE',
+    }),
+
+  // Turns the held group into a pending booking. Safe to repeat with the same
+  // hold id: the backend returns the existing booking instead of another.
   createBooking: (holdId: string) =>
     apiFetch<Booking>('/bookings/', {
       method: 'POST',

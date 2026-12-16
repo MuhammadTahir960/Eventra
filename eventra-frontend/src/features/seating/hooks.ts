@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { WS_BASE_URL } from '@/lib/config'
 import { isUuid } from '@/lib/ids'
 import { seatingApi } from './api'
 import { applySeatMessage, parseSeatMessage } from './seat-state'
 import { decideReconnect, reconnectDelay } from './socket-policy'
-import type { SeatMapData } from './types'
+import type { EventSeat, SeatMapData, SeatSocketMessage } from './types'
 
 // A venue's seat maps (organizer or admin login). Plain lists, not paginated.
 export function useVenueLayouts(venueId: string | undefined) {
@@ -39,27 +39,57 @@ export type ConnectionState =
 const MAX_FAILED_ATTEMPTS = 6
 const POLL_INTERVAL_MS = 15_000
 
-// An event's seat map: loaded over REST, then kept live over the WebSocket.
-// Every socket message is written into the query cache, so the page just
-// reads `seats` and re-renders. If the socket can't connect, the map falls
-// back to refreshing every 15 seconds.
+// An event's seat map: the WebSocket opens first, then the seats load over
+// REST, so no change falls between the two (the socket sends no snapshot: a
+// stadium is past its 1 MB message limit). Every socket message is written
+// into the query cache, so the page just reads `seats` and re-renders. If the
+// socket can't connect, the map falls back to refreshing every 15 seconds.
 export function useLiveSeats(
   eventId: string | undefined,
   slug: string | undefined,
 ) {
   const queryClient = useQueryClient()
-  const [connection, setConnection] = useState<ConnectionState>('connecting')
+  // Kept with the event it belongs to, so another event starts as connecting
+  const [socketState, setSocketState] = useState<{
+    eventId: string | undefined
+    connection: ConnectionState
+  }>({ eventId, connection: 'connecting' })
+  const connection =
+    socketState.eventId === eventId ? socketState.connection : 'connecting'
   const queryKey = ['seats', eventId]
+  // Socket updates that arrive while the seats load, replayed onto the loaded
+  // seats in order (each carries a seat's whole state); null when no load runs
+  const arrivedDuringLoad = useRef<SeatSocketMessage[] | null>(null)
 
   const seats = useQuery({
     queryKey,
-    queryFn: ({ signal }) => seatingApi.getSeats(eventId ?? '', signal),
-    enabled: isUuid(eventId),
+    queryFn: async ({ signal }) => {
+      arrivedDuringLoad.current = []
+      let data = await seatingApi.getSeats(eventId ?? '', signal)
+      for (const message of arrivedDuringLoad.current)
+        data = applySeatMessage(data, message) ?? data
+      arrivedDuringLoad.current = null
+      return data
+    },
+    enabled: isUuid(eventId) && connection !== 'connecting',
     refetchInterval: connection === 'polling' ? POLL_INTERVAL_MS : false,
     // While the socket is live it keeps the cache current, so returning to
     // the tab mustn't download every seat again
     ...(connection === 'live' && { staleTime: Infinity }),
   })
+
+  // Writes changed seats into the map, as the socket does; also kept for the
+  // replay if a load is running. The page uses it for its own holds' answers.
+  const update = useCallback(
+    (changed: EventSeat[]) => {
+      const message: SeatSocketMessage = { type: 'seat_update', seats: changed }
+      arrivedDuringLoad.current?.push(message)
+      queryClient.setQueryData<SeatMapData>(['seats', eventId], (current) =>
+        applySeatMessage(current, message),
+      )
+    },
+    [queryClient, eventId],
+  )
 
   useEffect(() => {
     if (!slug || !isUuid(eventId)) return
@@ -69,6 +99,8 @@ export function useLiveSeats(
     let socket: WebSocket | null = null
     let timer: ReturnType<typeof setTimeout> | undefined
     let failedAttempts = 0
+    const setConnection = (next: ConnectionState) =>
+      setSocketState({ eventId, connection: next })
 
     function scheduleRetry(action: 'retry' | 'slow') {
       failedAttempts += 1
@@ -105,15 +137,12 @@ export function useLiveSeats(
       ws.onopen = () => {
         failedAttempts = 0
         setConnection('live')
+        void queryClient.invalidateQueries({ queryKey: key })
       }
       ws.onmessage = (event: MessageEvent) => {
         if (typeof event.data !== 'string') return
         const message = parseSeatMessage(event.data)
-        if (message) {
-          queryClient.setQueryData<SeatMapData>(key, (current) =>
-            applySeatMessage(current, message),
-          )
-        }
+        if (message) update(message.seats)
       }
       ws.onclose = (event: CloseEvent) => {
         if (cancelled) return
@@ -132,7 +161,7 @@ export function useLiveSeats(
       clearTimeout(timer)
       socket?.close()
     }
-  }, [eventId, slug, queryClient])
+  }, [eventId, slug, queryClient, update])
 
-  return { seats, connection }
+  return { seats, connection, update }
 }
