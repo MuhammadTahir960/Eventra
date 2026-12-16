@@ -44,7 +44,7 @@ async def _close_code(event_slug, ticket):
     return frame["code"]
 
 
-async def test_valid_ticket_is_accepted_and_sends_initial_state():
+async def test_valid_ticket_is_accepted_and_sends_no_snapshot():
     user = await database_sync_to_async(UserFactory)()
     event = await database_sync_to_async(EventFactory)()
     ticket, _ = await database_sync_to_async(issue_ws_ticket)(user)
@@ -52,8 +52,7 @@ async def test_valid_ticket_is_accepted_and_sends_initial_state():
     communicator, connected, _ = await _connect(event.slug, ticket)
     assert connected
 
-    message = await communicator.receive_json_from()
-    assert message == {"type": "initial_state", "seats": []}
+    assert await communicator.receive_nothing()
 
     await communicator.disconnect()
 
@@ -144,7 +143,6 @@ async def test_client_sent_message_closes_connection():
 
     communicator, connected, _ = await _connect(event.slug, ticket)
     assert connected
-    await communicator.receive_json_from()
 
     await communicator.send_json_to({"type": "hold_seat", "seat_id": "whatever"})
 
@@ -160,7 +158,6 @@ async def test_binary_frame_closes_connection_instead_of_crashing():
 
     communicator, connected, _ = await _connect(event.slug, ticket)
     assert connected
-    await communicator.receive_json_from()
 
     await communicator.send_to(bytes_data=b"\x00\x01")
 
@@ -185,7 +182,6 @@ async def test_group_broadcast_reaches_connected_client():
 
     communicator, connected, _ = await _connect(event.slug, ticket)
     assert connected
-    await communicator.receive_json_from()
 
     channel_layer = get_channel_layer()
     await channel_layer.group_send(
@@ -198,32 +194,6 @@ async def test_group_broadcast_reaches_connected_client():
         "type": "seat_update",
         "seats": [{"id": "fake", "status": "held"}],
     }
-
-    await communicator.disconnect()
-
-
-async def test_initial_state_with_real_seats_serializes_correctly():
-    def _setup():
-        main = {**SIMPLE_LAYOUT["elements"][0], "rows": [["A", 1]]}
-        event = EventFactory(layout_snapshot={"name": "L", "elements": [main]})
-        tier = TicketTierFactory(event=event)
-        create_event_seats(event, {"Main": tier.id})
-        return event
-
-    event = await database_sync_to_async(_setup)()
-    user = await database_sync_to_async(UserFactory)()
-    ticket, _ = await database_sync_to_async(issue_ws_ticket)(user)
-
-    communicator, connected, _ = await _connect(event.slug, ticket)
-    assert connected
-
-    message = await communicator.receive_json_from()
-    assert message["type"] == "initial_state"
-    assert len(message["seats"]) == 1
-    seat_payload = message["seats"][0]
-    assert isinstance(seat_payload["id"], str)
-    assert seat_payload["status"] == "available"
-    assert seat_payload["section"] == "Main"
 
     await communicator.disconnect()
 
@@ -244,7 +214,6 @@ async def test_hold_seats_broadcasts_to_connected_clients():
 
     communicator, connected, _ = await _connect(event.slug, ticket)
     assert connected
-    await communicator.receive_json_from()
 
     await database_sync_to_async(hold_seats)(
         event=event, seat_ids=[seat.id], user=holding_user
@@ -255,6 +224,7 @@ async def test_hold_seats_broadcasts_to_connected_clients():
     assert len(message["seats"]) == 1
     assert message["seats"][0]["id"] == str(seat.id)
     assert message["seats"][0]["status"] == "held"
+    assert message["seats"][0]["section"] == "Main"
 
     await communicator.disconnect()
 
