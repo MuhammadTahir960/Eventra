@@ -4,8 +4,10 @@ import { LoadingBlock } from '@/components/LoadingBlock'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useAuth } from '@/features/auth/auth-store'
 import { EventNotFound } from '@/features/events/components/EventNotFound'
 import { useEvent } from '@/features/events/hooks'
+import { ownsEvent } from '@/features/events/status'
 import { ApiError, errorMessage } from '@/lib/api-client'
 import { TIME_OF_DAY } from '@/lib/constants'
 import { formatDate } from '@/lib/format'
@@ -93,9 +95,14 @@ function Outcome({ result, onNext }: { result: Result; onNext: () => void }) {
 export function DoorPage() {
   const { id } = useParams()
   const event = useEvent(id)
+  const user = useAuth().user
   usePageTitle(event.data ? `Door: ${event.data.title}` : 'Door')
+  // Public events load for anyone; an organizer's door is for their own
+  const othersEvent =
+    user?.role === 'organizer' && event.data && !ownsEvent(event.data, user)
   const checkIn = useCheckIn(id ?? '')
-  const sales = useEventSales(id, true)
+  // Asked for only once the event shows it's theirs: the server refuses others'
+  const sales = useEventSales(event.data && !othersEvent ? id : undefined, true)
   const [code, setCode] = useState('')
   const [result, setResult] = useState<Result | null>(null)
   const [recent, setRecent] = useState<Result[]>([])
@@ -109,7 +116,8 @@ export function DoorPage() {
 
   if (
     !isUuid(id) ||
-    (event.error instanceof ApiError && event.error.status === 404)
+    (event.error instanceof ApiError && event.error.status === 404) ||
+    othersEvent
   ) {
     return <EventNotFound />
   }

@@ -15,6 +15,14 @@ export const EVENT_STATUS: Record<
 // Over one way or another (cancelled or completed): can't be edited, can be moved to the trash
 export const TERMINAL: EventStatus[] = ['cancelled', 'completed']
 
+// The signed-in user organizes this event (the server's owner-only rules)
+export function ownsEvent(
+  event: Pick<EventItem, 'organizer'>,
+  user: { id: string } | null | undefined,
+): boolean {
+  return Boolean(user) && event.organizer === user?.id
+}
+
 export type BookingBlocker = 'not_on_sale' | 'started'
 
 // Why seats can't be picked for this event, or null if they can.

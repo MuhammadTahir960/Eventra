@@ -13,7 +13,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { useCategories } from '@/features/catalog/hooks'
 import { useEvent, useTicketTiers } from '@/features/events/hooks'
-import { EVENT_STATUS } from '@/features/events/status'
+import { EVENT_STATUS, ownsEvent } from '@/features/events/status'
 import type { EventItem } from '@/features/events/types'
 import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
 import {
@@ -570,10 +570,13 @@ function EditForm({ event }: { event: EventItem }) {
 export function EditEventPage() {
   const { id } = useParams()
   const event = useEvent(id)
+  const user = useAuth().user
   const [tab, setTab] = useState<'details' | 'seats'>('details')
   usePageTitle(event.data ? `Edit: ${event.data.title}` : 'Edit event')
 
-  if (!isUuid(id) || event.isError) {
+  // Public events load for anyone, but only their organizer edits them
+  const othersEvent = user && event.data && !ownsEvent(event.data, user)
+  if (!isUuid(id) || event.isError || othersEvent) {
     return (
       <Notice tone="error">
         {errorMessage(event.error, 'This event could not be found.')}
