@@ -18,8 +18,7 @@ import { TicketStub } from '@/components/TicketStub'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { ApiError, errorMessage } from '@/lib/api-client'
-import { formatDate, formatMoney } from '@/lib/format'
-import { TIME_OF_DAY } from '@/lib/constants'
+import { formatMoney } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
 import { ReceiptPrinter, type PrinterStage } from '../components/ReceiptPrinter'
 import {
@@ -29,12 +28,11 @@ import {
 } from '../api'
 import {
   CONFIRM_GIVE_UP_MS,
-  formatCountdown,
   useBooking,
   useCheckout,
   useHasPassed,
-  useTimeLeft,
 } from '../hooks'
+import { HeldUntil } from '../components/HeldUntil'
 import { usePageTitle } from '@/lib/use-page-title'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { TotalRow } from '@/components/TotalRow'
@@ -203,11 +201,6 @@ function OrderSummary({
       </div>
     </TicketStub>
   )
-}
-
-// The only part of the page that changes every second
-function Countdown({ deadline }: { deadline: Date }) {
-  return <>{formatCountdown(useTimeLeft(deadline))}</>
 }
 
 export function CheckoutPage() {
@@ -383,17 +376,7 @@ export function CheckoutPage() {
             />
           ) : (
             <>
-              {deadline && (
-                <p role="timer" aria-live="off" className="text-[15px]">
-                  Seats held until{' '}
-                  <strong className="tabular font-semibold">
-                    {formatDate(deadline.toISOString(), TIME_OF_DAY)}
-                  </strong>{' '}
-                  <span className="tabular text-muted-foreground">
-                    (<Countdown deadline={deadline} /> left)
-                  </span>
-                </p>
-              )}
+              {deadline && <HeldUntil deadline={deadline} />}
               {Number(order.total_amount) > 0 && <TestCardHint />}
               {checkout.isPending ? (
                 <LoadingBlock label="Loading payment form" className="h-64" />
