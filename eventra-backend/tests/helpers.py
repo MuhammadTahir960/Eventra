@@ -228,6 +228,27 @@ def seat_up(event, closed_sections=()):
     )
 
 
+def standing_event(capacity=3):
+    event = EventFactory(
+        status=Event.Status.APPROVED,
+        layout_snapshot={
+            "name": "Club",
+            "elements": [
+                {
+                    "id": "p",
+                    "kind": "standing",
+                    "name": "Pit",
+                    "capacity": capacity,
+                    "points": [[0, 0], [9, 0], [9, 9]],
+                }
+            ],
+        },
+    )
+    TicketTierFactory(event=event)
+    seat_up(event)
+    return event
+
+
 def add_sections(event, *names):
     elements = event.layout_snapshot["elements"]
     for name in names:

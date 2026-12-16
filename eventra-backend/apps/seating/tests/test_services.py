@@ -11,6 +11,7 @@ from rest_framework.test import APIClient
 
 from apps.bookings.factories import BookingFactory
 from apps.bookings.models import Booking
+from apps.bookings.services import create_booking_from_hold
 from apps.events.factories import (
     EventFactory,
     TicketTierFactory,
@@ -20,7 +21,7 @@ from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
 from apps.venues.factories import SIMPLE_LAYOUT
-from tests.helpers import auth_client, race, seat_up
+from tests.helpers import auth_client, race, seat_up, standing_event
 
 from ..constants import MAX_ACTIVE_SEATS_PER_USER
 from ..factories import EventSeatFactory, SeatHoldFactory
@@ -30,6 +31,7 @@ from ..services import (
     EmptySeatSelectionError,
     EventNotHoldableError,
     InvalidSeatPlanError,
+    NotEnoughStandingSpotsError,
     SeatLockConflictError,
     SeatsAlreadyCreatedError,
     SeatsNotFoundError,
@@ -38,9 +40,12 @@ from ..services import (
     TooManyActiveSeatsError,
     TooManySeatsError,
     UncoveredSectionsError,
+    UnknownStandingAreaError,
     create_event_seats,
     hold_seats,
+    hold_standing_spots,
     release_expired_holds,
+    release_user_holds,
 )
 
 pytestmark = pytest.mark.django_db
@@ -305,6 +310,117 @@ def test_hold_seats_re_hold_by_same_user_refreshes_instead_of_conflicting():
     assert SeatHold.objects.get(event_seat=seat).group_id == second_group_id
     seat.refresh_from_db()
     assert seat.status == EventSeat.Status.HELD
+
+
+def test_holds_made_one_click_at_a_time_share_a_group_and_its_expiry():
+    event = _approved_event_with_a_tier()
+    seat_up(event)
+    first, second = EventSeat.objects.filter(event=event)
+    user = UserFactory(role="attendee")
+
+    group_id, expires_at, _ = hold_seats(event=event, seat_ids=[first.id], user=user)
+    again_group, again_expiry, _ = hold_seats(
+        event=event, seat_ids=[second.id], user=user
+    )
+
+    assert (again_group, again_expiry) == (group_id, expires_at)
+    booking, _ = create_booking_from_hold(group_id, user)
+    assert {t.event_seat_id for t in booking.tickets.all()} == {first.id, second.id}
+
+
+def test_another_buyer_or_event_starts_its_own_group():
+    event = _approved_event_with_a_tier()
+    seat_up(event)
+    first, second = EventSeat.objects.filter(event=event)
+    other_event = _approved_event_with_a_tier()
+    seat_up(other_event)
+    user = UserFactory(role="attendee")
+
+    group_id, _, _ = hold_seats(event=event, seat_ids=[first.id], user=user)
+    other_buyer_group, _, _ = hold_seats(
+        event=event, seat_ids=[second.id], user=UserFactory(role="attendee")
+    )
+    other_event_group, _, _ = hold_seats(
+        event=other_event,
+        seat_ids=[EventSeat.objects.filter(event=other_event).first().id],
+        user=user,
+    )
+
+    assert len({group_id, other_buyer_group, other_event_group}) == 3
+
+
+def test_the_server_picks_free_standing_spots():
+    event = standing_event()
+    user = UserFactory(role="attendee")
+    taken = EventSeat.objects.filter(event=event).order_by("seat_number").first()
+    hold_seats(event=event, seat_ids=[taken.id], user=UserFactory(role="attendee"))
+
+    _, _, held = hold_standing_spots(event=event, section="Pit", quantity=2, user=user)
+
+    assert len(held) == 2
+    assert taken.id not in {seat.id for seat in held}
+    assert all(seat.standing and seat.status == "held" for seat in held)
+
+
+def test_asking_for_more_standing_spots_than_are_left_holds_none():
+    event = standing_event()
+
+    with pytest.raises(NotEnoughStandingSpotsError, match="Only 3 places left in Pit"):
+        hold_standing_spots(
+            event=event, section="Pit", quantity=4, user=UserFactory(role="attendee")
+        )
+    assert not SeatHold.objects.filter(event_seat__event=event).exists()
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Stage", "pit", "<img src=x onerror=alert(1)>", "Pit' OR '1'='1", "Pit\x00"],
+)
+def test_a_standing_quantity_only_names_this_events_standing_areas(name):
+    event = standing_event()
+
+    with pytest.raises(UnknownStandingAreaError) as caught:
+        hold_standing_spots(
+            event=event, section=name, quantity=1, user=UserFactory(role="attendee")
+        )
+    assert name not in str(caught.value)
+    assert not SeatHold.objects.filter(event_seat__event=event).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_buyers_at_once_never_get_the_same_standing_spot():
+    event = standing_event(capacity=4)
+    users = [UserFactory(role="attendee") for _ in range(2)]
+
+    outcomes = race(
+        *(
+            lambda user=user: hold_standing_spots(
+                event=event, section="Pit", quantity=2, user=user
+            )
+            for user in users
+        )
+    )
+
+    held = [seat.id for _, _, seats in outcomes for seat in seats]
+    assert len(held) == len(set(held)) == 4
+
+
+def test_releasing_one_held_seat_keeps_the_rest_and_other_buyers_holds():
+    event = _approved_event_with_a_tier()
+    seat_up(event)
+    first, second = EventSeat.objects.filter(event=event)
+    user, other = UserFactory(role="attendee"), UserFactory(role="attendee")
+    hold_seats(event=event, seat_ids=[first.id], user=user)
+    hold_seats(event=event, seat_ids=[second.id], user=other)
+
+    release_user_holds(user=user, event=event, seat_id=second.id)
+    release_user_holds(user=user, event=event, seat_id=first.id)
+
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert first.status == EventSeat.Status.AVAILABLE
+    assert second.status == EventSeat.Status.HELD
+    assert SeatHold.objects.get(event_seat=second).user == other
 
 
 def test_hold_seats_rejects_booked_seat():

@@ -4,6 +4,7 @@ from datetime import timedelta
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Q
 from django.template.defaultfilters import pluralize
@@ -21,7 +22,7 @@ from .constants import (
     MAX_SEATS_PER_HOLD,
 )
 from .models import EventSeat, SeatHold
-from .serializers import serialize_seats_for_ws
+from .serializers import seats_json
 
 
 class SeatsAlreadyCreatedError(ConflictError):
@@ -101,6 +102,14 @@ class SeatLockConflictError(ConflictError):
     pass
 
 
+class NotEnoughStandingSpotsError(ConflictError):
+    pass
+
+
+class UnknownStandingAreaError(InvalidRequestError):
+    pass
+
+
 def create_event_seats(
     event: Event,
     section_tiers: dict[str, uuid.UUID],
@@ -160,11 +169,13 @@ def create_event_seats(
 
     try:
         with transaction.atomic():
-            return EventSeat.objects.bulk_create(seats_to_create, batch_size=5000)
+            created = EventSeat.objects.bulk_create(seats_to_create, batch_size=5000)
     except IntegrityError as exc:
         raise SeatsAlreadyCreatedError(
             "Seats have already been created for this event."
         ) from exc
+    transaction.on_commit(lambda: seats_changed(event.id))
+    return created
 
 
 class SeatNotClosableError(ConflictError):
@@ -207,6 +218,15 @@ def hold_seats(
     try:
         with transaction.atomic():
             get_user_model().objects.select_for_update().only("id").get(pk=user.pk)
+            current = (
+                SeatHold.objects.filter(
+                    user=user, event_seat__event=event, expires_at__gte=timezone.now()
+                )
+                .values_list("group_id", "expires_at")
+                .first()
+            )
+            if current is not None:
+                group_id, expires_at = current
 
             locked_seats = list(
                 EventSeat.objects.select_for_update(nowait=True, of=("self",))
@@ -301,13 +321,24 @@ def hold_seats(
     return group_id, expires_at, locked_seats
 
 
+def seat_list_version_key(event_id) -> str:
+    return f"seat-list-version:{event_id}"
+
+
+def seats_changed(event_id) -> None:
+    key = seat_list_version_key(event_id)
+    cache.add(key, 0, timeout=None)
+    cache.incr(key)
+
+
 def broadcast_seat_update(*, event: Event, seats: list[EventSeat]) -> None:
+    seats_changed(event.id)
     channel_layer = get_channel_layer()
     async_to_sync(channel_layer.group_send)(
         f"seats_{event.slug}",
         {
             "type": "seat_update",
-            "seats": serialize_seats_for_ws(seats),
+            "seats": seats_json(seats),
         },
     )
 
@@ -337,8 +368,36 @@ def release_expired_holds() -> None:
     _release_holds(expires_at__lt=timezone.now())
 
 
-def release_user_holds(*, user, event: Event) -> None:
-    _release_holds(user=user, event_seat__event=event)
+def hold_standing_spots(*, event: Event, section: str, quantity: int, user):
+    standing = {
+        s["name"] for s in sections(event.layout_snapshot) if s["kind"] == "standing"
+    }
+    if section not in standing:
+        raise UnknownStandingAreaError("This event has no standing area by that name.")
+    with transaction.atomic():
+        spot_ids = list(
+            EventSeat.objects.select_for_update(skip_locked=True, of=("self",))
+            .filter(
+                event=event,
+                section=section,
+                standing=True,
+                status=EventSeat.Status.AVAILABLE,
+            )
+            .order_by("seat_number")
+            .values_list("id", flat=True)[:quantity]
+        )
+        if len(spot_ids) < quantity:
+            raise NotEnoughStandingSpotsError(
+                f"Only {len(spot_ids)} place{pluralize(len(spot_ids))} left in {section}."
+            )
+        return hold_seats(event=event, seat_ids=spot_ids, user=user)
+
+
+def release_user_holds(*, user, event: Event, seat_id=None) -> None:
+    filters = {"user": user, "event_seat__event": event}
+    if seat_id is not None:
+        filters["event_seat_id"] = seat_id
+    _release_holds(**filters)
 
 
 def _release_holds(**filters) -> None:

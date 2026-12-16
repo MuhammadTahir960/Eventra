@@ -23,7 +23,7 @@ from apps.events.models import Event
 from apps.events.services import reject_event
 from apps.seating.factories import EventSeatFactory
 from apps.seating.models import EventSeat
-from apps.seating.serializers import serialize_seats_for_ws
+from apps.seating.serializers import seats_json
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
@@ -995,7 +995,7 @@ class TestRefundOnRequest:
             cancel_booking(booking)
 
         with django_assert_num_queries(0):
-            serialize_seats_for_ws(broadcast[0])
+            seats_json(broadcast[0])
 
     def test_refused_when_not_postponed_or_too_close_to_the_new_start(
         self, stripe_refunds
