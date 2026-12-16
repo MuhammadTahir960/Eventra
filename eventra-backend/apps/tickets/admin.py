@@ -18,6 +18,7 @@ class TicketAdmin(KeepRecordsMixin, admin.ModelAdmin):
         "booking__user__last_name",
     )
     readonly_fields = ("ticket_code", "shown_as", "created_at", "updated_at")
+    raw_id_fields = ("booking", "event_seat")
     ordering = ("-created_at",)
 
     @admin.display(description="Shown as")
