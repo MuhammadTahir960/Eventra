@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { seatingApi } from './api'
 import { useLiveSeats } from './hooks'
 import type { SeatMapData } from './types'
@@ -15,6 +15,14 @@ vi.mock('./api', () => ({
 const EVENT_ID = 'a3333333-3333-4333-8333-333333333333'
 const OTHER_ID = 'a4444444-4444-4444-8444-444444444444'
 
+beforeEach(() => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  vi.mocked(seatingApi.getSocketTicket).mockResolvedValue({
+    ticket: 't',
+    expires_at: '2026-12-15T12:00:00Z',
+  })
+})
+
 afterEach(() => {
   vi.unstubAllGlobals()
   FakeSocket.last = undefined
@@ -22,11 +30,6 @@ afterEach(() => {
 
 describe('useLiveSeats', () => {
   it('keeps socket updates that arrive while the seats load', async () => {
-    vi.stubGlobal('WebSocket', FakeSocket)
-    vi.mocked(seatingApi.getSocketTicket).mockResolvedValue({
-      ticket: 't',
-      expires_at: '2026-12-15T12:00:00Z',
-    })
     let answer: (value: SeatMapData) => void = () => {}
     vi.mocked(seatingApi.getSeats).mockReturnValue(
       new Promise((resolve) => (answer = resolve)),
@@ -68,11 +71,6 @@ describe('useLiveSeats', () => {
   })
 
   it('starts another event as connecting and loads it after its socket opens', async () => {
-    vi.stubGlobal('WebSocket', FakeSocket)
-    vi.mocked(seatingApi.getSocketTicket).mockResolvedValue({
-      ticket: 't',
-      expires_at: '2026-12-15T12:00:00Z',
-    })
     vi.mocked(seatingApi.getSeats).mockResolvedValue({
       layout: { name: 'Main', elements: [] },
       closed_sections: [],

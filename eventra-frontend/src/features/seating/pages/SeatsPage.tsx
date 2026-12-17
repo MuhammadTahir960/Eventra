@@ -6,7 +6,13 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
 } from '@hugeicons/core-free-icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useState,
+} from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Notice } from '@/components/Notice'
 import { SwapLabel } from '@/components/SwapLabel'
@@ -37,6 +43,7 @@ import { usePageTitle } from '@/lib/use-page-title'
 import { EventNotFound } from '@/features/events/components/EventNotFound'
 import { saveCheckoutContext } from '@/features/bookings/api'
 import { HeldUntil } from '@/features/bookings/components/HeldUntil'
+import { useHasPassed } from '@/features/bookings/hooks'
 
 // Leaflet only loads on this page
 
@@ -139,34 +146,12 @@ export function SeatsPage() {
     )
   }, [id, liveSlug])
 
-  // A place in the cart must be held: one whose hold ran out, or that was
-  // sold or closed since, leaves it (and is cleared on the next pick)
-  const lost = useMemo(
-    () => lostHolds(allSeats, held.ids),
-    [allSeats, held.ids],
-  )
-  // Held places without lost ones. Updates apply it to the latest ids, not
-  // to `selected`, so two picks on their way at once both stay.
-  const keep = useCallback(
-    (ids: ReadonlySet<string>) =>
-      [...ids].filter((seatId) => !lost.some((seat) => seat.id === seatId)),
-    [lost],
-  )
-  const selected = useMemo(() => new Set(keep(held.ids)), [keep, held.ids])
-  const lostLabels = [...new Set(lost.map(seatLabel))]
-  // Losing held places matters more than an older message, so it shows first
-  const notice =
-    lost.length > 0
-      ? {
-          tone: 'warning' as const,
-          text: `${lostLabels.join('; ')} ${lost.length === 1 ? 'is' : 'are'} no longer held for you.`,
-        }
-      : message
-
+  const selected = held.ids
   const mine = useMemo(
     () => allSeats.filter((seat) => selected.has(seat.id)),
     [allSeats, selected],
   )
+
   const cart = useMemo(
     () => mine.filter((seat) => !seat.standing).sort(bySeatOrder),
     [mine],
@@ -223,7 +208,7 @@ export function SeatsPage() {
         expiresAt: new Date(response.expires_at),
         // A new group means the last one ran out: its places are gone
         ids: new Set([
-          ...(current.holdId === response.hold_id ? keep(current.ids) : []),
+          ...(current.holdId === response.hold_id ? current.ids : []),
           ...response.seats.map((seat) => seat.id),
         ]),
       }))
@@ -247,29 +232,61 @@ export function SeatsPage() {
     }
   }
 
-  async function release(places: EventSeat[]) {
-    if (!id) return
+  // Takes places out of the cart and has the server let them go; returns the
+  // ids it couldn't
+  async function letGo(places: EventSeat[]) {
+    if (!id) return []
     const ids = places.map((seat) => seat.id)
     mark(ids, true)
     setHeld((current) => ({
       ...current,
-      ids: new Set(keep(current.ids).filter((seatId) => !ids.includes(seatId))),
+      ids: new Set([...current.ids].filter((seatId) => !ids.includes(seatId))),
     }))
     const results = await Promise.allSettled(
       ids.map((seatId) => seatingApi.releaseSeat(id, seatId)),
     )
-    update(
-      places
-        .filter((_, i) => results[i].status === 'fulfilled')
-        .map((seat) => ({ ...seat, status: 'available' })),
-    )
-    if (results.some((result) => result.status === 'rejected'))
-      setMessage({
-        tone: 'error',
-        text: 'Some places could not be let go. They’re released when your hold ends.',
-      })
+    // The socket says what became of them; without it, ask
+    if (connection !== 'live') void seats.refetch()
     mark(ids, false)
+    return ids.filter((_, i) => results[i].status === 'rejected')
   }
+
+  async function release(places: EventSeat[]) {
+    const { holdId } = held
+    const kept = await letGo(places)
+    if (kept.length === 0) return
+    // Still held, so checkout would book them: back in the cart
+    setHeld((current) =>
+      current.holdId === holdId
+        ? { ...current, ids: new Set([...current.ids, ...kept]) }
+        : current,
+    )
+    setMessage({
+      tone: 'error',
+      text: 'Some places could not be let go. Try again.',
+    })
+  }
+
+  // Lost places leave the cart for good: `held` doesn't say by whom, so one
+  // another buyer takes next would read as mine again. The server lets go too,
+  // or a hold it still has (clocks differ) would be booked without showing here.
+  const timeUp = useHasPassed(held.expiresAt)
+  const lost = useMemo(
+    () => (timeUp ? mine : lostHolds(mine, held.ids)),
+    [timeUp, mine, held.ids],
+  )
+  const lose = useEffectEvent(() => {
+    setMessage({
+      tone: 'warning',
+      text: `${[...new Set(lost.map(seatLabel))].join('; ')} ${lost.length === 1 ? 'is' : 'are'} no longer held for you.`,
+    })
+    void letGo(lost)
+  })
+  useEffect(() => {
+    if (lost.length === 0) return
+    const timer = setTimeout(() => lose())
+    return () => clearTimeout(timer)
+  }, [lost])
 
   function toggle(seat: EventSeat) {
     if (!released || busy.has(seat.id)) return
@@ -551,7 +568,8 @@ export function SeatsPage() {
                     <button
                       type="button"
                       aria-label="One more"
-                      className="size-11 text-lg font-semibold"
+                      disabled={pickingInfo.left === 0}
+                      className="size-11 text-lg font-semibold disabled:opacity-50"
                       onClick={() =>
                         setQuantity(picking, heldIn(picking).length + 1)
                       }
@@ -572,9 +590,9 @@ export function SeatsPage() {
                     {count} of {cap}
                   </span>
                 </div>
-                {notice && (
-                  <Notice tone={notice.tone} className="mt-3">
-                    {notice.text}
+                {message && (
+                  <Notice tone={message.tone} className="mt-3">
+                    {message.text}
                   </Notice>
                 )}
                 {count === 0 ? (

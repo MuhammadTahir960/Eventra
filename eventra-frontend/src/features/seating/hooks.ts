@@ -64,11 +64,14 @@ export function useLiveSeats(
   const seats = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
-      arrivedDuringLoad.current = []
+      // Each load replays its own list, whatever another load does meanwhile
+      const arrived: SeatSocketMessage[] = []
+      arrivedDuringLoad.current = arrived
       let data = await seatingApi.getSeats(eventId ?? '', signal)
-      for (const message of arrivedDuringLoad.current)
+      for (const message of arrived)
         data = applySeatMessage(data, message) ?? data
-      arrivedDuringLoad.current = null
+      if (arrivedDuringLoad.current === arrived)
+        arrivedDuringLoad.current = null
       return data
     },
     enabled: isUuid(eventId) && connection !== 'connecting',
