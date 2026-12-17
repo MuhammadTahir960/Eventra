@@ -200,6 +200,10 @@ def set_seat_closed(seat: EventSeat, closed: bool) -> EventSeat:
     return seat
 
 
+def lock_buyer(user) -> None:
+    get_user_model().objects.select_for_update(no_key=True).only("id").get(pk=user.pk)
+
+
 def hold_seats(
     *, event: Event, seat_ids: list, user
 ) -> tuple[uuid.UUID, "timezone.datetime", list]:
@@ -217,7 +221,7 @@ def hold_seats(
 
     try:
         with transaction.atomic():
-            get_user_model().objects.select_for_update().only("id").get(pk=user.pk)
+            lock_buyer(user)
             current = (
                 SeatHold.objects.filter(
                     user=user, event_seat__event=event, expires_at__gte=timezone.now()
@@ -365,7 +369,7 @@ def release_seats(seats) -> None:
 
 
 def release_expired_holds() -> None:
-    _release_holds(expires_at__lt=timezone.now())
+    _release_holds(skip_locked=True, expires_at__lt=timezone.now())
 
 
 def hold_standing_spots(*, event: Event, section: str, quantity: int, user):
@@ -375,17 +379,21 @@ def hold_standing_spots(*, event: Event, section: str, quantity: int, user):
     if section not in standing:
         raise UnknownStandingAreaError("This event has no standing area by that name.")
     with transaction.atomic():
+        lock_buyer(user)
         spot_ids = list(
             EventSeat.objects.select_for_update(skip_locked=True, of=("self",))
             .filter(
+                Q(status=EventSeat.Status.AVAILABLE)
+                | Q(status=EventSeat.Status.HELD, hold__expires_at__lt=timezone.now()),
                 event=event,
                 section=section,
                 standing=True,
-                status=EventSeat.Status.AVAILABLE,
             )
             .order_by("seat_number")
             .values_list("id", flat=True)[:quantity]
         )
+        if not spot_ids:
+            raise NotEnoughStandingSpotsError(f"{section} is full.")
         if len(spot_ids) < quantity:
             raise NotEnoughStandingSpotsError(
                 f"Only {len(spot_ids)} place{pluralize(len(spot_ids))} left in {section}."
@@ -397,10 +405,10 @@ def release_user_holds(*, user, event: Event, seat_id=None) -> None:
     filters = {"user": user, "event_seat__event": event}
     if seat_id is not None:
         filters["event_seat_id"] = seat_id
-    _release_holds(**filters)
+    _release_holds(skip_locked=False, **filters)
 
 
-def _release_holds(**filters) -> None:
+def _release_holds(*, skip_locked: bool, **filters) -> None:
     candidate_seat_ids = list(
         SeatHold.objects.filter(**filters).values_list("event_seat_id", flat=True)
     )
@@ -409,7 +417,7 @@ def _release_holds(**filters) -> None:
 
     with transaction.atomic():
         seats = list(
-            EventSeat.objects.select_for_update(skip_locked=True, of=("self",))
+            EventSeat.objects.select_for_update(skip_locked=skip_locked, of=("self",))
             .filter(id__in=candidate_seat_ids)
             .select_related("event")
             .order_by("id")

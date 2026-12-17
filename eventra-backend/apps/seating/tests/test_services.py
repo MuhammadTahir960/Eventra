@@ -1,4 +1,5 @@
 import threading
+import time
 import uuid
 from datetime import timedelta
 from unittest.mock import MagicMock
@@ -362,6 +363,28 @@ def test_the_server_picks_free_standing_spots():
     assert all(seat.standing and seat.status == "held" for seat in held)
 
 
+def test_standing_spots_whose_hold_ran_out_can_be_picked_before_the_sweep():
+    event = standing_event()
+    hold_standing_spots(
+        event=event, section="Pit", quantity=3, user=UserFactory(role="attendee")
+    )
+    SeatHold.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+    user = UserFactory(role="attendee")
+
+    hold_standing_spots(event=event, section="Pit", quantity=2, user=user)
+
+    assert SeatHold.objects.filter(user=user).count() == 2
+
+
+def test_a_full_standing_area_says_so():
+    event = standing_event(capacity=1)
+    pick = {"event": event, "section": "Pit", "quantity": 1}
+    hold_standing_spots(**pick, user=UserFactory(role="attendee"))
+
+    with pytest.raises(NotEnoughStandingSpotsError, match="^Pit is full.$"):
+        hold_standing_spots(**pick, user=UserFactory(role="attendee"))
+
+
 def test_asking_for_more_standing_spots_than_are_left_holds_none():
     event = standing_event()
 
@@ -403,6 +426,28 @@ def test_two_buyers_at_once_never_get_the_same_standing_spot():
 
     held = [seat.id for _, _, seats in outcomes for seat in seats]
     assert len(held) == len(set(held)) == 4
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_buyers_release_waits_for_a_locked_seat():
+    event = standing_event(capacity=1)
+    user = UserFactory(role="attendee")
+    hold_standing_spots(event=event, section="Pit", quantity=1, user=user)
+    locked = threading.Event()
+
+    def another_request():
+        with transaction.atomic():
+            EventSeat.objects.select_for_update().get(event=event)
+            locked.set()
+            time.sleep(0.5)
+
+    def release():
+        assert locked.wait(timeout=10)
+        release_user_holds(user=user, event=event)
+
+    assert race(another_request, release) == [None, None]
+    assert not SeatHold.objects.exists()
+    assert EventSeat.objects.get(event=event).status == EventSeat.Status.AVAILABLE
 
 
 def test_releasing_one_held_seat_keeps_the_rest_and_other_buyers_holds():
@@ -745,24 +790,13 @@ class TestHoldLimits:
 
 
 class TestHoldSeatsDatabaseErrors:
-    def _failing_user_model(self, error):
-        class _Manager:
-            @staticmethod
-            def select_for_update():
-                raise error
-
-        class _User:
-            objects = _Manager
-
-        return lambda: _User
-
     def test_lock_not_available_becomes_a_seat_conflict(self, monkeypatch):
         event = EventFactory(status=Event.Status.APPROVED)
         seat = _seat(event)
         error = OperationalError("could not obtain lock")
         error.__cause__ = pg_errors.LockNotAvailable()
         monkeypatch.setattr(
-            "apps.seating.services.get_user_model", self._failing_user_model(error)
+            "apps.seating.services.lock_buyer", MagicMock(side_effect=error)
         )
 
         with pytest.raises(SeatLockConflictError):
@@ -774,8 +808,8 @@ class TestHoldSeatsDatabaseErrors:
         event = EventFactory(status=Event.Status.APPROVED)
         seat = _seat(event)
         monkeypatch.setattr(
-            "apps.seating.services.get_user_model",
-            self._failing_user_model(OperationalError("connection lost")),
+            "apps.seating.services.lock_buyer",
+            MagicMock(side_effect=OperationalError("connection lost")),
         )
 
         with pytest.raises(OperationalError, match="connection lost"):

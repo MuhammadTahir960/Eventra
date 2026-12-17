@@ -11,7 +11,7 @@ from apps.payments.services import (
     fulfil_booking,
 )
 from apps.seating.models import EventSeat, SeatHold
-from apps.seating.services import release_seats
+from apps.seating.services import lock_buyer, release_seats
 from apps.tickets.models import Ticket
 
 from .models import Booking
@@ -52,6 +52,7 @@ def create_booking_from_hold(hold_id, user):
         return existing, False
 
     with transaction.atomic():
+        lock_buyer(user)
         held_seat_ids = list(
             SeatHold.objects.filter(group_id=hold_id, user=user).values_list(
                 "event_seat_id", flat=True

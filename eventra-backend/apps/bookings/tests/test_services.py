@@ -1,4 +1,5 @@
 import threading
+import time
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -14,8 +15,9 @@ from apps.events.models import Event
 from apps.payments.factories import PaymentFactory
 from apps.seating.factories import EventSeatFactory, SeatHoldFactory
 from apps.seating.models import EventSeat, SeatHold
+from apps.seating.services import hold_standing_spots
 from apps.users.factories import UserFactory
-from tests.helpers import paid_booking, race, unpaid_booking
+from tests.helpers import paid_booking, race, standing_event, unpaid_booking
 
 from ..factories import BookingFactory
 from ..models import Booking
@@ -190,6 +192,32 @@ class TestCreateBookingFromHold:
         assert sorted(created for _, created in results) == [False, True]
         winner = results[0][0]
         assert winner.held_seats().filter(id=seat.id).exists()
+
+    @pytest.mark.django_db(transaction=True)
+    def test_a_pick_made_while_booking_gets_its_own_hold(self, monkeypatch):
+        event = standing_event(capacity=2)
+        user = UserFactory(role="attendee")
+        pick = {"event": event, "section": "Pit", "quantity": 1, "user": user}
+        group_id, _, _ = hold_standing_spots(**pick)
+        booking_started = threading.Event()
+
+        def slow_check(event):
+            booking_started.set()
+            time.sleep(0.5)
+
+        monkeypatch.setattr("apps.bookings.services._ensure_event_sellable", slow_check)
+
+        def pick_another():
+            assert booking_started.wait(timeout=10)
+            return hold_standing_spots(**pick)
+
+        (booking, _), (new_group_id, _, [seat]) = race(
+            lambda: create_booking_from_hold(group_id, user), pick_another
+        )
+
+        assert booking.tickets.count() == 1
+        assert new_group_id != group_id
+        assert SeatHold.objects.get(event_seat=seat).group_id == new_group_id
 
     @pytest.mark.django_db(transaction=True)
     def test_integrity_error_backstop_returns_the_winning_booking(self, monkeypatch):
