@@ -55,9 +55,6 @@ async def test_connection_with_allowed_origin_is_accepted():
 
     assert connected
 
-    message = await communicator.receive_json_from()
-    assert message["type"] == "initial_state"
-
     await communicator.disconnect()
 
 

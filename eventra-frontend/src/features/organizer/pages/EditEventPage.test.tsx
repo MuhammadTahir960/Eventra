@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { authStore } from '@/features/auth/auth-store'
 import { apiFetch } from '@/lib/api-client'
 import { page, renderPage } from '@/test/render-page'
 import { EditEventPage } from './EditEventPage'
@@ -71,8 +72,37 @@ function serve(event: object = EVENT) {
   })
 }
 
+const signInAsOrganizer = (id: string) =>
+  authStore.setSession(
+    {
+      id,
+      email: 'omar@example.com',
+      role: 'organizer',
+      first_name: 'Omar',
+      last_name: 'Organizer',
+      full_name: 'Omar Organizer',
+      gender: '',
+      avatar: null,
+    },
+    'test-access',
+    'test-refresh',
+  )
+
 describe('EditEventPage', () => {
-  afterEach(() => vi.mocked(apiFetch).mockReset())
+  afterEach(() => {
+    vi.mocked(apiFetch).mockReset()
+    authStore.clear()
+  })
+
+  it('shows another organizer’s event as not found', async () => {
+    signInAsOrganizer('org-2')
+    serve({ ...EVENT, organizer: 'org-1' })
+
+    expect(
+      await screen.findByText('This event could not be found.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('The Glass Orchard')).not.toBeInTheDocument()
+  })
 
   it('reviews what changes, warns about re-approval, and sends only that', async () => {
     serve()

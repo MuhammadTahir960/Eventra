@@ -6,7 +6,13 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
 } from '@hugeicons/core-free-icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useState,
+} from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Notice } from '@/components/Notice'
 import { SwapLabel } from '@/components/SwapLabel'
@@ -31,11 +37,13 @@ import {
 } from '../map/core'
 import { eventSeatColor, eventSectionLook } from '../map/look'
 import type { SectionLook } from '../map/VenueMap'
-import { seatLabel, takenFromSelection } from '../seat-state'
+import { lostHolds, seatLabel } from '../seat-state'
 import { MAX_SEATS_PER_HOLD, type EventSeat } from '../types'
 import { usePageTitle } from '@/lib/use-page-title'
 import { EventNotFound } from '@/features/events/components/EventNotFound'
 import { saveCheckoutContext } from '@/features/bookings/api'
+import { HeldUntil } from '@/features/bookings/components/HeldUntil'
+import { useHasPassed } from '@/features/bookings/hooks'
 
 // Leaflet only loads on this page
 
@@ -86,14 +94,24 @@ export function SeatsPage() {
   // and the seat endpoints 404 for events that aren't public
   const liveSlug =
     event.data && !bookingBlocker(event.data) ? event.data.slug : undefined
-  const { seats, connection } = useLiveSeats(
+  const { seats, connection, update } = useLiveSeats(
     liveSlug ? id : undefined,
     liveSlug,
   )
 
-  // Chosen numbered seats, and how many places in each standing area
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
-  const [standing, setStanding] = useState<Record<string, number>>({})
+  // Places held for this buyer (numbered seats and standing spots) and the
+  // group they share: every pick joins it and ends with it
+  const [held, setHeld] = useState<{
+    holdId: string | null
+    expiresAt: Date | null
+    ids: ReadonlySet<string>
+  }>({ holdId: null, expiresAt: null, ids: new Set() })
+  // Seats and standing areas with a hold or release on its way
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
+  // Picking waits for the release below, which would otherwise undo it. Kept
+  // with its event, so another event's page waits for its own release.
+  const [releasedFor, setReleasedFor] = useState<string | undefined>()
+  const released = releasedFor === id
   const [picking, setPicking] = useState<string | null>(null)
   const [listView, setListView] = useState(false)
   const [message, setMessage] = useState<{
@@ -101,8 +119,6 @@ export function SeatsPage() {
     text: string
   } | null>(null)
   const [pending, setPending] = useState(false)
-  // Seats this tab is holding: their "held" broadcast is ours, not someone else's
-  const ownHold = useRef<ReadonlySet<string>>(new Set())
 
   const data = seats.data
   const allSeats = useMemo(() => data?.seats ?? [], [data])
@@ -114,44 +130,39 @@ export function SeatsPage() {
     colorOfTier: colorOf,
   } = useMemo(() => readSeatMap(data), [data])
 
-  // Free the seats picked before coming back from checkout. Best effort; the
-  // next hold and the expiry sweep release them too.
-  const { refetch } = seats
+  // Free the places held before coming back from checkout. No reload: the
+  // socket carries the release, or the seat load after it opens already has it.
   useEffect(() => {
     if (!liveSlug || !isUuid(id)) return
-    seatingApi
-      .releaseMyHolds(id)
-      .then(() => refetch())
-      .catch(() => {})
-  }, [id, liveSlug, refetch])
+    // Fail closed: picking now could join holds left from before into the
+    // same booking without them showing here
+    seatingApi.releaseMyHolds(id).then(
+      () => setReleasedFor(id),
+      () =>
+        setMessage({
+          tone: 'error',
+          text: 'Seats can’t be picked right now. Reload the page to try again.',
+        }),
+    )
+  }, [id, liveSlug])
 
-  // Someone else took a seat in the cart: drop it and say which
-  useEffect(() => {
-    const taken = takenFromSelection(allSeats, selected, ownHold.current)
-    if (taken.length === 0) return
-    setSelected((current) => {
-      const next = new Set(current)
-      for (const seat of taken) next.delete(seat.id)
-      return next
-    })
-    setMessage({
-      tone: 'warning',
-      text: `${taken.map(seatLabel).join('; ')} ${taken.length === 1 ? 'was' : 'were'} just taken by someone else and removed from your selection.`,
-    })
-  }, [allSeats, selected])
-
-  const cart = useMemo(
-    () => allSeats.filter((seat) => selected.has(seat.id)).sort(bySeatOrder),
+  const selected = held.ids
+  const mine = useMemo(
+    () => allSeats.filter((seat) => selected.has(seat.id)),
     [allSeats, selected],
   )
-  const standingLines = Object.entries(standing).filter(([, n]) => n > 0)
-  const count = cart.length + standingLines.reduce((sum, [, n]) => sum + n, 0)
-  const total = sumPrices([
-    ...cart.map((seat) => seat.price),
-    ...standingLines.flatMap(([name, n]) =>
-      Array<string>(n).fill(sections.get(name)?.price ?? '0'),
-    ),
-  ])
+
+  const cart = useMemo(
+    () => mine.filter((seat) => !seat.standing).sort(bySeatOrder),
+    [mine],
+  )
+  const heldIn = (section: string) =>
+    mine.filter((seat) => seat.standing && seat.section === section)
+  const standingLines = [
+    ...new Set(mine.filter((s) => s.standing).map((s) => s.section)),
+  ].map((name) => [name, heldIn(name)] as const)
+  const count = mine.length
+  const total = sumPrices(mine.map((seat) => seat.price))
   const free = count > 0 && Number(total) === 0
   // The server also counts tickets this buyer already has for the event
   const eventLimit = event.data?.max_tickets_per_buyer ?? MAX_SEATS_PER_HOLD
@@ -170,26 +181,127 @@ export function SeatsPage() {
     [cap],
   )
 
-  function toggle(seat: EventSeat) {
-    if (!selected.has(seat.id) && count >= cap) return capMessage()
-    setMessage(null)
-    setSelected((current) => {
+  const mark = (keys: string[], on: boolean) =>
+    setBusy((current) => {
       const next = new Set(current)
-      if (next.has(seat.id)) next.delete(seat.id)
-      else next.add(seat.id)
+      for (const key of keys) {
+        if (on) next.add(key)
+        else next.delete(key)
+      }
       return next
+    })
+
+  async function hold(
+    key: string,
+    places: Parameters<typeof seatingApi.holdSeats>[1],
+    label: string,
+  ) {
+    if (!id) return
+    mark([key], true)
+    setMessage(null)
+    try {
+      const response = await seatingApi.holdSeats(id, places)
+      // Shown at once, before the socket's broadcast
+      update(response.seats)
+      setHeld((current) => ({
+        holdId: response.hold_id,
+        expiresAt: new Date(response.expires_at),
+        // A new group means the last one ran out: its places are gone
+        ids: new Set([
+          ...(current.holdId === response.hold_id ? current.ids : []),
+          ...response.seats.map((seat) => seat.id),
+        ]),
+      }))
+    } catch (caught) {
+      const taken =
+        caught instanceof ApiError &&
+        caught.status === 409 &&
+        Array.isArray((caught.data as { seat_ids?: unknown })?.seat_ids)
+      // The map was out of date: load it again so it shows what was taken
+      if (taken) void seats.refetch()
+      setMessage(
+        taken
+          ? { tone: 'warning', text: `${label} was just taken. Pick another.` }
+          : {
+              tone: 'error',
+              text: errorMessage(caught, `${label} could not be held.`),
+            },
+      )
+    } finally {
+      mark([key], false)
+    }
+  }
+
+  // Takes places out of the cart and has the server let them go; returns the
+  // ids it couldn't
+  async function letGo(places: EventSeat[]) {
+    if (!id) return []
+    const ids = places.map((seat) => seat.id)
+    mark(ids, true)
+    setHeld((current) => ({
+      ...current,
+      ids: new Set([...current.ids].filter((seatId) => !ids.includes(seatId))),
+    }))
+    const results = await Promise.allSettled(
+      ids.map((seatId) => seatingApi.releaseSeat(id, seatId)),
+    )
+    // The socket says what became of them; without it, ask
+    if (connection !== 'live') void seats.refetch()
+    mark(ids, false)
+    return ids.filter((_, i) => results[i].status === 'rejected')
+  }
+
+  async function release(places: EventSeat[]) {
+    const { holdId } = held
+    const kept = await letGo(places)
+    if (kept.length === 0) return
+    // Still held, so checkout would book them: back in the cart
+    setHeld((current) =>
+      current.holdId === holdId
+        ? { ...current, ids: new Set([...current.ids, ...kept]) }
+        : current,
+    )
+    setMessage({
+      tone: 'error',
+      text: 'Some places could not be let go. Try again.',
     })
   }
 
-  function setQuantity(section: string, quantity: number) {
-    const now = standing[section] ?? 0
-    const left = sections.get(section)?.left ?? 0
-    if (quantity > now && count >= cap) return capMessage()
-    setMessage(null)
-    setStanding({
-      ...standing,
-      [section]: Math.max(0, Math.min(quantity, left)),
+  // Lost places leave the cart for good: `held` doesn't say by whom, so one
+  // another buyer takes next would read as mine again. The server lets go too,
+  // or a hold it still has (clocks differ) would be booked without showing here.
+  const timeUp = useHasPassed(held.expiresAt)
+  const lost = useMemo(
+    () => (timeUp ? mine : lostHolds(mine, held.ids)),
+    [timeUp, mine, held.ids],
+  )
+  const lose = useEffectEvent(() => {
+    setMessage({
+      tone: 'warning',
+      text: `${[...new Set(lost.map(seatLabel))].join('; ')} ${lost.length === 1 ? 'is' : 'are'} no longer held for you.`,
     })
+    void letGo(lost)
+  })
+  useEffect(() => {
+    if (lost.length === 0) return
+    const timer = setTimeout(() => lose())
+    return () => clearTimeout(timer)
+  }, [lost])
+
+  function toggle(seat: EventSeat) {
+    if (!released || busy.has(seat.id)) return
+    if (selected.has(seat.id)) return void release([seat])
+    if (count >= cap) return capMessage()
+    void hold(seat.id, { seat_ids: [seat.id] }, seatLabel(seat))
+  }
+
+  function setQuantity(section: string, quantity: number) {
+    if (!released || busy.has(section)) return
+    const places = heldIn(section)
+    if (quantity < places.length) return void release(places.slice(quantity))
+    if (quantity === places.length) return
+    if (count >= cap) return capMessage()
+    void hold(section, { section, quantity: quantity - places.length }, section)
   }
 
   // ---- the map's look, from the live seats ----
@@ -250,62 +362,27 @@ export function SeatsPage() {
   }
 
   async function checkout() {
-    if (!event.data || count === 0) return
+    if (!event.data || !held.holdId || count === 0) return
     setPending(true)
     setMessage(null)
-    // Standing places are any free spots in their area
-    const spots = standingLines.flatMap(([name, n]) =>
-      allSeats
-        .filter(
-          (s) => s.section === name && s.standing && s.status === 'available',
-        )
-        .slice(0, n)
-        .map((s) => s.id),
-    )
-    const ids = [...cart.map((seat) => seat.id), ...spots]
-    // Set before the request: the hold's broadcast can arrive before its response
-    ownHold.current = new Set(ids)
     try {
-      // Shopping-cart model: hold and book on the same click
-      const hold = await seatingApi.holdSeats(event.data.id, ids)
-      const booking = await seatingApi.createBooking(hold.hold_id)
+      // Everything picked is already held, as one group
+      const booking = await seatingApi.createBooking(held.holdId)
       const context = {
         eventId: event.data.id,
         eventTitle: event.data.title,
-        seats: hold.seats,
+        seats: mine,
       }
       saveCheckoutContext(booking.id, context)
       navigate(`/checkout/${booking.id}`, { state: context })
     } catch (caught) {
-      if (caught instanceof ApiError && caught.status === 409) {
-        // Holds are all-or-nothing, so a refused hold left none of these with us
-        ownHold.current = new Set()
-        // The body names seats someone else holds or bought
-        const taken = (caught.data as { seat_ids?: unknown } | undefined)
-          ?.seat_ids
-        if (Array.isArray(taken) && taken.length > 0) {
-          setSelected((current) => {
-            const next = new Set(current)
-            for (const seatId of taken) next.delete(String(seatId))
-            return next
-          })
-          void seats.refetch()
-          setMessage({
-            tone: 'warning',
-            text: 'Some of those places were taken a moment ago. Check your tickets and try again.',
-          })
-        } else {
-          setMessage({ tone: 'error', text: caught.message })
-        }
-      } else {
-        setMessage({
-          tone: 'error',
-          text: errorMessage(
-            caught,
-            'Checkout could not start. Please try again.',
-          ),
-        })
-      }
+      setMessage({
+        tone: 'error',
+        text: errorMessage(
+          caught,
+          'Checkout could not start. Please try again.',
+        ),
+      })
       setPending(false)
     }
   }
@@ -424,7 +501,7 @@ export function SeatsPage() {
                   seats={allSeats.filter((s) => !s.standing)}
                   selected={selected}
                   onToggle={toggle}
-                  disabled={pending}
+                  disabled={pending || !released}
                 />
               ) : (
                 <>
@@ -477,7 +554,7 @@ export function SeatsPage() {
                       aria-label="One fewer"
                       className="size-11 text-lg font-semibold"
                       onClick={() =>
-                        setQuantity(picking, (standing[picking] ?? 0) - 1)
+                        setQuantity(picking, heldIn(picking).length - 1)
                       }
                     >
                       −
@@ -486,14 +563,15 @@ export function SeatsPage() {
                       aria-live="polite"
                       className="tabular w-9 text-center font-semibold"
                     >
-                      {standing[picking] ?? 0}
+                      {heldIn(picking).length}
                     </output>
                     <button
                       type="button"
                       aria-label="One more"
-                      className="size-11 text-lg font-semibold"
+                      disabled={pickingInfo.left === 0}
+                      className="size-11 text-lg font-semibold disabled:opacity-50"
                       onClick={() =>
-                        setQuantity(picking, (standing[picking] ?? 0) + 1)
+                        setQuantity(picking, heldIn(picking).length + 1)
                       }
                     >
                       +
@@ -523,16 +601,12 @@ export function SeatsPage() {
                   </p>
                 ) : (
                   <ul className="mt-2 flex flex-col">
-                    {standingLines.map(([name, n]) => (
+                    {standingLines.map(([name, places]) => (
                       <TicketLine
                         key={name}
-                        label={`${name} × ${n}`}
+                        label={`${name} × ${places.length}`}
                         price={formatMoney(
-                          sumPrices(
-                            Array<string>(n).fill(
-                              sections.get(name)?.price ?? '0',
-                            ),
-                          ),
+                          sumPrices(places.map((spot) => spot.price)),
                           currency,
                         )}
                         onRemove={() => setQuantity(name, 0)}
@@ -557,11 +631,16 @@ export function SeatsPage() {
                     {formatMoney(total, currency)}
                   </span>
                 </div>
+                {count > 0 && held.expiresAt && (
+                  <div className="mt-3">
+                    <HeldUntil deadline={held.expiresAt} />
+                  </div>
+                )}
                 <Button
                   variant="primary"
                   size="lg"
                   className="mt-4 h-[52px] w-full rounded-full text-[17px]"
-                  disabled={count === 0 || pending}
+                  disabled={count === 0 || pending || busy.size > 0}
                   onClick={() => void checkout()}
                 >
                   <SwapLabel>{checkoutLabel}</SwapLabel>
@@ -572,7 +651,7 @@ export function SeatsPage() {
                   />
                 </Button>
                 <p className="mt-2.5 text-center text-[13px] text-muted-foreground">
-                  No booking fees. Held for you for 5 minutes once you continue.
+                  No booking fees. What you pick is held for you for 5 minutes.
                 </p>
               </section>
             </div>
@@ -594,7 +673,7 @@ export function SeatsPage() {
           <Button
             variant="primary"
             size="lg"
-            disabled={count === 0 || pending}
+            disabled={count === 0 || pending || busy.size > 0}
             onClick={() => void checkout()}
           >
             <SwapLabel>

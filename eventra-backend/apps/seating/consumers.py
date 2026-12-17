@@ -16,8 +16,6 @@ from .constants import (
     CLOSE_RATE_LIMITED,
     CLOSE_UNEXPECTED_MESSAGE,
 )
-from .models import EventSeat
-from .serializers import serialize_seats_for_ws
 
 
 class SeatConsumer(AsyncJsonWebsocketConsumer):
@@ -57,9 +55,6 @@ class SeatConsumer(AsyncJsonWebsocketConsumer):
         self.group_name = f"seats_{event.slug}"
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         await self.accept()
-
-        seats = await sync_to_async(self._current_seat_state)(event)
-        await self.send_json({"type": "initial_state", "seats": seats})
 
     async def disconnect(self, close_code):
         if self.group_name is not None:
@@ -114,7 +109,3 @@ class SeatConsumer(AsyncJsonWebsocketConsumer):
             return get_visible_event_by_slug_or_404(user, event_slug)
         except Http404:
             return None
-
-    def _current_seat_state(self, event):
-        seats = EventSeat.objects.filter(event=event).select_related("ticket_tier")
-        return serialize_seats_for_ws(seats)

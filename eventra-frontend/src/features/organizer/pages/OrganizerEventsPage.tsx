@@ -20,7 +20,7 @@ import { useAuth } from '@/features/auth/auth-store'
 import { useRejectEvent } from '@/features/admin/api'
 import { RetryRefundsButton } from '@/features/admin/components/RetryRefundsButton'
 import { PAYOUT_LABEL } from '@/features/dashboards/constants'
-import { EVENT_STATUS, TERMINAL } from '@/features/events/status'
+import { EVENT_STATUS, TERMINAL, ownsEvent } from '@/features/events/status'
 import type { EventItem, EventStatus } from '@/features/events/types'
 import { errorMessage, firstFieldErrors } from '@/lib/api-client'
 import {
@@ -559,7 +559,7 @@ function EventPanel({
   const editable =
     !terminal &&
     (scope === 'admin'
-      ? event.organizer === user?.id
+      ? ownsEvent(event, user)
       : event.event_type !== 'sports_match')
   const cancellable =
     event.status === 'approved' ||

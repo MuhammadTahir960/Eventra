@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/api-client'
 import { seatKey, type SeatPlace } from '@/features/seating/map/core'
 import type { EventSeat } from '@/features/seating/types'
-import { renderPage } from '@/test/render-page'
+import { renderPage, seatItem } from '@/test/render-page'
 import { SeatClosing } from './SeatClosing'
 
 const place = (n: number): SeatPlace => ({
@@ -35,21 +35,6 @@ vi.mock('@/lib/api-client', async (importOriginal) => ({
 }))
 
 const EVENT_ID = '66666666-6666-4666-8666-666666666666'
-const seat = (
-  id: string,
-  n: number,
-  status: EventSeat['status'],
-): EventSeat => ({
-  id,
-  section: 'Stalls',
-  row_label: 'A',
-  seat_number: n,
-  standing: false,
-  ticket_tier: 't1',
-  tier_name: 'Stalls',
-  price: '40.00',
-  status,
-})
 
 function serve() {
   vi.mocked(apiFetch).mockImplementation(async (path, options = {}) => {
@@ -57,14 +42,15 @@ function serve() {
       return {
         layout: { name: 'Standard', elements: [] },
         closed_sections: [],
-        seats: [seat('s1', 1, 'available'), seat('s2', 2, 'booked')],
+        seats: [
+          seatItem('s1', { seat_number: 1, status: 'available' }),
+          seatItem('s2', { seat_number: 2, status: 'booked' }),
+        ],
       }
     if (path === `/events/${EVENT_ID}/seats/s1/`)
-      return seat(
-        's1',
-        1,
-        (options.body as { status: EventSeat['status'] }).status,
-      )
+      return seatItem('s1', {
+        status: (options.body as { status: EventSeat['status'] }).status,
+      })
     return undefined
   })
   renderPage(<SeatClosing eventId={EVENT_ID} currency="gbp" />)

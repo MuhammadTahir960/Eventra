@@ -4,6 +4,7 @@ import uuid
 import pytest
 from django.conf import settings
 from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework import status
 
 from apps.bookings.models import Booking
@@ -15,12 +16,17 @@ from apps.events.factories import (
 from apps.events.models import Event
 from apps.users.factories import UserFactory
 from apps.venues.factories import SIMPLE_LAYOUT
-from tests.helpers import add_sections, auth_client, section_tiers
+from tests.helpers import (
+    add_sections,
+    auth_client,
+    section_tiers,
+    standing_event,
+)
 
 from ..factories import EventSeatFactory
 from ..models import EventSeat
 from ..services import MAX_SEATS_PER_HOLD
-from ..views import EventSeatHoldView
+from ..views import EventSeatHoldDetailView, EventSeatHoldView, EventSeatListView
 
 pytestmark = pytest.mark.django_db
 
@@ -48,31 +54,105 @@ def _plan(event, **extra):
 
 
 class TestGetSeats:
-    def test_anonymous_can_view_seat_map_of_approved_event(self, api_client):
+    def test_a_signed_in_buyer_sees_the_seat_map(self, attendee_user):
         event = EventFactory(status=Event.Status.APPROVED)
         seat = EventSeatFactory(event=event)
 
-        response = api_client.get(f"/events/{event.id}/seats/")
+        response = auth_client(attendee_user).get(f"/events/{event.id}/seats/")
         assert response.status_code == status.HTTP_200_OK
-        assert response.data["layout"] == event.layout_snapshot
-        assert response.data["closed_sections"] == []
-        assert [s["id"] for s in response.data["seats"]] == [str(seat.id)]
+        assert response.json()["layout"] == event.layout_snapshot
+        assert response.json()["closed_sections"] == []
+        assert [s["id"] for s in response.json()["seats"]] == [str(seat.id)]
 
-    def test_seat_map_never_exposes_who_holds_a_seat(self, api_client):
+    def test_signed_out_gets_no_seat_map(self, api_client):
+        event = EventFactory(status=Event.Status.APPROVED)
+        EventSeatFactory(event=event)
+
+        response = api_client.get(f"/events/{event.id}/seats/")
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_a_seat_is_sent_in_its_one_shape(self, attendee_user):
+        event = EventFactory(status=Event.Status.APPROVED)
+        seat = EventSeatFactory(event=event, status=EventSeat.Status.HELD)
+        tier = seat.ticket_tier
+
+        response = auth_client(attendee_user).get(f"/events/{event.id}/seats/")
+        assert response.json()["seats"] == [
+            {
+                "id": str(seat.id),
+                "section": seat.section,
+                "row_label": seat.row_label,
+                "seat_number": seat.seat_number,
+                "standing": False,
+                "ticket_tier": str(tier.id),
+                "tier_name": tier.name,
+                "price": str(tier.price),
+                "status": "held",
+            }
+        ]
+
+    def test_seat_map_never_exposes_who_holds_a_seat(self, attendee_user):
         event = EventFactory(status=Event.Status.APPROVED)
         EventSeatFactory(event=event, status=EventSeat.Status.HELD)
 
-        response = api_client.get(f"/events/{event.id}/seats/")
+        response = auth_client(attendee_user).get(f"/events/{event.id}/seats/")
         assert response.status_code == status.HTTP_200_OK
-        seat = response.data["seats"][0]
+        seat = response.json()["seats"][0]
         assert "user_id" not in seat
         assert "user" not in seat
         assert seat["status"] == "held"
 
-    def test_pending_event_seat_map_hidden_from_anonymous(self, api_client):
+    def test_pending_event_seat_map_hidden_from_buyers(self, attendee_user):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        response = api_client.get(f"/events/{event.id}/seats/")
+        response = auth_client(attendee_user).get(f"/events/{event.id}/seats/")
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_one_buyer_gets_thirty_seat_lists_a_minute(self, attendee_user):
+        event = EventFactory(status=Event.Status.APPROVED)
+        client = auth_client(attendee_user)
+        codes = [
+            client.get(f"/events/{event.id}/seats/").status_code for _ in range(31)
+        ]
+        assert codes[:30] == [200] * 30
+        assert codes[30] == status.HTTP_429_TOO_MANY_REQUESTS
+
+    def test_a_repeat_request_is_served_without_reading_the_seats(self, attendee_user):
+        event = EventFactory(status=Event.Status.APPROVED)
+        EventSeatFactory(event=event)
+        client = auth_client(attendee_user)
+        first = client.get(f"/events/{event.id}/seats/").json()
+
+        with CaptureQueriesContext(connection) as queries:
+            again = client.get(f"/events/{event.id}/seats/").json()
+        assert again == first
+        assert not any("seating_eventseat" in q["sql"] for q in queries)
+
+    def test_a_hold_a_tier_edit_and_new_seats_all_show_at_once(
+        self, organizer_user, attendee_user, django_capture_on_commit_callbacks
+    ):
+        event = _seated_approved_event(organizer=organizer_user)
+        client = auth_client(attendee_user)
+        assert client.get(f"/events/{event.id}/seats/").json()["seats"] == []
+
+        with django_capture_on_commit_callbacks(execute=True):
+            auth_client(organizer_user).post(
+                f"/events/{event.id}/seats/", _plan(event), format="json"
+            )
+        seats = client.get(f"/events/{event.id}/seats/").json()["seats"]
+        assert len(seats) == 2
+
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post(
+                f"/events/{event.id}/seat-holds/",
+                {"seat_ids": [seats[0]["id"]]},
+                format="json",
+            )
+        seats = client.get(f"/events/{event.id}/seats/").json()["seats"]
+        assert sorted(s["status"] for s in seats) == ["available", "held"]
+
+        event.ticket_tiers.update(name="Renamed")
+        seats = client.get(f"/events/{event.id}/seats/").json()["seats"]
+        assert {s["tier_name"] for s in seats} == {"Renamed"}
 
 
 # ==================================================
@@ -102,7 +182,7 @@ class TestCreateSeats:
             client.post(f"/events/{event.id}/seats/", body, format="json").status_code
             == 201
         )
-        seat_map = client.get(f"/events/{event.id}/seats/").data
+        seat_map = client.get(f"/events/{event.id}/seats/").json()
         assert seat_map["closed_sections"] == ["Balcony"]
         assert {seat["section"] for seat in seat_map["seats"]} == {"Main"}
 
@@ -337,23 +417,7 @@ class TestHoldSeats:
         booking = client.post("/bookings/", {"hold_id": hold.data["hold_id"]})
         return Booking.objects.get(id=booking.data["id"])
 
-    def test_going_back_and_picking_the_same_seat_again_succeeds(
-        self, organizer_user, attendee_user
-    ):
-        event = self._event_with_seats(organizer_user)
-        seat_id = str(EventSeat.objects.filter(event=event).first().id)
-        client = auth_client(attendee_user)
-        first = self._book(client, event, seat_id)
-
-        response = client.post(
-            f"/events/{event.id}/seat-holds/", {"seat_ids": [seat_id]}
-        )
-
-        assert response.status_code == status.HTTP_201_CREATED
-        first.refresh_from_db()
-        assert first.status == Booking.Status.CANCELLED
-
-    def test_picking_a_different_seat_frees_the_first_one(
+    def test_picking_a_seat_keeps_the_buyers_unpaid_booking(
         self, organizer_user, attendee_user
     ):
         event = self._event_with_seats(organizer_user)
@@ -367,10 +431,7 @@ class TestHoldSeats:
 
         assert response.status_code == status.HTTP_201_CREATED
         first.refresh_from_db()
-        seat_a.refresh_from_db()
-        assert first.status == Booking.Status.CANCELLED
-        assert seat_a.status == EventSeat.Status.AVAILABLE
-        assert not first.held_seats().exists()
+        assert first.status == Booking.Status.PENDING
 
     def test_letting_go_frees_the_users_unpaid_booking(
         self, organizer_user, attendee_user
@@ -413,10 +474,93 @@ class TestHoldSeats:
 
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
+    def test_a_standing_quantity_holds_spots_the_server_picks(self, attendee_user):
+        event = standing_event()
+
+        response = auth_client(attendee_user).post(
+            f"/events/{event.id}/seat-holds/",
+            {"section": "Pit", "quantity": 2},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED
+        assert [s["standing"] for s in response.data["seats"]] == [True, True]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {},
+            {"section": "Pit"},
+            {"quantity": 2},
+            {"seat_ids": [str(uuid.uuid4())], "section": "Pit", "quantity": 1},
+            {"section": "Pit", "quantity": 0},
+        ],
+    )
+    def test_a_hold_is_by_seat_or_by_standing_quantity(
+        self, organizer_user, attendee_user, body
+    ):
+        event = self._event_with_seats(organizer_user)
+
+        response = auth_client(attendee_user).post(
+            f"/events/{event.id}/seat-holds/", body, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_clicking_a_held_seat_again_releases_only_it(
+        self, organizer_user, attendee_user
+    ):
+        event = self._event_with_seats(organizer_user)
+        first, second = EventSeat.objects.filter(event=event)
+        client = auth_client(attendee_user)
+        for seat in (first, second):
+            client.post(
+                f"/events/{event.id}/seat-holds/",
+                {"seat_ids": [str(seat.id)]},
+                format="json",
+            )
+
+        response = client.delete(f"/events/{event.id}/seat-holds/{first.id}/")
+        again = client.delete(f"/events/{event.id}/seat-holds/{first.id}/")
+
+        assert response.status_code == again.status_code == 204
+        first.refresh_from_db()
+        second.refresh_from_db()
+        assert (first.status, second.status) == ("available", "held")
+
+    def test_another_buyer_cannot_release_a_seat(self, organizer_user, attendee_user):
+        event = self._event_with_seats(organizer_user)
+        seat = EventSeat.objects.filter(event=event).first()
+        auth_client(attendee_user).post(
+            f"/events/{event.id}/seat-holds/",
+            {"seat_ids": [str(seat.id)]},
+            format="json",
+        )
+
+        response = auth_client(UserFactory(role="attendee")).delete(
+            f"/events/{event.id}/seat-holds/{seat.id}/"
+        )
+
+        assert response.status_code == 204
+        seat.refresh_from_db()
+        assert seat.status == "held"
+
+    def test_releasing_a_seat_needs_a_visible_event_and_a_login(
+        self, api_client, attendee_user
+    ):
+        event = _seated_approved_event()
+        Event.objects.filter(pk=event.pk).update(status=Event.Status.PENDING_APPROVAL)
+        path = f"/events/{event.id}/seat-holds/{uuid.uuid4()}/"
+
+        assert auth_client(attendee_user).delete(path).status_code == 404
+        assert api_client.delete(path).status_code == 401
+
 
 def test_hold_and_checkout_have_a_configured_throttle():
     rates = settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]
     assert rates[EventSeatHoldView.throttle_scope] == "60/min"
+    assert rates[EventSeatListView.throttle_scope] == "30/min"
+    assert EventSeatHoldDetailView.throttle_scope == EventSeatHoldView.throttle_scope
     assert rates[BookingCheckoutView.throttle_scope] == "20/min"
 
 

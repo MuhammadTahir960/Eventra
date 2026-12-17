@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import type { EventSeat } from '@/features/seating/types'
 
 // One page of a DRF list response
 export const page = (results: unknown[]) => ({
@@ -36,6 +37,23 @@ export function renderPage(
 }
 
 // An event as the workspace lists it, on sale; override what a test needs
+// One seat as the seat list and the live socket send it
+export const seatItem = (
+  id: string,
+  extra: Partial<EventSeat> = {},
+): EventSeat => ({
+  id,
+  section: 'Stalls',
+  row_label: 'A',
+  seat_number: 1,
+  standing: false,
+  ticket_tier: 't1',
+  tier_name: 'Stalls',
+  price: '40.00',
+  status: 'available',
+  ...extra,
+})
+
 export const eventItem = (id: string, title: string, extra: object = {}) => ({
   id,
   title,

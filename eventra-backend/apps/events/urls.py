@@ -3,6 +3,7 @@ from rest_framework.routers import SimpleRouter
 
 from apps.seating.views import (
     EventSeatDetailView,
+    EventSeatHoldDetailView,
     EventSeatHoldView,
     EventSeatListView,
 )
@@ -33,6 +34,11 @@ urlpatterns = router.urls + [
         "events/<uuid:event_id>/seat-holds/",
         EventSeatHoldView.as_view(),
         name="event-seat-holds",
+    ),
+    path(
+        "events/<uuid:event_id>/seat-holds/<uuid:seat_id>/",
+        EventSeatHoldDetailView.as_view(),
+        name="event-seat-hold-detail",
     ),
     path(
         "organizer/events/",

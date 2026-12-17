@@ -1,5 +1,6 @@
 import { fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { authStore } from '@/features/auth/auth-store'
 import { ApiError, apiFetch } from '@/lib/api-client'
 import { page, renderPage } from '@/test/render-page'
 import { DoorPage } from './DoorPage'
@@ -14,7 +15,12 @@ const EVENT_ID = '22222222-2222-4222-8222-222222222222'
 function open(checkIn: () => unknown) {
   vi.mocked(apiFetch).mockImplementation(async (path) => {
     if (path === `/events/${EVENT_ID}/`)
-      return { id: EVENT_ID, title: 'Harbour Lights', status: 'approved' }
+      return {
+        id: EVENT_ID,
+        title: 'Harbour Lights',
+        status: 'approved',
+        organizer: 'org-1',
+      }
     if (path === `/events/${EVENT_ID}/check-ins/`) return checkIn()
     if (path === `/events/${EVENT_ID}/sales/`)
       return { tickets_sold: 3, tickets_kept: 2, attended: 1 }
@@ -38,8 +44,35 @@ async function scan(code: string) {
   return input
 }
 
+const signInAsOrganizer = (id: string) =>
+  authStore.setSession(
+    {
+      id,
+      email: 'omar@example.com',
+      role: 'organizer',
+      first_name: 'Omar',
+      last_name: 'Organizer',
+      full_name: 'Omar Organizer',
+      gender: '',
+      avatar: null,
+    },
+    'test-access',
+    'test-refresh',
+  )
+
 describe('DoorPage', () => {
-  afterEach(() => vi.mocked(apiFetch).mockReset())
+  afterEach(() => {
+    vi.mocked(apiFetch).mockReset()
+    authStore.clear()
+  })
+
+  it('shows another organizer’s event as not found', async () => {
+    signInAsOrganizer('org-2')
+    open(() => ({}))
+
+    expect(await screen.findByText('Event not found')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Ticket code')).not.toBeInTheDocument()
+  })
 
   it('sends the trimmed code and shows the seat when admitted', async () => {
     open(() => ({

@@ -229,6 +229,7 @@ REST_FRAMEWORK = {
         "ticket-check-in": "120/min",
         "venue-request": "10/hour",
         "seat-hold": "60/min",
+        "seat-list": "30/min",
         "checkout": "20/min",
         "booking-cancel": "10/hour",
         "event-postpone": "10/hour",

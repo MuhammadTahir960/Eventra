@@ -18,3 +18,4 @@ class SeatHoldAdmin(admin.ModelAdmin):
     list_filter = ("expires_at",)
     search_fields = ("group_id", "user__email")
     list_select_related = ("event_seat", "user")
+    raw_id_fields = ("event_seat",)

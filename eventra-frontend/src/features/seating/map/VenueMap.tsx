@@ -1,6 +1,6 @@
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import {
   anchorOf,
@@ -124,21 +124,10 @@ export default function VenueMap(props: Props) {
     }
   }, [])
 
-  // ---- everything drawn on it: redrawn when anything it shows changes ----
+  // ---- everything drawn on it ----
   const { layout, look, seatColor, ringed, editor, pickSeats, fitKey } = props
-  useEffect(() => {
-    const m = map.current
-    const el = box.current
-    if (!m || !el) return
-    const css = getComputedStyle(el)
-    const resolve = (c: string) =>
-      c.startsWith('var(')
-        ? css.getPropertyValue(c.slice(4, -1)).trim() || c
-        : c
-    const palette = Object.fromEntries(
-      Object.entries(PALETTE).map(([k, v]) => [k, resolve(v)]),
-    ) as Record<keyof typeof PALETTE, string>
-
+  // Seat positions depend on the layout alone, so live updates don't redo them
+  const { owner, radius, near, biggest } = useMemo(() => {
     // Seats, and a spatial grid so a tile only looks at seats near it
     const owner = new Map<string, Section>()
     const radius = new Map<string, number>()
@@ -166,6 +155,26 @@ export default function VenueMap(props: Props) {
           for (const s of grid.get(`${gx},${gy}`) ?? [])
             if (s.x >= x0 && s.x <= x1 && s.y >= y0 && s.y <= y1) fn(s)
     }
+    // The biggest seat: below the size a seat is drawn at, a tile has none
+    const biggest = Math.max(0, ...radius.values())
+    return { owner, radius, near, biggest }
+  }, [layout])
+  // Restyles the shapes and redraws the seats; set by the drawing effect
+  const refresh = useRef<(() => void) | null>(null)
+  // The colours the map was last drawn with, so a refresh isn't doubled
+  const drawnWith = useRef<unknown[]>([])
+  useEffect(() => {
+    const m = map.current
+    const el = box.current
+    if (!m || !el) return
+    const css = getComputedStyle(el)
+    const resolve = (c: string) =>
+      c.startsWith('var(')
+        ? css.getPropertyValue(c.slice(4, -1)).trim() || c
+        : c
+    const palette = Object.fromEntries(
+      Object.entries(PALETTE).map(([k, v]) => [k, resolve(v)]),
+    ) as Record<keyof typeof PALETTE, string>
 
     const drawTile = (canvas: HTMLCanvasElement, coords: L.Coords) => {
       const ctx = canvas.getContext('2d')
@@ -176,16 +185,21 @@ export default function VenueMap(props: Props) {
       const oy = coords.y * 256
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, 256, 256)
+      if (biggest * scale < MIN_SEAT_PX) return
       const byColor = new Map<string, SeatPlace[]>()
       const hollow: SeatPlace[] = []
       const rings: SeatPlace[] = []
+      // A seat whose centre is in a neighbouring tile can still reach into
+      // this one by its radius (plus its ring)
+      const pad = 8 + biggest * scale
       near(
-        (ox - 8) / scale,
-        (oy - 8) / scale,
-        (ox + 264) / scale,
-        (oy + 264) / scale,
+        (ox - pad) / scale,
+        (oy - pad) / scale,
+        (ox + 256 + pad) / scale,
+        (oy + 256 + pad) / scale,
         (s) => {
           if (s.r * scale < MIN_SEAT_PX) return
+          const { seatColor } = latest.current
           const c = seatColor ? seatColor(s) : palette.seat
           if (c === null) hollow.push(s)
           else {
@@ -194,7 +208,7 @@ export default function VenueMap(props: Props) {
             if (list) list.push(s)
             else byColor.set(color, [s])
           }
-          if (ringed?.has(s.key)) rings.push(s)
+          if (latest.current.ringed?.has(s.key)) rings.push(s)
         },
       )
       const dot = (s: SeatPlace, r: number) => {
@@ -258,7 +272,7 @@ export default function VenueMap(props: Props) {
           fillOpacity: 1,
           fillColor: item.style === 'pitch' ? palette.pitch : palette.decor,
         }
-      const s = look(item)
+      const s = latest.current.look(item)
       const chosen = editor?.selected.has(item.id) || s.outlined
       if (s.left !== undefined) {
         const standing = item.kind === 'standing'
@@ -393,7 +407,7 @@ export default function VenueMap(props: Props) {
     }
     const hatch = () => {
       for (const item of layout.elements)
-        if (isSection(item) && look(item).hatched)
+        if (isSection(item) && latest.current.look(item).hatched)
           polys
             .get(item.id)
             ?.getElement()
@@ -419,6 +433,15 @@ export default function VenueMap(props: Props) {
     }
     m.on('zoomend', fitLabels)
     fitLabels()
+    refresh.current = () => {
+      fitLabels()
+      seatLayer.redraw()
+    }
+    drawnWith.current = [
+      latest.current.look,
+      latest.current.seatColor,
+      latest.current.ringed,
+    ]
 
     // ---- editor: the move handle, corner editing and drawing ----
     let cancelled = false
@@ -480,12 +503,22 @@ export default function VenueMap(props: Props) {
 
     return () => {
       cancelled = true
+      refresh.current = null
       m.off('zoomend', fitLabels)
       m.off('click')
       void import('./geoman').then(({ stopDrawing }) => stopDrawing(m))
       for (const layer of added) layer.remove()
     }
-  }, [ready, layout, look, seatColor, ringed, editor, pickSeats])
+    // Colours are read through `latest`; the effect below redraws them
+  }, [ready, layout, editor, pickSeats, owner, radius, near, biggest])
+
+  // A live update changes only colours: restyle and redraw, keep the rest
+  useEffect(() => {
+    const now = [look, seatColor, ringed]
+    if (now.every((v, i) => v === drawnWith.current[i])) return
+    drawnWith.current = now
+    refresh.current?.()
+  }, [look, seatColor, ringed])
 
   // ---- fit the whole layout when a different one is shown ----
   useEffect(() => {
