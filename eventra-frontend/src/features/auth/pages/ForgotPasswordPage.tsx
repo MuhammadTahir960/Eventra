@@ -1,9 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { errorMessage } from '@/lib/api-client'
 import { authApi } from '../api'
 import { AuthLayout } from '../components/AuthLayout'
@@ -27,7 +26,7 @@ export function ForgotPasswordPage() {
       setSent(true)
     } catch (caught) {
       // Mostly the 5-per-hour limit
-      setError(errorMessage(caught, 'Something went wrong. Please try again.'))
+      setError(errorMessage(caught))
     } finally {
       setPending(false)
     }
@@ -35,13 +34,15 @@ export function ForgotPasswordPage() {
 
   return (
     <AuthLayout
-      title="Reset your password"
-      description="Enter your email and we'll send you a reset link."
+      {...(sent
+        ? { title: 'Check your', turn: 'email.' }
+        : {
+            title: 'Reset your',
+            turn: 'password.',
+            description: 'Enter your email and we’ll send you a reset link.',
+          })}
       footer={
-        <Link
-          to="/login"
-          className="font-medium text-ember-deep underline-offset-4 hover:underline"
-        >
+        <Link to="/login" className="link-block text-[15px]">
           Back to sign in
         </Link>
       }
@@ -58,22 +59,19 @@ export function ForgotPasswordPage() {
           noValidate
         >
           {error && <Notice tone="error">{error}</Notice>}
-          <FormField id="forgot-email" label="Email">
-            {(control) => (
-              <Input
-                {...control}
-                type="email"
-                spellCheck={false}
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                autoComplete="email"
-                required
-              />
-            )}
-          </FormField>
+          <TextField
+            id="forgot-email"
+            label="Email"
+            type="email"
+            spellCheck={false}
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            autoComplete="email"
+            required
+          />
           <Button
             type="submit"
-            variant="ink"
+            variant="primary"
             size="lg"
             className="w-full"
             disabled={pending || !email}

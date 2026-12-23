@@ -1,3 +1,4 @@
+import type { Scope } from '@/features/dashboards/api'
 import type { Role } from './auth-store'
 
 // Where each role lands after login
@@ -15,7 +16,7 @@ export interface NavItem {
 }
 
 // Sidebar links of the workspace shell. Server permissions remain the real gate.
-export const WORKSPACE_NAV: Record<'organizer' | 'admin', NavItem[]> = {
+export const WORKSPACE_NAV: Record<Scope, NavItem[]> = {
   organizer: [
     { to: '/organizer', label: 'Dashboard', end: true },
     { to: '/organizer/events', label: 'My events', end: true },
@@ -38,7 +39,7 @@ export const WORKSPACE_NAV: Record<'organizer' | 'admin', NavItem[]> = {
   ],
 }
 
-export const WORKSPACE_LABEL: Record<'organizer' | 'admin', string> = {
+export const WORKSPACE_LABEL: Record<Scope, string> = {
   organizer: 'Organizer workspace',
   admin: 'Admin workspace',
 }

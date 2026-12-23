@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useEffect, useState, type FormEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
-import { errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { ApiError, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { isLongEnough, TOO_SHORT } from '../account-fields'
 import { authApi } from '../api'
 import { AuthLayout } from '../components/AuthLayout'
 import { PasswordField } from '../components/PasswordField'
@@ -18,24 +19,31 @@ export function ResetPasswordPage() {
 
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
-  const [passwordError, setPasswordError] = useState<string | undefined>()
-  const [confirmError, setConfirmError] = useState<string | undefined>()
+  const [errors, setErrors] = useState<{ password?: string; confirm?: string }>(
+    {},
+  )
   const [formError, setFormError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [done, setDone] = useState(false)
+  const [badLink, setBadLink] = useState(!token)
+
+  // Each failed try sets a new object, so the same mistake twice refocuses too
+  useEffect(() => {
+    if (errors.password) document.getElementById('reset-password')?.focus()
+    else if (errors.confirm) document.getElementById('reset-confirm')?.focus()
+  }, [errors])
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
     setFormError(null)
-    setPasswordError(undefined)
-    setConfirmError(undefined)
+    setErrors({})
 
-    if (password.length < 8) {
-      setPasswordError('Use at least 8 characters.')
+    if (!isLongEnough(password)) {
+      setErrors({ password: TOO_SHORT })
       return
     }
     if (password !== confirm) {
-      setConfirmError('The passwords do not match.')
+      setErrors({ confirm: 'The passwords do not match.' })
       return
     }
 
@@ -49,26 +57,27 @@ export function ResetPasswordPage() {
       const strength = firstFieldErrors(caught).new_password
       if (strength) {
         // Strength rules (too common, all numeric, ...)
-        setPasswordError(strength)
+        setErrors({ password: strength })
+      } else if (caught instanceof ApiError && caught.status === 400) {
+        setBadLink(true)
       } else {
-        // Invalid or expired link, or rate limited
-        setFormError(
-          errorMessage(caught, 'Something went wrong. Please try again.'),
-        )
+        // Rate limited, offline or a server error: the link is still good
+        setFormError(errorMessage(caught))
       }
     } finally {
       setPending(false)
     }
   }
 
-  if (!token) {
+  if (badLink) {
     return (
-      <AuthLayout title="Reset your password">
+      <AuthLayout title="Reset your" turn="password.">
         <Notice tone="error">
-          This link is missing its reset code. Request a new one.
+          This link is incomplete, has expired or was already used. Request a
+          new one.
         </Notice>
         <ButtonLink
-          variant="ink"
+          variant="primary"
           size="lg"
           className="w-full"
           to="/forgot-password"
@@ -81,11 +90,9 @@ export function ResetPasswordPage() {
 
   if (done) {
     return (
-      <AuthLayout title="Password updated">
-        <Notice tone="success">
-          Your password was changed. Sign in with the new one.
-        </Notice>
-        <ButtonLink variant="ink" size="lg" className="w-full" to="/login">
+      <AuthLayout title="Password" turn="updated.">
+        <Notice tone="success">Sign in with your new password.</Notice>
+        <ButtonLink variant="primary" size="lg" className="w-full" to="/login">
           Sign in
         </ButtonLink>
       </AuthLayout>
@@ -93,24 +100,17 @@ export function ResetPasswordPage() {
   }
 
   return (
-    <AuthLayout title="Choose a new password">
+    <AuthLayout title="Choose a new" turn="password.">
       <form onSubmit={handleSubmit} className="flex flex-col gap-5" noValidate>
-        {formError && (
-          <Notice tone="error">
-            {formError}{' '}
-            <Link to="/forgot-password" className="underline">
-              Request a new link
-            </Link>
-          </Notice>
-        )}
+        {formError && <Notice tone="error">{formError}</Notice>}
         <PasswordField
           id="reset-password"
           label="New password"
           value={password}
           onChange={setPassword}
           autoComplete="new-password"
-          hint="At least 8 characters. Not too common, not all numbers."
-          error={passwordError}
+          rules
+          error={errors.password}
         />
         <PasswordField
           id="reset-confirm"
@@ -118,11 +118,11 @@ export function ResetPasswordPage() {
           value={confirm}
           onChange={setConfirm}
           autoComplete="new-password"
-          error={confirmError}
+          error={errors.confirm}
         />
         <Button
           type="submit"
-          variant="ink"
+          variant="primary"
           size="lg"
           className="w-full"
           disabled={pending}

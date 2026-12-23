@@ -10,6 +10,12 @@ export const ROLE_LABEL: Record<Role, string> = {
   admin: 'Admin',
 }
 
+export const GENDER_LABEL = {
+  female: 'Female',
+  male: 'Male',
+  other: 'Other',
+}
+
 // Shape of GET /auth/me/ (the backend's UserSerializer)
 export interface SessionUser {
   id: string
@@ -19,9 +25,10 @@ export interface SessionUser {
   last_name: string
   // The two names joined, as the backend's User.full_name
   full_name: string
-  gender: 'male' | 'female' | 'other' | ''
+  gender: keyof typeof GENDER_LABEL | ''
   // Static asset key derived from gender; null when gender was never set
   avatar: string | null
+  created_at: string
   // Organizers only; the number is always masked ("•••• 4821")
   payout_account?: PayoutAccount | null
 }
@@ -55,6 +62,8 @@ interface AuthState {
   refreshToken: string | null
   // 'restoring' while a saved session is being re-validated after a reload
   status: 'restoring' | 'ready'
+  // The server ended the session, so the sign-in page says why it's there
+  expired: boolean
 }
 
 const REFRESH_KEY = 'eventra-refresh'
@@ -82,6 +91,7 @@ let state: AuthState = {
   accessToken: null,
   refreshToken: savedRefresh,
   status: savedRefresh ? 'restoring' : 'ready',
+  expired: false,
 }
 const listeners = new Set<() => void>()
 
@@ -104,7 +114,13 @@ export const authStore = {
   // Fully signed in
   setSession(user: SessionUser, accessToken: string, refreshToken: string) {
     saveRefreshToken(refreshToken)
-    update({ user, accessToken, refreshToken, status: 'ready' })
+    update({
+      user,
+      accessToken,
+      refreshToken,
+      status: 'ready',
+      expired: false,
+    })
   },
   setUser(user: SessionUser) {
     update({ ...state, user })
@@ -112,13 +128,14 @@ export const authStore = {
   markReady() {
     update({ ...state, status: 'ready' })
   },
-  clear() {
+  clear(expired = false) {
     saveRefreshToken(null)
     update({
       user: null,
       accessToken: null,
       refreshToken: null,
       status: 'ready',
+      expired,
     })
   },
 }

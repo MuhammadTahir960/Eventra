@@ -1,9 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
-import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { ApiError, errorMessage } from '@/lib/api-client'
 import { AuthLayout } from '../components/AuthLayout'
 import { PasswordField } from '../components/PasswordField'
@@ -15,7 +14,7 @@ import { usePageTitle } from '@/lib/use-page-title'
 
 export function LoginPage() {
   usePageTitle('Sign in')
-  const { user } = useAuth()
+  const { user, expired } = useAuth()
   const location = useLocation()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -42,8 +41,8 @@ export function LoginPage() {
         // 401 covers a wrong password and an account not yet verified; the
         // library's wording ("No active account found...") explains neither
         caught instanceof ApiError && caught.status === 401
-          ? "That email and password don't match an active account. If you just signed up, open the verification link we emailed you first."
-          : errorMessage(caught, 'Something went wrong. Please try again.'),
+          ? 'That email and password don’t match an active account. If you just signed up, open the verification link we emailed you first.'
+          : errorMessage(caught),
       )
       setPending(false)
     }
@@ -60,36 +59,38 @@ export function LoginPage() {
 
   return (
     <AuthLayout
-      title="Sign in"
-      description="Welcome back. Use the email you registered with."
+      title="Good to"
+      turn="see you."
       footer={
         <>
           New to Eventra?{' '}
-          <Link
-            to="/register"
-            className="font-medium text-ember-deep underline-offset-4 hover:underline"
-          >
+          <Link to="/register" className="link-block text-[15px]">
             Create an account
           </Link>
         </>
       }
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-5" noValidate>
-        {error && <Notice tone="error">{error}</Notice>}
+        {error ? (
+          <Notice tone="error">{error}</Notice>
+        ) : (
+          expired && (
+            <Notice tone="warning">
+              You’ve been signed out. Sign in again to carry on.
+            </Notice>
+          )
+        )}
 
-        <FormField id="login-email" label="Email">
-          {(control) => (
-            <Input
-              {...control}
-              type="email"
-              spellCheck={false}
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              autoComplete="email"
-              required
-            />
-          )}
-        </FormField>
+        <TextField
+          id="login-email"
+          label="Email"
+          type="email"
+          spellCheck={false}
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+          autoComplete="email"
+          required
+        />
 
         <PasswordField
           id="login-password"
@@ -102,7 +103,7 @@ export function LoginPage() {
         <div className="text-right text-sm">
           <Link
             to="/forgot-password"
-            className="py-3 font-medium text-ember-deep underline-offset-4 hover:underline"
+            className="py-3 font-medium text-flame-text underline-offset-4 hover:underline"
           >
             Forgot your password?
           </Link>
@@ -110,7 +111,7 @@ export function LoginPage() {
 
         <Button
           type="submit"
-          variant="ink"
+          variant="primary"
           size="lg"
           className="w-full"
           disabled={pending}
