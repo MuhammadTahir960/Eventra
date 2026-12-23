@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router-dom'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { Notice } from '@/components/Notice'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useAuth } from '@/features/auth/auth-store'
 import { EventNotFound } from '@/features/events/components/EventNotFound'
 import { useEvent } from '@/features/events/hooks'
 import { ownsEvent } from '@/features/events/status'
-import { ApiError, errorMessage } from '@/lib/api-client'
+import { errorMessage, isNotFound } from '@/lib/api-client'
 import { TIME_OF_DAY } from '@/lib/constants'
 import { formatDate } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
@@ -114,18 +115,14 @@ export function DoorPage() {
     return () => clearTimeout(timer)
   }, [result])
 
-  if (
-    !isUuid(id) ||
-    (event.error instanceof ApiError && event.error.status === 404) ||
-    othersEvent
-  ) {
+  if (!isUuid(id) || isNotFound(event.error) || othersEvent) {
     return <EventNotFound />
+  }
+  if (failedToLoad(event)) {
+    return <LoadError query={event} />
   }
   if (event.isPending) {
     return <LoadingBlock label="Loading event" className="h-64" />
-  }
-  if (event.isError) {
-    return <Notice tone="error">{event.error.message}</Notice>
   }
 
   function show(next: Result) {

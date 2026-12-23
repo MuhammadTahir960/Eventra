@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch, type RequestOptions } from '@/lib/api-client'
+import { ApiError, apiFetch, type RequestOptions } from '@/lib/api-client'
 import { page, renderPage } from '@/test/render-page'
 import { PayoutsPage } from './PayoutsPage'
 
@@ -53,6 +53,18 @@ async function openEvent() {
 
 describe('PayoutsPage', () => {
   afterEach(() => vi.mocked(apiFetch).mockReset())
+
+  it('loads all three lists again with one Try again', async () => {
+    vi.mocked(apiFetch).mockRejectedValue(new ApiError(500, 'Our side broke.'))
+    renderPage(<PayoutsPage scope="organizer" />)
+    const again = await screen.findByRole('button', { name: 'Try again' })
+
+    vi.mocked(apiFetch).mockResolvedValue(page([]))
+    fireEvent.click(again)
+    expect(
+      await screen.findByRole('heading', { name: 'No payouts yet.' }),
+    ).toBeInTheDocument()
+  })
 
   it('counts each tab from the server and pages through it', async () => {
     const paid = (n: number) => ({

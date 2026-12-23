@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { authStore } from '@/features/auth/auth-store'
 import { ApiError, apiFetch, type RequestOptions } from '@/lib/api-client'
-import { page, renderPage } from '@/test/render-page'
+import { page, renderPage, signIn } from '@/test/render-page'
 import type { EventItem } from '@/features/events/types'
 import { TrashPage } from './TrashPage'
 
@@ -33,23 +33,6 @@ const VENUE = {
   updated_at: '2026-12-07T09:00:00Z',
 }
 
-function signInAs(role: 'admin' | 'organizer') {
-  authStore.setSession(
-    {
-      id: 'u1',
-      email: `${role}@example.com`,
-      role,
-      first_name: 'Test',
-      last_name: 'User',
-      full_name: 'Test User',
-      gender: 'other',
-      avatar: null,
-    },
-    'test-access',
-    'test-refresh',
-  )
-}
-
 function serve(
   respond: (path: string, options: RequestOptions) => unknown = () => undefined,
 ) {
@@ -78,7 +61,7 @@ describe('TrashPage', () => {
   })
 
   it('shows admins deleted venues, and restores one', async () => {
-    signInAs('admin')
+    signIn({ role: 'admin' })
     serve()
     fireEvent.click(await screen.findByRole('button', { name: /Venues/ }))
     fireEvent.click(
@@ -98,7 +81,7 @@ describe('TrashPage', () => {
   })
 
   it('shows organizers no venues', async () => {
-    signInAs('organizer')
+    signIn({ role: 'organizer' })
     serve()
     expect(await screen.findByText('Old Jazz Night')).toBeInTheDocument()
     expect(

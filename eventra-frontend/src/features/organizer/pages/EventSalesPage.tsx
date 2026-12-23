@@ -1,8 +1,10 @@
+import type { Scope } from '@/features/dashboards/api'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { SearchForm } from '@/components/SearchForm'
@@ -12,7 +14,8 @@ import { SoldBar } from '@/features/dashboards/components/SoldBar'
 import { PAYOUT_LABEL } from '@/features/dashboards/constants'
 import { EVENT_STATUS } from '@/features/events/status'
 import { useEvent } from '@/features/events/hooks'
-import { errorMessage } from '@/lib/api-client'
+import { EventNotFound } from '@/features/events/components/EventNotFound'
+import { isNotFound } from '@/lib/api-client'
 import { isUuid } from '@/lib/ids'
 import {
   formatDateTime,
@@ -73,15 +76,15 @@ function Tickets({ id, currency }: { id: string; currency: string }) {
         </div>
       </div>
 
-      {tickets.isError ? (
-        <Notice tone="error">
-          {errorMessage(tickets.error, 'Tickets could not be loaded.')}
-        </Notice>
+      {failedToLoad(tickets) ? (
+        <LoadError query={tickets} fallback="Tickets could not be loaded." />
       ) : !tickets.data ? (
         <LoadingBlock label="Loading tickets" className="h-48" />
       ) : tickets.data.count === 0 ? (
         <EmptyState
-          title={filters.search ? 'No one by that name' : 'No tickets sold yet'}
+          outline="rows"
+          title={filters.search ? 'No one by' : 'No tickets sold'}
+          turn={filters.search ? 'that name.' : 'yet.'}
           body={filters.search ? 'Try another name or code.' : undefined}
         />
       ) : (
@@ -146,9 +149,7 @@ function Tickets({ id, currency }: { id: string; currency: string }) {
           </TableFrame>
           <Pagination
             page={filters.page}
-            count={tickets.data.count}
-            hasPrevious={Boolean(tickets.data.previous)}
-            hasNext={Boolean(tickets.data.next)}
+            data={tickets.data}
             onPage={(page) => setFilters({ ...filters, page })}
           />
         </>
@@ -160,11 +161,7 @@ function Tickets({ id, currency }: { id: string; currency: string }) {
   )
 }
 
-export function EventSalesPage({
-  scope = 'organizer',
-}: {
-  scope?: 'organizer' | 'admin'
-}) {
+export function EventSalesPage({ scope = 'organizer' }: { scope?: Scope }) {
   const { id } = useParams()
   const event = useEvent(id)
   usePageTitle(event.data ? `Sales: ${event.data.title}` : 'Sales')
@@ -173,15 +170,11 @@ export function EventSalesPage({
   // summary's currency before it can show, but not before it can load
   useEventTickets(id, FIRST_TICKETS)
 
-  if (!isUuid(id)) {
-    return <Notice tone="error">That sales report doesn’t exist.</Notice>
+  if (!isUuid(id) || isNotFound(sales.error)) {
+    return <EventNotFound />
   }
-  if (sales.isError) {
-    return (
-      <Notice tone="error">
-        {errorMessage(sales.error, 'Sales could not be loaded.')}
-      </Notice>
-    )
+  if (failedToLoad(sales)) {
+    return <LoadError query={sales} fallback="Sales could not be loaded." />
   }
 
   const data = sales.data

@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { authStore } from '@/features/auth/auth-store'
 import { ApiError, apiFetch } from '@/lib/api-client'
-import { page, renderPage } from '@/test/render-page'
+import { page, renderPage, signIn } from '@/test/render-page'
 import { DoorPage } from './DoorPage'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
@@ -44,22 +44,6 @@ async function scan(code: string) {
   return input
 }
 
-const signInAsOrganizer = (id: string) =>
-  authStore.setSession(
-    {
-      id,
-      email: 'omar@example.com',
-      role: 'organizer',
-      first_name: 'Omar',
-      last_name: 'Organizer',
-      full_name: 'Omar Organizer',
-      gender: '',
-      avatar: null,
-    },
-    'test-access',
-    'test-refresh',
-  )
-
 describe('DoorPage', () => {
   afterEach(() => {
     vi.mocked(apiFetch).mockReset()
@@ -67,10 +51,12 @@ describe('DoorPage', () => {
   })
 
   it('shows another organizer’s event as not found', async () => {
-    signInAsOrganizer('org-2')
+    signIn({ id: 'org-2', role: 'organizer' })
     open(() => ({}))
 
-    expect(await screen.findByText('Event not found')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'No such event.' }),
+    ).toBeInTheDocument()
     expect(screen.queryByLabelText('Ticket code')).not.toBeInTheDocument()
   })
 

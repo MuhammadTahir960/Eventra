@@ -78,7 +78,7 @@ describe('CreateEventPage', () => {
     await waitFor(() => expect(next).toBeEnabled())
     expect(
       screen.getByRole('button', { name: /Theatre\s*2 places/ }),
-    ).toHaveAttribute('aria-pressed', 'true')
+    ).toHaveAttribute('aria-current', 'true')
     expect(
       await screen.findByRole('img', { name: 'Seat map: Theatre' }),
     ).toBeInTheDocument()

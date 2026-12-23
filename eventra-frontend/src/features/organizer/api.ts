@@ -64,21 +64,13 @@ export type EventPatch = Partial<
     | 'start_datetime'
     | 'end_datetime'
     | 'max_tickets_per_buyer'
-  > & { category: string }
+  > & { category: string; photo: File }
 >
 
-export function useUpdateEvent(id: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (patch: EventPatch) =>
-      apiFetch<EventItem>(`/events/${id}/`, { method: 'PATCH', body: patch }),
-    onSuccess: (event) => {
-      client.setQueryData(['events', 'detail', id], event)
-      void client.invalidateQueries({ queryKey: ['organizer', 'events'] })
-      void client.invalidateQueries({ queryKey: ['events', 'list'] })
-    },
-  })
-}
+export const useUpdateEvent = (id: string) =>
+  useEventAction((patch: EventPatch) =>
+    apiFetch<EventItem>(`/events/${id}/`, { method: 'PATCH', body: patch }),
+  )
 
 // A lower price refunds buyers who paid more; an organizer's price change
 // sends the event back for review (the backend decides both)
@@ -107,48 +99,46 @@ function refreshEventLists(client: QueryClient) {
   void client.invalidateQueries({ queryKey: ['events', 'list'] })
 }
 
-function refreshEvent(client: QueryClient, event: EventItem) {
-  client.setQueryData(['events', 'detail', event.id], event)
-  refreshEventLists(client)
+// A change to one event that answers with the event as it is now
+function useEventAction<TVars>(request: (vars: TVars) => Promise<EventItem>) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: request,
+    onSuccess: (event) => {
+      const queryKey = ['events', 'detail', event.id]
+      client.setQueryData(queryKey, event)
+      // Only a GET carries the lowest price and whether it's sold out
+      void client.invalidateQueries({ queryKey })
+      refreshEventLists(client)
+    },
+  })
 }
 
 // Owner or admin. Cancelling refunds every booking, so callers confirm first.
-export function useCancelEvent() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<EventItem>(`/events/${id}/cancel/`, { method: 'POST' }),
-    onSuccess: (event) => refreshEvent(client, event),
-  })
-}
+export const useCancelEvent = () =>
+  useEventAction((id: string) =>
+    apiFetch<EventItem>(`/events/${id}/cancel/`, { method: 'POST' }),
+  )
 
 // Owner or admin: push the end time later (rain delay, overrun, resumed next
 // day). No review; ticket holders are emailed if the day changes.
-export function useRunningLate(id: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (endDatetime: string) =>
-      apiFetch<EventItem>(`/events/${id}/end-extensions/`, {
-        method: 'POST',
-        body: { end_datetime: endDatetime },
-      }),
-    onSuccess: (event) => refreshEvent(client, event),
-  })
-}
+export const useRunningLate = (id: string) =>
+  useEventAction((end_datetime: string) =>
+    apiFetch<EventItem>(`/events/${id}/end-extensions/`, {
+      method: 'POST',
+      body: { end_datetime },
+    }),
+  )
 
 // Owner or admin: move the whole event to a later date. Tickets stay valid;
 // buyers are emailed and can ask for a refund until a day before.
-export function usePostponeEvent(id: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (dates: { start_datetime: string; end_datetime: string }) =>
-      apiFetch<EventItem>(`/events/${id}/postponements/`, {
-        method: 'POST',
-        body: dates,
-      }),
-    onSuccess: (event) => refreshEvent(client, event),
-  })
-}
+export const usePostponeEvent = (id: string) =>
+  useEventAction((dates: { start_datetime: string; end_datetime: string }) =>
+    apiFetch<EventItem>(`/events/${id}/postponements/`, {
+      method: 'POST',
+      body: dates,
+    }),
+  )
 
 // ---------- door ----------
 
@@ -184,12 +174,11 @@ export function useTrashedEvents(page: number) {
   })
 }
 
-// Owner or admin; only cancelled or completed events (the backend says why not)
-export function useMoveToTrash() {
+function useDeleteEvent(query?: { hard: true }) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (id: string) =>
-      apiFetch<void>(`/events/${id}/`, { method: 'DELETE' }),
+      apiFetch<void>(`/events/${id}/`, { method: 'DELETE', query }),
     onSuccess: (_, id) => {
       // Its public page is gone for everyone but its buyers
       client.removeQueries({ queryKey: ['events', 'detail', id] })
@@ -198,30 +187,16 @@ export function useMoveToTrash() {
   })
 }
 
-export function useRestoreEvent() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<EventItem>(`/events/${id}/restore/`, { method: 'POST' }),
-    onSuccess: (event) => refreshEvent(client, event),
-  })
-}
+// Owner or admin; only cancelled or completed events (the backend says why not)
+export const useMoveToTrash = () => useDeleteEvent()
 
 // Refused (409) while bookings, tickets or payouts point at the event
-export function useDeleteForever() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<void>(`/events/${id}/`, {
-        method: 'DELETE',
-        query: { hard: true },
-      }),
-    onSuccess: (_, id) => {
-      client.removeQueries({ queryKey: ['events', 'detail', id] })
-      refreshEventLists(client)
-    },
-  })
-}
+export const useDeleteForever = () => useDeleteEvent({ hard: true })
+
+export const useRestoreEvent = () =>
+  useEventAction((id: string) =>
+    apiFetch<EventItem>(`/events/${id}/restore/`, { method: 'POST' }),
+  )
 
 // ---------- sales ----------
 
@@ -333,7 +308,7 @@ export const PAYOUT_STATUS: Record<
 }
 
 // Organizers see their own payouts; admins see everyone's
-export function usePayouts(scope: 'organizer' | 'admin', page: number) {
+export function usePayouts(scope: Scope, page: number) {
   return usePagedList<Payout>(
     [scope, 'payouts', 'paid', page],
     `/${scope}/payouts/`,
@@ -363,7 +338,7 @@ export interface AwaitingPayout {
 // `eligible`: the 24-hour wait is over, so it can be paid out ("Ready");
 // otherwise it's still "Upcoming"
 export function useAwaitingPayouts(
-  scope: 'organizer' | 'admin',
+  scope: Scope,
   eligible: boolean,
   page: number,
 ) {
@@ -374,34 +349,6 @@ export function useAwaitingPayouts(
       : '/organizer/payouts/upcoming/',
     { eligible, page },
   )
-}
-
-// Admin only: creates the payout and starts settling it in one step
-export function usePayOut() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (eventId: string) =>
-      apiFetch<Payout>(`/admin/events/${eventId}/payouts/`, { method: 'POST' }),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ['admin', 'payouts'] })
-    },
-  })
-}
-
-// Admin only: refund every buyer a share of what they paid (an event that
-// was cut short). Allowed once per event, before the payout.
-export function useRefundPart() {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: ({ eventId, percent }: { eventId: string; percent: number }) =>
-      apiFetch<{ refunds: number; amount: string }>(
-        `/admin/events/${eventId}/partial-refunds/`,
-        { method: 'POST', body: { percent } },
-      ),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ['admin', 'payouts'] })
-    },
-  })
 }
 
 // ---------- venue requests ----------

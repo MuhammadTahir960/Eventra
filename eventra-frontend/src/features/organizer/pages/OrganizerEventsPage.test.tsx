@@ -127,6 +127,15 @@ describe('OrganizerEventsPage', () => {
       expect(menu.getByRole('menuitem', { name })).toBeInTheDocument()
   })
 
+  it('shows the event’s own photo on its card, for the reviewer too', async () => {
+    serve(ALL, { ...ON_SALE, photo: 'https://media.example/orchard.webp' })
+    const panel = await openEvent('The Glass Orchard')
+    expect(panel.getByAltText('Photo for The Glass Orchard')).toHaveAttribute(
+      'src',
+      'https://media.example/orchard.webp',
+    )
+  })
+
   it('offers the door check only once the door is open', async () => {
     serve(ALL, { ...ON_SALE, door_opens_at: '2099-01-01T09:00:00Z' })
     const panel = await openEvent('The Glass Orchard')

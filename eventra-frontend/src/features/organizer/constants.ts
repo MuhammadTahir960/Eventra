@@ -8,6 +8,9 @@ export const MAX_LEAD_DAYS = 730
 // Organizers list at least this long ahead so an admin can review in time
 export const ORGANIZER_NOTICE_HOURS = 24
 
+export const EVENT_PHOTO_HINT =
+  "A wide picture of the event works best. Without one, the venue's photo is shown."
+
 export const CREATE_STAGE_LABEL = {
   event: 'creating the event',
   tiers: 'adding the ticket tiers',
@@ -18,6 +21,7 @@ export const CREATE_STAGE_LABEL = {
 export const EVENT_SERVER_FIELD: Record<string, string> = {
   title: 'title',
   description: 'description',
+  photo: 'photo',
   max_tickets_per_buyer: 'maxTickets',
   category: 'category',
   start_datetime: 'start',
@@ -38,6 +42,7 @@ export const DETAILS_STEP_FIELDS = new Set([
   'title',
   'category',
   'description',
+  'photo',
   'maxTickets',
   'start',
   'end',

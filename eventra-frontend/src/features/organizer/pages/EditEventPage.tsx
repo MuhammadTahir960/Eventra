@@ -1,6 +1,9 @@
+import { SentBackNotice } from '@/features/events/components/SentBackNotice'
 import { useMemo, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router-dom'
-import { FormField } from '@/components/FormField'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadingBlock } from '@/components/LoadingBlock'
+import { LoadError } from '@/components/LoadError'
 import { Notice } from '@/components/Notice'
 import { Steps } from '@/components/Steps'
 import { Tabs } from '@/components/Tabs'
@@ -9,13 +12,16 @@ import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { Input } from '@/components/ui/input'
-import { NativeSelect } from '@/components/ui/native-select'
-import { Textarea } from '@/components/ui/textarea'
 import { useCategories } from '@/features/catalog/hooks'
 import { useEvent, useTicketTiers } from '@/features/events/hooks'
-import { EVENT_STATUS, ownsEvent } from '@/features/events/status'
+import { EVENT_STATUS, ownsEvent, TERMINAL } from '@/features/events/status'
 import type { EventItem } from '@/features/events/types'
-import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import {
+  isNotFound,
+  apiFetch,
+  errorMessage,
+  firstFieldErrors,
+} from '@/lib/api-client'
 import {
   formatAsTyped,
   formatMoney,
@@ -26,7 +32,14 @@ import {
 import { sumPrices, toCents } from '@/lib/money'
 import { tierColor, tierRanks } from '@/lib/tier-colors'
 import { KeyDot } from '@/features/seating/components/SeatMapKey'
+import {
+  AboutFields,
+  CategoryField,
+  DateFields,
+  TitleField,
+} from '../components/EventDetailFields'
 import { SeatClosing } from '../components/SeatClosing'
+import { EventNotFound } from '@/features/events/components/EventNotFound'
 import { isUuid } from '@/lib/ids'
 import {
   useEventSales,
@@ -35,33 +48,20 @@ import {
   type EventPatch,
 } from '../api'
 import { usePageTitle } from '@/lib/use-page-title'
-import {
-  EVENT_SERVER_FIELD,
-  MAX_TICKETS_PER_BUYER,
-  ORGANIZER_NOTICE_HOURS,
-} from '../constants'
-import { validateDetails } from '../create-event'
+import { EVENT_SERVER_FIELD, ORGANIZER_NOTICE_HOURS } from '../constants'
+import { validateDetails, type EventDetails } from '../create-event'
 import { useAuth } from '@/features/auth/auth-store'
 
 const FORM_TO_SERVER_FIELD = Object.fromEntries(
   Object.entries(EVENT_SERVER_FIELD).map(([server, form]) => [form, server]),
 )
-import { LoadingBlock } from '@/components/LoadingBlock'
 
-interface Values {
-  title: string
-  description: string
-  category: string
-  start: string
-  end: string
-  maxTickets: string
-}
-
-function initialValues(event: EventItem): Values {
+function initialValues(event: EventItem): EventDetails {
   return {
     title: event.title,
     description: event.description,
-    category: event.category?.id ?? '',
+    photo: null,
+    categoryId: event.category?.id ?? '',
     start: toLocalInput(event.start_datetime, event.time_zone),
     end: toLocalInput(event.end_datetime, event.time_zone),
     maxTickets: String(event.max_tickets_per_buyer),
@@ -70,13 +70,14 @@ function initialValues(event: EventItem): Values {
 
 // Only the fields that really changed are sent, so an untouched date never
 // sends the event back for approval
-function diff(event: EventItem, values: Values): EventPatch {
+function diff(event: EventItem, values: EventDetails): EventPatch {
   const patch: EventPatch = {}
   if (values.title.trim() !== event.title) patch.title = values.title.trim()
   if (values.description.trim() !== event.description)
     patch.description = values.description.trim()
-  if (values.category !== (event.category?.id ?? ''))
-    patch.category = values.category
+  if (values.photo) patch.photo = values.photo
+  if (values.categoryId !== (event.category?.id ?? ''))
+    patch.category = values.categoryId
   if (values.start !== toLocalInput(event.start_datetime, event.time_zone))
     patch.start_datetime = values.start
   if (values.end !== toLocalInput(event.end_datetime, event.time_zone))
@@ -127,15 +128,12 @@ function EditForm({ event }: { event: EventItem }) {
     !isAdmin &&
     event.status !== 'pending_approval' &&
     ('title' in patch ||
+      'photo' in patch ||
       'category' in patch ||
       'start_datetime' in patch ||
       'end_datetime' in patch ||
       repriced.length > 0)
   const refundWhen = isAdmin ? 'when you save' : 'once an admin approves'
-
-  function set<K extends keyof Values>(key: K, value: Values[K]) {
-    setValues((current) => ({ ...current, [key]: value }))
-  }
 
   async function handleSubmit(submit: FormEvent) {
     submit.preventDefault()
@@ -182,7 +180,14 @@ function EditForm({ event }: { event: EventItem }) {
       })
     } catch (caught) {
       const fields = firstFieldErrors(caught)
-      setErrors(fields)
+      setErrors(
+        Object.fromEntries(
+          Object.entries(fields).map(([field, message]) => [
+            EVENT_SERVER_FIELD[field] ?? field,
+            message,
+          ]),
+        ),
+      )
       if (Object.keys(fields).length > 0) setStep(0)
       else
         setNotice({
@@ -196,12 +201,12 @@ function EditForm({ event }: { event: EventItem }) {
 
   function validate() {
     const found = validateDetails(
-      { ...values, categoryId: values.category },
+      values,
       new Date(),
       isAdmin ? 0 : ORGANIZER_NOTICE_HOURS,
     )
     // Like the backend, check only what the edit sends; a new start is
-    // checked against the end too. Errors show under the API's field names.
+    // checked against the end too
     const sent = new Set(Object.keys(patch))
     if (sent.has('start_datetime')) sent.add('end_datetime')
     const priceErrors = tierList
@@ -215,9 +220,9 @@ function EditForm({ event }: { event: EventItem }) {
         'Enter an amount, like 2500 or 2500.50.',
       ])
     return Object.fromEntries([
-      ...Object.entries(found)
-        .map(([field, message]) => [FORM_TO_SERVER_FIELD[field], message])
-        .filter(([field]) => sent.has(field)),
+      ...Object.entries(found).filter(([field]) =>
+        sent.has(FORM_TO_SERVER_FIELD[field]),
+      ),
       ...priceErrors,
     ])
   }
@@ -244,7 +249,7 @@ function EditForm({ event }: { event: EventItem }) {
       'category' in patch,
       'Category',
       event.category?.name ?? '—',
-      categoryName(values.category),
+      categoryName(values.categoryId),
     ],
     [
       'start_datetime' in patch,
@@ -259,6 +264,12 @@ function EditForm({ event }: { event: EventItem }) {
       formatAsTyped(values.end),
     ],
     ['description' in patch, 'Description', 'Previous text', 'New text'],
+    [
+      'photo' in patch,
+      'Photo',
+      event.photo ? 'Previous photo' : 'No photo',
+      values.photo?.name ?? '',
+    ],
     [
       'max_tickets_per_buyer' in patch,
       'Tickets per buyer',
@@ -275,6 +286,13 @@ function EditForm({ event }: { event: EventItem }) {
       formatMoney(prices[tier.id], event.currency),
       priceNote(tier, prices[tier.id]),
     ])
+
+  const details = {
+    values,
+    errors,
+    onChange: (change: Partial<EventDetails>) =>
+      setValues((current) => ({ ...current, ...change })),
+  }
 
   return (
     <form onSubmit={handleSubmit} noValidate>
@@ -323,116 +341,28 @@ function EditForm({ event }: { event: EventItem }) {
         {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
         {needsReview && (
           <Notice tone="warning">
-            Changing the title, category, dates or a ticket price sends the
-            event back to an admin for approval. It comes off sale until it's
-            approved again. Buyers keep their tickets either way.
+            Changing the title, photo, category, dates or a ticket price sends
+            the event back to an admin for approval. It comes off sale until
+            it's approved again. Buyers keep their tickets either way.
           </Notice>
         )}
         {step === 0 ? (
           <>
             <h2 className="font-display text-3xl">Details</h2>
-            <FormField id="edit-title" label="Title" error={errors.title}>
-              {(control) => (
-                <Input
-                  {...control}
-                  value={values.title}
-                  maxLength={100}
-                  onChange={(e) => set('title', e.target.value)}
-                />
+            <TitleField {...details} />
+            <CategoryField
+              {...details}
+              categories={(categories.data?.list ?? []).filter(
+                (category) =>
+                  !category.admin_only || category.id === event.category?.id,
               )}
-            </FormField>
-
-            <FormField
-              id="edit-category"
-              label="Category"
-              error={errors.category}
-            >
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  value={values.category}
-                  onChange={(e) => set('category', e.target.value)}
-                >
-                  {(categories.data?.list ?? [])
-                    .filter(
-                      (category) =>
-                        !category.admin_only ||
-                        category.id === event.category?.id,
-                    )
-                    .map((category) => (
-                      <option key={category.id} value={category.id}>
-                        {category.name}
-                      </option>
-                    ))}
-                </NativeSelect>
-              )}
-            </FormField>
-
-            <div className="grid gap-5 sm:grid-cols-2">
-              <FormField
-                id="edit-start"
-                label="Starts"
-                error={errors.start_datetime}
-              >
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="datetime-local"
-                    value={values.start}
-                    onChange={(e) => set('start', e.target.value)}
-                  />
-                )}
-              </FormField>
-              <FormField id="edit-end" label="Ends" error={errors.end_datetime}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="datetime-local"
-                    value={values.end}
-                    onChange={(e) => set('end', e.target.value)}
-                  />
-                )}
-              </FormField>
-              <p className="text-sm text-muted-foreground sm:col-span-2">
-                Times are local to the venue ({event.time_zone}).
-              </p>
-            </div>
-
-            <FormField
-              id="edit-description"
-              label="Description"
-              error={errors.description}
-            >
-              {(control) => (
-                <Textarea
-                  {...control}
-                  rows={6}
-                  maxLength={5000}
-                  value={values.description}
-                  onChange={(e) => set('description', e.target.value)}
-                />
-              )}
-            </FormField>
-
-            <FormField
-              id="edit-max-tickets"
-              label="Tickets per buyer"
-              hint={`The most one account can buy for this event (1 to ${MAX_TICKETS_PER_BUYER}). Tickets already sold aren't affected.`}
-              error={errors.max_tickets_per_buyer}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={MAX_TICKETS_PER_BUYER}
-                  className="sm:w-40"
-                  value={values.maxTickets}
-                  onChange={(e) => set('maxTickets', e.target.value)}
-                />
-              )}
-            </FormField>
+            />
+            <DateFields {...details} timeZone={event.time_zone} />
+            <AboutFields
+              {...details}
+              savedPhoto={event.photo}
+              ticketsNote=" Tickets already sold aren't affected."
+            />
 
             <h3 className="mt-2 font-display text-2xl">Ticket prices</h3>
             <p className="-mt-2 text-sm text-muted-foreground">
@@ -441,10 +371,11 @@ function EditForm({ event }: { event: EventItem }) {
               their price, and a lower price refunds them the difference. A free
               tier stays free.
             </p>
-            {tiers.isError ? (
-              <Notice tone="error">
-                The ticket tiers could not be loaded.
-              </Notice>
+            {failedToLoad(tiers) ? (
+              <LoadError
+                query={tiers}
+                fallback="The ticket tiers could not be loaded."
+              />
             ) : (
               <TableFrame>
                 <thead>
@@ -576,12 +507,11 @@ export function EditEventPage() {
 
   // Public events load for anyone, but only their organizer edits them
   const othersEvent = user && event.data && !ownsEvent(event.data, user)
-  if (!isUuid(id) || event.isError || othersEvent) {
-    return (
-      <Notice tone="error">
-        {errorMessage(event.error, 'This event could not be found.')}
-      </Notice>
-    )
+  if (!isUuid(id) || isNotFound(event.error) || othersEvent) {
+    return <EventNotFound />
+  }
+  if (failedToLoad(event)) {
+    return <LoadError query={event} />
   }
   if (event.isPending) {
     return <LoadingBlock label="Loading event" className="h-96" />
@@ -589,7 +519,6 @@ export function EditEventPage() {
 
   const item = event.data
   const status = EVENT_STATUS[item.status]
-  const terminal = item.status === 'cancelled' || item.status === 'completed'
 
   return (
     <div className="flex flex-col gap-6">
@@ -597,13 +526,8 @@ export function EditEventPage() {
         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
         <span className="font-semibold">{item.title}</span>
       </p>
-      {item.status === 'rejected' && item.rejection_reason && (
-        <Notice tone="error">
-          <strong className="font-semibold">Sent back:</strong>{' '}
-          {item.rejection_reason}
-        </Notice>
-      )}
-      {terminal ? (
+      <SentBackNotice event={item} />
+      {TERMINAL.includes(item.status) ? (
         <Notice>
           A {status.label.toLowerCase()} event can no longer be edited.
         </Notice>

@@ -1,15 +1,18 @@
+import { PageHeader } from '@/components/PageHeader'
 import { useCallback, useMemo, useRef, useState, type FormEvent } from 'react'
 import { LazyVenueMap } from '@/features/seating/map/LazyVenueMap'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ErrorSummary, type ErrorItem } from '@/components/ErrorSummary'
 import { FormField } from '@/components/FormField'
 import { Notice } from '@/components/Notice'
+import { Segmented } from '@/components/Segmented'
+import { QueueItem } from '@/components/Workbench'
 import { Steps } from '@/components/Steps'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
-import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
-import { Textarea } from '@/components/ui/textarea'
 import {
   useCategories,
   useCountries,
@@ -29,16 +32,22 @@ import {
   type Section,
 } from '@/features/seating/map/core'
 import type { SectionLook } from '@/features/seating/map/VenueMap'
-import { ApiError, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { ApiError, firstFieldErrors } from '@/lib/api-client'
 import {
   countryName,
   formatMoney,
   nowAt,
+  plural,
   formatAsTyped,
   toLocalInput,
 } from '@/lib/format'
-import { cn } from '@/lib/utils'
 import { isUuid } from '@/lib/ids'
+import {
+  AboutFields,
+  CategoryField,
+  DateFields,
+  TitleField,
+} from '../components/EventDetailFields'
 import { TierEditor } from '../components/TierEditor'
 import {
   CreateEventError,
@@ -61,7 +70,6 @@ import {
   DEFAULT_TICKETS_PER_BUYER,
   DETAILS_STEP_FIELDS,
   EVENT_SERVER_FIELD,
-  MAX_TICKETS_PER_BUYER,
   ORGANIZER_NOTICE_HOURS,
 } from '../constants'
 import { usePageTitle } from '@/lib/use-page-title'
@@ -83,6 +91,7 @@ function fieldIdFor(key: string): string {
     title: 'event-title',
     category: 'event-category',
     description: 'event-description',
+    photo: 'event-photo',
     maxTickets: 'event-max-tickets',
     start: 'event-start',
     end: 'event-end',
@@ -136,6 +145,8 @@ export function CreateEventPage() {
   // The pickers' minimum: when the page opened, on the venue's clock (the
   // submit check uses the real time)
   const [openedAt] = useState(() => new Date().toISOString())
+  const country = countries.data?.find((c) => c.code === venue?.country)
+  const currency = country?.currency
   const venueNow = venue ? toLocalInput(openedAt, venue.time_zone) : undefined
 
   const [draft, setDraft] = useState<EventDraft>(blankDraft)
@@ -385,7 +396,7 @@ export function CreateEventPage() {
     return validateDraft(
       draft,
       sectionNames,
-      countries.data?.find((country) => country.code === venue?.country),
+      country,
       venue ? nowAt(venue.time_zone) : new Date(),
       isAdmin ? 0 : ORGANIZER_NOTICE_HOURS,
     )
@@ -457,9 +468,7 @@ export function CreateEventPage() {
     const live = createdEvent.live
     return (
       <section className="flex max-w-xl flex-col gap-4">
-        <h1 className="font-display text-[clamp(2rem,4vw,2.5rem)] leading-tight">
-          Event created
-        </h1>
+        <PageHeader size="md" title="Event created" />
         <Notice tone="success">
           {live
             ? 'Your event is live and its seats are ready to book.'
@@ -481,39 +490,25 @@ export function CreateEventPage() {
     )
   }
 
-  const currency = countries.data?.find(
-    (country) => country.code === venue?.country,
-  )?.currency
   const typeSwitch = isAdmin && (
     <fieldset className="flex flex-col gap-2" disabled={locked}>
       <legend className="mb-1.5 text-sm font-medium">Type</legend>
-      <div className="inline-flex w-fit rounded-full border border-border bg-card p-1">
-        {(['general', 'match'] as const).map((type) => {
-          const active = (type === 'match') === Boolean(draft.match)
-          return (
-            <button
-              key={type}
-              type="button"
-              aria-pressed={active}
-              onClick={() =>
-                patch({
-                  match:
-                    type === 'match'
-                      ? { leagueId: '', homeTeamId: '', awayTeamId: '' }
-                      : null,
-                })
-              }
-              className={
-                active
-                  ? 'h-8 rounded-full bg-ink px-4 text-sm text-sand'
-                  : 'h-8 rounded-full px-4 text-sm text-muted-foreground hover:text-foreground'
-              }
-            >
-              {type === 'general' ? 'Event' : 'Sports match'}
-            </button>
-          )
-        })}
-      </div>
+      <Segmented
+        label="Type"
+        options={[
+          { value: 'general', label: 'Event' },
+          { value: 'match', label: 'Sports match' },
+        ]}
+        current={draft.match ? 'match' : 'general'}
+        onChange={(type) =>
+          patch({
+            match:
+              type === 'match'
+                ? { leagueId: '', homeTeamId: '', awayTeamId: '' }
+                : null,
+          })
+        }
+      />
       <p className="text-sm text-muted-foreground">
         Only admins can list matches.
       </p>
@@ -529,7 +524,7 @@ export function CreateEventPage() {
             draft.closedSections.length > 0 &&
               `closed: ${draft.closedSections.join(', ')}`,
             draft.closedSeats.length > 0 &&
-              `${draft.closedSeats.length} single ${draft.closedSeats.length === 1 ? 'seat' : 'seats'} closed`,
+              `${plural(draft.closedSeats.length, 'single seat')} closed`,
           ]
             .filter(Boolean)
             .join(' · '),
@@ -545,6 +540,7 @@ export function CreateEventPage() {
             .join(' · '),
           1,
         ],
+        ['Photo', draft.photo?.name ?? 'None', 1],
         [
           'When',
           `${formatAsTyped(draft.start)} to ${formatAsTyped(draft.end)}, at the venue`,
@@ -563,6 +559,8 @@ export function CreateEventPage() {
         ['Per buyer', `Up to ${draft.maxTickets} tickets`, 1],
       ]
     : []
+
+  const details = { values: draft, errors, disabled: locked, onChange: patch }
 
   return (
     <form onSubmit={handleSubmit} noValidate>
@@ -617,38 +615,26 @@ export function CreateEventPage() {
           <>
             <h2 className="font-display text-3xl">Where is it?</h2>
             {typeSwitch}
-            {venues.isError && (
-              <Notice tone="error">
-                Could not load venues. Reload to try again.
-              </Notice>
+            {failedToLoad(venues) && (
+              <LoadError
+                query={venues}
+                fallback="Venues could not be loaded."
+              />
             )}
             <ul aria-label="Venue" className="grid gap-2.5 sm:grid-cols-2">
-              {venues.data?.list.map((item) => {
-                const chosen = item.id === venue?.id
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      aria-pressed={chosen}
-                      onClick={() => chooseVenue(item.id)}
-                      className={cn(
-                        'flex w-full flex-col gap-0.5 rounded-2xl border px-4 py-3.5 text-left',
-                        chosen
-                          ? 'border-transparent bg-flame-tint shadow-[inset_4px_0_0_var(--flame)]'
-                          : 'border-border bg-card shadow-(--card-shadow) hover:bg-muted',
-                      )}
-                    >
-                      <span className="font-semibold">{item.name}</span>
-                      <span className="tabular text-[13px] text-muted-foreground">
-                        {item.city}, {countryName(item.country)} ·{' '}
-                        {item.capacity.toLocaleString()} seats
-                      </span>
-                    </button>
-                  </li>
-                )
-              })}
+              {venues.data?.list.map((item) => (
+                <QueueItem
+                  key={item.id}
+                  selected={item.id === venue?.id}
+                  onSelect={() => chooseVenue(item.id)}
+                  title={item.name}
+                  lines={[
+                    `${item.city}, ${countryName(item.country)} · ${item.capacity.toLocaleString()} seats`,
+                  ]}
+                />
+              ))}
             </ul>
-            {venues.isPending && (
+            {venues.isPending && !venues.isPaused && (
               <p role="status" className="text-sm text-muted-foreground">
                 Loading venues…
               </p>
@@ -669,40 +655,32 @@ export function CreateEventPage() {
                 admin to draw one first.
               </Notice>
             )}
-            {(layouts.isError || template.isError) && (
-              <Notice tone="error">
-                {errorMessage(
-                  layouts.error ?? template.error,
-                  'Could not load this venue’s seat maps.',
-                )}
-              </Notice>
-            )}
+            {[layouts, template]
+              .filter(failedToLoad)
+              .slice(0, 1)
+              .map((query) => (
+                <LoadError
+                  key="seat-maps"
+                  query={query}
+                  fallback="This venue’s seat maps could not be loaded."
+                />
+              ))}
             {venue && layouts.data && layouts.data.length > 0 && (
               <fieldset className="flex flex-col gap-2" disabled={locked}>
                 <legend className="mb-1.5 text-sm font-semibold">
                   Seat map
                 </legend>
-                <div className="flex flex-wrap gap-2">
+                <ul className="flex flex-wrap gap-2">
                   {layouts.data.map((layout) => (
-                    <button
+                    <QueueItem
                       key={layout.id}
-                      type="button"
-                      aria-pressed={layout.id === layoutSummary?.id}
-                      onClick={() => chooseLayout(layout.id)}
-                      className={cn(
-                        'flex min-h-11 flex-col rounded-2xl border px-4 py-2 text-left',
-                        layout.id === layoutSummary?.id
-                          ? 'border-transparent bg-flame-tint shadow-[inset_4px_0_0_var(--flame)]'
-                          : 'border-border bg-card hover:bg-muted',
-                      )}
-                    >
-                      <span className="font-semibold">{layout.name}</span>
-                      <span className="tabular text-[13px] text-muted-foreground">
-                        {layout.seat_total.toLocaleString()} places
-                      </span>
-                    </button>
+                      selected={layout.id === layoutSummary?.id}
+                      onSelect={() => chooseLayout(layout.id)}
+                      title={layout.name}
+                      lines={[`${layout.seat_total.toLocaleString()} places`]}
+                    />
                   ))}
-                </div>
+                </ul>
                 <p className="text-sm text-muted-foreground">
                   Your event gets its own copy of this map. You set prices and
                   close sections on it in step 3.
@@ -729,17 +707,7 @@ export function CreateEventPage() {
         {step === 1 && (
           <>
             <h2 className="font-display text-3xl">What is it, and when?</h2>
-            <FormField id="event-title" label="Title" error={errors.title}>
-              {(control) => (
-                <Input
-                  {...control}
-                  value={draft.title}
-                  maxLength={100}
-                  disabled={locked}
-                  onChange={(event) => patch({ title: event.target.value })}
-                />
-              )}
-            </FormField>
+            <TitleField {...details} />
 
             {isAdmin && (
               <fieldset className="flex flex-col gap-4" disabled={locked}>
@@ -838,104 +806,18 @@ export function CreateEventPage() {
               </fieldset>
             )}
 
-            <FormField
-              id="event-category"
-              label="Category"
-              error={errors.category}
-            >
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  value={draft.categoryId}
-                  disabled={locked}
-                  onChange={(event) =>
-                    patch({ categoryId: event.target.value })
-                  }
-                >
-                  <option value="">Select a category</option>
-                  {categories.data?.list
-                    .filter((category) => isAdmin || !category.admin_only)
-                    .map((category) => (
-                      <option key={category.id} value={category.id}>
-                        {category.name}
-                      </option>
-                    ))}
-                </NativeSelect>
+            <CategoryField
+              {...details}
+              categories={(categories.data?.list ?? []).filter(
+                (category) => isAdmin || !category.admin_only,
               )}
-            </FormField>
-
-            <FormField
-              id="event-description"
-              label="Description"
-              error={errors.description}
-            >
-              {(control) => (
-                <Textarea
-                  {...control}
-                  value={draft.description}
-                  maxLength={5000}
-                  disabled={locked}
-                  onChange={(event) =>
-                    patch({ description: event.target.value })
-                  }
-                />
-              )}
-            </FormField>
-
-            <FormField
-              id="event-max-tickets"
-              label="Tickets per buyer"
-              hint={`The most one account can buy for this event (1 to ${MAX_TICKETS_PER_BUYER}).`}
-              error={errors.maxTickets}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={MAX_TICKETS_PER_BUYER}
-                  className="sm:w-40"
-                  value={draft.maxTickets}
-                  disabled={locked}
-                  onChange={(event) =>
-                    patch({ maxTickets: event.target.value })
-                  }
-                />
-              )}
-            </FormField>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <FormField id="event-start" label="Starts" error={errors.start}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="datetime-local"
-                    value={draft.start}
-                    min={venueNow}
-                    disabled={locked}
-                    onChange={(event) => patch({ start: event.target.value })}
-                  />
-                )}
-              </FormField>
-              <FormField id="event-end" label="Ends" error={errors.end}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="datetime-local"
-                    value={draft.end}
-                    min={draft.start || venueNow}
-                    disabled={locked}
-                    onChange={(event) => patch({ end: event.target.value })}
-                  />
-                )}
-              </FormField>
-            </div>
-            {venue && (
-              <p className="text-sm text-muted-foreground">
-                Times are local to the venue ({venue.time_zone}).
-              </p>
-            )}
+            />
+            <AboutFields {...details} />
+            <DateFields
+              {...details}
+              timeZone={venue?.time_zone}
+              min={venueNow}
+            />
           </>
         )}
 
@@ -943,38 +825,20 @@ export function CreateEventPage() {
           <>
             <h2 className="font-display text-3xl">Prices and seats</h2>
             <p className="text-muted-foreground">
-              {venue.name}, {template.data.name}: {allSections.length}{' '}
-              {allSections.length === 1 ? 'section' : 'sections'}. Give each
-              open section a tier; one tier can cover several.
+              {venue.name}, {template.data.name}:{' '}
+              {plural(allSections.length, 'section')}. Give each open section a
+              tier; one tier can cover several.
             </p>
-            <div
-              role="group"
-              aria-label="Map tool"
-              className="inline-flex w-fit flex-wrap rounded-full bg-muted p-1"
-            >
-              {(
-                [
-                  ['price', 'Set prices'],
-                  ['section', 'Close sections'],
-                  ['seat', 'Close seats'],
-                ] as const
-              ).map(([value, text]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={tool === value}
-                  onClick={() => setTool(value)}
-                  className={cn(
-                    'min-h-11 rounded-full px-4 text-sm font-semibold',
-                    tool === value
-                      ? 'bg-ink text-sand'
-                      : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {text}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              label="Map tool"
+              options={[
+                { value: 'price', label: 'Set prices' },
+                { value: 'section', label: 'Close sections' },
+                { value: 'seat', label: 'Close seats' },
+              ]}
+              current={tool}
+              onChange={setTool}
+            />
             <p className="text-sm text-muted-foreground">{TOOL_HINT[tool]}</p>
             <LazyVenueMap
               layout={template.data.layout}
@@ -1008,30 +872,16 @@ export function CreateEventPage() {
               </li>
             </ul>
             <dl className="flex flex-wrap gap-x-8 gap-y-2">
-              <div>
-                <dt className="text-[13px] text-muted-foreground">
-                  Tickets for sale
-                </dt>
-                <dd className="tabular font-display text-2xl">
-                  {forSale.toLocaleString()}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[13px] text-muted-foreground">
-                  Sections closed
-                </dt>
-                <dd className="tabular font-display text-2xl">
-                  {draft.closedSections.length}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[13px] text-muted-foreground">
-                  Single seats closed
-                </dt>
-                <dd className="tabular font-display text-2xl">
-                  {draft.closedSeats.length}
-                </dd>
-              </div>
+              {[
+                ['Tickets for sale', forSale.toLocaleString()],
+                ['Sections closed', draft.closedSections.length],
+                ['Single seats closed', draft.closedSeats.length],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <dt className="text-[13px] text-muted-foreground">{label}</dt>
+                  <dd className="tabular font-display text-2xl">{value}</dd>
+                </div>
+              ))}
             </dl>
             <TierEditor
               currency={currency}
