@@ -160,3 +160,29 @@ def test_an_old_name_alongside_its_new_name_is_merged_into_it():
     assert list(Category.objects.values_list("name", flat=True)) == (
         migration.FINAL_CATEGORIES
     )
+
+
+def test_combat_sports_is_renamed_with_its_events_and_icon():
+    rename = importlib.import_module(
+        "apps.categories.migrations.0006_rename_combat_sports"
+    )
+    Category.objects.all().delete()
+    fights = Category.objects.create(name="Combat Sports", icon="boxing")
+    event = EventFactory(category=fights)
+
+    rename.forwards(apps, None)
+    rename.forwards(apps, None)
+
+    fights.refresh_from_db()
+    assert (fights.name, fights.slug, fights.icon) == (
+        "Boxing & Martial Arts",
+        "boxing-martial-arts",
+        "boxing",
+    )
+    event.refresh_from_db()
+    assert event.category_id == fights.id
+
+    second = Category.objects.create(name="Combat Sports")
+    rename.forwards(apps, None)
+    second.refresh_from_db()
+    assert second.name == "Combat Sports"
