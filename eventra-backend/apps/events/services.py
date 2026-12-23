@@ -13,6 +13,7 @@ from apps.common.constants import Roles
 from apps.common.exceptions import ConflictError
 from apps.payments.services import refund_price_drops
 from apps.payouts.services import awaiting_payout
+from apps.seating.models import EventSeat
 from apps.tickets.models import Ticket
 from apps.tickets.services import forget_ticket_pdfs
 
@@ -154,6 +155,16 @@ def with_review_facts(events: QuerySet) -> QuerySet:
     )
 
 
+def with_sale_facts(events: QuerySet) -> QuerySet:
+    prices = TicketTier.objects.filter(event=OuterRef("pk")).order_by("price")
+    seats = EventSeat.objects.filter(event=OuterRef("pk"))
+    left = seats.filter(status__in=[EventSeat.Status.AVAILABLE, EventSeat.Status.HELD])
+    return events.annotate(
+        lowest_price=Subquery(prices.values("price")[:1]),
+        sold_out=Exists(seats.filter(status=EventSeat.Status.BOOKED)) & ~Exists(left),
+    )
+
+
 def pending_events() -> QuerySet:
     return Event.objects.filter(status=Event.Status.PENDING_APPROVAL).order_by(
         "created_at", "id"
@@ -187,13 +198,17 @@ def approve_event(event: Event, *, actor) -> Event:
         return _approve_locked(event, actor)
 
 
-def _approve_locked(event: Event, actor) -> Event:
+def _lock_pending(event: Event, action: str) -> None:
     lock_event(event)
     if event.status != Event.Status.PENDING_APPROVAL:
         raise EventNotPendingApprovalError(
-            "Only events awaiting approval can be approved "
+            f"Only events awaiting approval can be {action} "
             f"(current status: {event.get_status_display()})."
         )
+
+
+def _approve_locked(event: Event, actor) -> Event:
+    _lock_pending(event, "approved")
     if not event.has_seats:
         raise EventHasNoSeatsError(
             "This event has no seats yet, so it can't go on sale."
@@ -239,12 +254,7 @@ def _email_buyers_on_commit(task_name: str, event: Event, user_ids: list[str]) -
 
 @transaction.atomic
 def reject_event(event: Event, reason: str, *, actor) -> Event:
-    lock_event(event)
-    if event.status != Event.Status.PENDING_APPROVAL:
-        raise EventNotPendingApprovalError(
-            "Only events awaiting approval can be sent back "
-            f"(current status: {event.get_status_display()})."
-        )
+    _lock_pending(event, "sent back")
     event.status = Event.Status.REJECTED
     event.rejection_reason = reason
     event.save(update_fields=["status", "rejection_reason", "updated_at"])
