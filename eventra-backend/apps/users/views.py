@@ -13,6 +13,7 @@ from apps.tickets.services import forget_ticket_pdfs
 from .models import User
 from .serializers import (
     ActiveUserTokenObtainPairSerializer,
+    ChangePasswordSerializer,
     DeleteAccountSerializer,
     EmailVerificationSerializer,
     LogoutSerializer,
@@ -24,6 +25,7 @@ from .serializers import (
 )
 from .services import (
     IncorrectPasswordError,
+    change_password,
     delete_account,
     issue_ws_ticket,
     register_user,
@@ -40,13 +42,13 @@ class RegisterView(generics.CreateAPIView):
     throttle_scope = "auth-register"
 
     def create(self, request, *args, **kwargs):
-        if not verify_turnstile(request.data.get("captcha_token")):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not verify_turnstile(serializer.validated_data.get("captcha_token")):
             return Response(
                 {"captcha_token": ["Please confirm you're human, then try again."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
         try:
             register_user(serializer)
         except (InvalidAccountNumberError, AccountNumberTakenError) as exc:
@@ -122,6 +124,12 @@ class MeView(generics.RetrieveUpdateAPIView):
             forget_ticket_pdfs(Ticket.objects.filter(booking__user=user))
 
 
+def _wrong_password(field: str) -> Response:
+    return Response(
+        {field: ["That password isn't right."]}, status=status.HTTP_400_BAD_REQUEST
+    )
+
+
 class AccountDeletionView(generics.GenericAPIView):
     serializer_class = DeleteAccountSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -133,11 +141,24 @@ class AccountDeletionView(generics.GenericAPIView):
         try:
             delete_account(request.user, serializer.validated_data["password"])
         except IncorrectPasswordError:
-            return Response(
-                {"password": ["That password isn't right."]},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            return _wrong_password("password")
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PasswordView(generics.GenericAPIView):
+    serializer_class = ChangePasswordSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = "auth-change-password"
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            change_password(request.user, **serializer.validated_data)
+        except IncorrectPasswordError:
+            return _wrong_password("current_password")
+        refresh = ActiveUserTokenObtainPairSerializer.get_token(request.user)
+        return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
 
 
 class PasswordResetRequestView(generics.GenericAPIView):

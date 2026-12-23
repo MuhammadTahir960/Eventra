@@ -147,6 +147,15 @@ class DeleteAccountSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     password = serializers.CharField(write_only=True, max_length=128)
 
 
+class ChangePasswordSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, max_length=128)
+    new_password = serializers.CharField(write_only=True, max_length=128)
+
+    def validate_new_password(self, value):
+        validate_password(value, user=self.context["request"].user)
+        return value
+
+
 class EmailVerificationSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     token = serializers.CharField(max_length=TOKEN_MAX_LENGTH)
 

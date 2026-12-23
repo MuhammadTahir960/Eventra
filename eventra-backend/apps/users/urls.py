@@ -8,6 +8,7 @@ from .views import (
     MeView,
     PasswordResetConfirmView,
     PasswordResetRequestView,
+    PasswordView,
     RegisterView,
     SafeTokenRefreshView,
     VerifyEmailView,
@@ -25,6 +26,7 @@ urlpatterns = [
     path("auth/refresh/", SafeTokenRefreshView.as_view(), name="token_refresh"),
     path("auth/logout/", LogoutView.as_view(), name="logout"),
     path("auth/me/", MeView.as_view(), name="me"),
+    path("auth/me/password/", PasswordView.as_view(), name="password"),
     path("auth/me/deletion/", AccountDeletionView.as_view(), name="account-deletion"),
     path(
         "auth/password-reset/",

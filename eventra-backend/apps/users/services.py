@@ -31,7 +31,11 @@ from apps.notifications.emails import build_email, greeting_name
 from apps.payments.constants import UNFINISHED_REFUND_STATUSES
 from apps.payments.models import Refund
 from apps.payouts.models import OrganizerPayout, PayoutAccount
-from apps.payouts.services import create_payout_account, ensure_account_number_free
+from apps.payouts.services import (
+    awaiting_payout,
+    create_payout_account,
+    ensure_account_number_free,
+)
 from apps.seating.models import SeatHold
 from apps.tickets.models import Ticket
 from apps.tickets.services import forget_ticket_pdfs
@@ -78,6 +82,15 @@ def send_verification_email(user: User) -> None:
     ).send(fail_silently=False)
 
 
+def _delete_never_activated(user: User) -> None:
+    unused = User.objects.select_for_update().filter(
+        pk=user.pk, is_active=False, is_email_verified=False
+    )
+    for stale in unused:
+        PayoutAccount.objects.filter(organizer=stale).delete()
+        stale.delete()
+
+
 def register_user(serializer) -> User | None:
     """Creates the account and returns it, or, when the mailbox already has one,
     emails its owner instead and returns None: the caller answers the same either
@@ -88,9 +101,11 @@ def register_user(serializer) -> User | None:
     if payout_account:
         ensure_account_number_free(payout_account["number_token"])
     existing = account_for_mailbox(serializer.validated_data["email"])
-    if existing is None:
+    if existing is None or not (existing.is_active or existing.is_email_verified):
         try:
             with transaction.atomic():
+                if existing:
+                    _delete_never_activated(existing)
                 user = serializer.save()
                 if payout_account:
                     create_payout_account(organizer=user, **payout_account)
@@ -100,7 +115,7 @@ def register_user(serializer) -> User | None:
                 )
             return user
         except IntegrityError:
-            # A racing sign-up took the mailbox between the check and the insert
+            # A racing sign-up or activation took the mailbox since the check
             existing = account_for_mailbox(serializer.validated_data["email"])
     else:
         # The same slow hash a new account costs, so the response time doesn't tell
@@ -165,10 +180,14 @@ def reset_password(token: str, new_password: str) -> bool:
         if not default_token_generator.check_token(user, check):
             return False
 
-        user.set_password(new_password)
-        user.save(update_fields=["password", "last_updated"])
-        _sign_out_everywhere(user)
+        _set_password(user, new_password)
         return True
+
+
+def _set_password(user: User, new_password: str) -> None:
+    user.set_password(new_password)
+    user.save(update_fields=["password", "last_updated"])
+    _sign_out_everywhere(user)
 
 
 def _sign_out_everywhere(user: User) -> None:
@@ -238,6 +257,14 @@ class IncorrectPasswordError(Exception):
     pass
 
 
+def change_password(user: User, current_password: str, new_password: str) -> None:
+    with transaction.atomic():
+        user.refresh_from_db(from_queryset=User.objects.select_for_update(no_key=True))
+        if not user.check_password(current_password):
+            raise IncorrectPasswordError()
+        _set_password(user, new_password)
+
+
 class AccountDeletionBlockedError(ConflictError):
     def __init__(self, reasons: list[str]):
         self.reasons = reasons
@@ -282,12 +309,10 @@ def account_deletion_blockers(user: User) -> list[str]:
             "buyers. Cancel them, or wait until they have finished and been "
             "paid out."
         )
-    settled = OrganizerPayout.objects.filter(
-        event=models.OuterRef("pk"), status=OrganizerPayout.Status.SETTLED
-    )
     if (
-        events.filter(status=Event.Status.COMPLETED)
-        .filter(models.Exists(sold), ~models.Exists(settled))
+        awaiting_payout(events).exists()
+        or OrganizerPayout.objects.filter(event__in=events)
+        .exclude(status=OrganizerPayout.Status.SETTLED)
         .exists()
     ):
         reasons.append("You have completed events that haven't been paid out yet.")
