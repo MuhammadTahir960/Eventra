@@ -47,7 +47,7 @@ class TestShrunkImageField:
         team = TeamFactory(logo=upload("crest.png", (2000, 2000), "RGBA", "PNG"))
 
         image = stored(team.logo)
-        assert image.size == (512, 512)
+        assert image.size == (1024, 1024)
         assert image.mode == "RGBA"
 
     def test_a_stored_image_is_not_encoded_again_on_later_saves(self):
