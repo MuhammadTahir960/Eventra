@@ -1,11 +1,9 @@
 import django_filters
 from django.db import transaction
-from django.utils.dateparse import parse_datetime
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_control
 from rest_framework import generics, permissions, status, viewsets
-from rest_framework.exceptions import APIException
-from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -14,7 +12,9 @@ from apps.audit.services import record
 from apps.common.constants import Roles
 from apps.common.exceptions import ConflictError
 from apps.common.mixins import SoftDeleteDestroyMixin, SoftDeleteRestoreMixin
+from apps.common.parsers import SafeJSONParser
 from apps.common.permissions import IsAdmin, IsAdminForWrite, IsOrganizer
+from apps.common.preconditions import ensure_unchanged
 from apps.events.constants import UNFINISHED_STATUSES
 
 from .constants import COUNTRIES
@@ -55,7 +55,7 @@ class VenueViewSet(
 ):
     serializer_class = VenueSerializer
     permission_classes = [IsAdminForWrite]
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    parser_classes = [MultiPartParser, FormParser, SafeJSONParser]
     filterset_class = VenueFilterSet
     http_method_names = ["get", "post", "patch", "delete"]
     audit_trash = True
@@ -197,19 +197,6 @@ class VenueLayoutListCreateView(VenueLayoutMixin, generics.ListCreateAPIView):
         self.audit(AuditEntry.Action.ADDED_LAYOUT, serializer.save())
 
 
-class LayoutVersionRequiredError(APIException):
-    status_code = status.HTTP_428_PRECONDITION_REQUIRED
-    default_detail = "Send the seat map's ETag in If-Match when saving it."
-
-
-class LayoutChangedError(APIException):
-    status_code = status.HTTP_412_PRECONDITION_FAILED
-    default_detail = (
-        "Another admin saved this seat map since you opened it. "
-        "Reload to see their changes."
-    )
-
-
 class VenueLayoutDetailView(VenueLayoutMixin, generics.RetrieveUpdateDestroyAPIView):
     serializer_class = VenueLayoutSerializer
     lookup_url_kwarg = "layout_id"
@@ -224,15 +211,12 @@ class VenueLayoutDetailView(VenueLayoutMixin, generics.RetrieveUpdateDestroyAPIV
     @transaction.atomic
     def perform_update(self, serializer):
         layout = VenueLayout.objects.select_for_update().get(pk=serializer.instance.pk)
-        if_match = self.request.headers.get("If-Match")
-        if not if_match:
-            raise LayoutVersionRequiredError
-        try:
-            opened = parse_datetime(if_match.removeprefix("W/").strip('"'))
-        except ValueError:
-            opened = None
-        if if_match != "*" and opened != layout.updated_at:
-            raise LayoutChangedError
+        ensure_unchanged(
+            self.request,
+            layout,
+            "Another admin saved this seat map since you opened it. "
+            "Reload to see their changes.",
+        )
         self.audit(AuditEntry.Action.EDITED_LAYOUT, serializer.save())
 
     @transaction.atomic
