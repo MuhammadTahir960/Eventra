@@ -1,10 +1,10 @@
 import { Link } from 'react-router-dom'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { Notice } from '@/components/Notice'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { ButtonLink } from '@/components/ui/button-link'
 import { RetryRefundsButton } from '@/features/admin/components/RetryRefundsButton'
 import { EVENT_STATUS } from '@/features/events/status'
-import { errorMessage } from '@/lib/api-client'
 import { API_BASE_URL } from '@/lib/config'
 import { formatDateTime, formatDay, formatMoney, plural } from '@/lib/format'
 import { usePageTitle } from '@/lib/use-page-title'
@@ -153,11 +153,12 @@ export function AdminDashboardPage() {
   const dashboard = useAdminDashboard()
   useCompletedEvents('admin', FIRST_COMPLETED)
 
-  if (dashboard.isError) {
+  if (failedToLoad(dashboard)) {
     return (
-      <Notice tone="error">
-        {errorMessage(dashboard.error, 'The dashboard could not be loaded.')}
-      </Notice>
+      <LoadError
+        query={dashboard}
+        fallback="The dashboard could not be loaded."
+      />
     )
   }
   if (!dashboard.data) {

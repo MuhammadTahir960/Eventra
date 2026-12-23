@@ -1,17 +1,20 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { QueueItem, Workbench } from '@/components/Workbench'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { useSelection } from '@/lib/use-selection'
-import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useLeagues, useSports, useTeams } from '@/features/catalog/hooks'
 import type { League, Sport, Team } from '@/features/catalog/types'
-import { MAX_PHOTO_MB, PHOTO_TYPES } from '../constants'
+import { PHOTO_TYPES, photoError } from '@/lib/photo'
 import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
 import { ImageWithFallback } from '@/components/ImageWithFallback'
+import { PhotoInput } from '@/components/PhotoField'
 import { plural } from '@/lib/format'
 import { initial } from '@/lib/initial'
 import { usePageTitle } from '@/lib/use-page-title'
@@ -45,16 +48,13 @@ function AddSport() {
         }}
       >
         <div className="flex-1">
-          <FormField id="new-sport" label="Add a sport">
-            {(control) => (
-              <Input
-                {...control}
-                maxLength={100}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            )}
-          </FormField>
+          <TextField
+            id="new-sport"
+            label="Add a sport"
+            maxLength={100}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
         </div>
         <Button
           type="submit"
@@ -104,13 +104,11 @@ function ClubList({
     void client.invalidateQueries({ queryKey: ['catalog', kind] })
 
   const add = useMutation({
-    mutationFn: () => {
-      const body = new FormData()
-      body.append('name', name.trim())
-      body.append('sport', sport.id)
-      if (logo) body.append('logo', logo)
-      return apiFetch(`/${kind}/`, { method: 'POST', body })
-    },
+    mutationFn: () =>
+      apiFetch(`/${kind}/`, {
+        method: 'POST',
+        body: { name: name.trim(), sport: sport.id, ...(logo ? { logo } : {}) },
+      }),
     onSuccess: () => {
       setName('')
       setLogo(null)
@@ -123,11 +121,8 @@ function ClubList({
   })
 
   const replaceLogo = useMutation({
-    mutationFn: ({ id, file }: { id: string; file: File }) => {
-      const body = new FormData()
-      body.append('logo', file)
-      return apiFetch(`/${kind}/${id}/`, { method: 'PATCH', body })
-    },
+    mutationFn: ({ id, file }: { id: string; file: File }) =>
+      apiFetch(`/${kind}/${id}/`, { method: 'PATCH', body: { logo: file } }),
     onSuccess: refresh,
     onError: (caught) =>
       setError(messageOf(caught, 'The logo could not be uploaded.')),
@@ -136,8 +131,8 @@ function ClubList({
   function pickLogo(file: File | undefined, onOk: (file: File) => void) {
     setError(null)
     if (!file) return
-    if (file.size > MAX_PHOTO_MB * 1024 * 1024)
-      return setError(`Use an image under ${MAX_PHOTO_MB} MB.`)
+    const tooBig = photoError(file)
+    if (tooBig) return setError(tooBig)
     onOk(file)
   }
 
@@ -214,12 +209,9 @@ function ClubList({
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <input
-          type="file"
-          accept={PHOTO_TYPES}
+        <PhotoInput
           aria-label={`${label} logo (optional)`}
           onChange={(e) => pickLogo(e.target.files?.[0], setLogo)}
-          className="text-sm file:mr-3 file:h-9 file:rounded-md file:border file:border-hairline-strong file:bg-card file:px-3 file:text-sm file:font-medium hover:file:bg-muted"
         />
         <Button
           type="submit"
@@ -255,8 +247,8 @@ export function AdminSportsPage() {
         title="Sports"
         description="Sports, leagues and teams used for match listings. Team logos appear on match cards."
       />
-      {sports.isError ? (
-        <Notice tone="error">{sports.error.message}</Notice>
+      {failedToLoad(sports) ? (
+        <LoadError query={sports} />
       ) : (
         <Workbench
           panelKey={selected}

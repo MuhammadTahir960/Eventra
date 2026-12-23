@@ -1,13 +1,13 @@
 import { useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { SearchForm } from '@/components/SearchForm'
 import { NativeSelect } from '@/components/ui/native-select'
-import { errorMessage } from '@/lib/api-client'
-import { pageParam } from '@/lib/ids'
+import { pageParam, textParam } from '@/lib/ids'
 import { listParams } from '@/lib/pagination'
 import { usePageTitle } from '@/lib/use-page-title'
 import { useAuditLog, type AuditFilters } from '../api'
@@ -20,7 +20,7 @@ export function AuditLogPage() {
   const [params, setParams] = useSearchParams()
   const action = params.get('action') ?? ''
   const filters: AuditFilters = {
-    search: (params.get('q') ?? '').slice(0, 100),
+    search: textParam(params.get('q')),
     action: AUDIT_ACTIONS.has(action) ? action : '',
     page: pageParam(params.get('page')),
   }
@@ -75,15 +75,15 @@ export function AuditLogPage() {
         </NativeSelect>
       </div>
 
-      {log.isError ? (
-        <Notice tone="error">
-          {errorMessage(log.error, 'The audit log could not be loaded.')}
-        </Notice>
+      {failedToLoad(log) ? (
+        <LoadError query={log} fallback="The audit log could not be loaded." />
       ) : !log.data ? (
         <LoadingBlock label="Loading the audit log" className="h-64" />
       ) : log.data.results.length === 0 ? (
         <EmptyState
-          title="Nothing matches"
+          outline="rows"
+          title="Nothing"
+          turn="matches."
           body="Try another name or action."
         />
       ) : (
@@ -91,9 +91,7 @@ export function AuditLogPage() {
           <AuditList entries={log.data.results} />
           <Pagination
             page={filters.page}
-            count={log.data.count}
-            hasPrevious={Boolean(log.data.previous)}
-            hasNext={Boolean(log.data.next)}
+            data={log.data}
             onPage={(page) => setFilters({ ...filters, page })}
           />
         </>

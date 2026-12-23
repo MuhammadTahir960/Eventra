@@ -70,3 +70,6 @@ export const FIRST_COMPLETED: CompletedFilters = {
   city: '',
   limit: 10,
 }
+
+// Who an admin-listed event pays when it has no Partner
+export const NO_PAYEE = 'Eventra, no Partner'

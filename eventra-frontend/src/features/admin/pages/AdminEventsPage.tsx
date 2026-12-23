@@ -24,7 +24,7 @@ function ApprovedToast({
   onUndo: () => void
 }) {
   return (
-    <div className="flex w-[356px] max-w-[calc(100vw-32px)] items-center gap-3 rounded-[10px] bg-(--ink) py-2 pr-2 pl-4 text-(--paper) shadow-overlay">
+    <div className="flex w-[356px] max-w-[calc(100vw-32px)] items-center gap-3 rounded-[10px] bg-(--ink) py-2 pr-2 pl-4 text-(--sand) shadow-overlay">
       <div className="min-w-0 flex-1 py-1">
         <p className="truncate text-sm font-semibold">{title} is on sale</p>
         <p className="text-[13px] text-(--ink-muted)">
@@ -77,7 +77,7 @@ function useDelayedApproval(): Approval {
     const send = () => {
       waiting.current.delete(event.id)
       toast.dismiss(event.id)
-      approve.mutateAsync(event.id).catch((caught: unknown) => {
+      approve.mutateAsync(event).catch((caught: unknown) => {
         show(event.id)
         toast.error(
           errorMessage(caught, `${event.title} could not be approved.`),

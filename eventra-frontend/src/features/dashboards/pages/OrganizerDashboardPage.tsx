@@ -1,8 +1,8 @@
 import { Link } from 'react-router-dom'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { Notice } from '@/components/Notice'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { ButtonLink } from '@/components/ui/button-link'
-import { errorMessage } from '@/lib/api-client'
 import { formatDateTime } from '@/lib/format'
 import { usePageTitle } from '@/lib/use-page-title'
 import {
@@ -102,7 +102,7 @@ function NewOrganizer() {
           ],
           [
             'Sell, then get paid',
-            'You keep 90% of ticket revenue, card fees included. Payouts open about 26 to 27 hours after the event ends.',
+            'You keep 90% of ticket revenue, card fees included. Payouts open a little over a day after the event ends.',
           ],
         ].map(([title, body], index) => (
           <li
@@ -146,11 +146,12 @@ export function OrganizerDashboardPage() {
   const dashboard = useOrganizerDashboard()
   useCompletedEvents('organizer', FIRST_COMPLETED)
 
-  if (dashboard.isError) {
+  if (failedToLoad(dashboard)) {
     return (
-      <Notice tone="error">
-        {errorMessage(dashboard.error, 'Your dashboard could not be loaded.')}
-      </Notice>
+      <LoadError
+        query={dashboard}
+        fallback="Your dashboard could not be loaded."
+      />
     )
   }
   if (!dashboard.data) {
@@ -193,27 +194,23 @@ export function OrganizerDashboardPage() {
                 </span>
               </p>
               <dl className="tabular flex flex-[1_1_26rem] flex-wrap gap-y-3">
-                {[['Events with sales', data.tickets.events]].map(
-                  ([label, value]) => (
-                    <div
-                      key={label}
-                      className="flex-[1_1_7rem] border-l border-ink-line pl-4"
-                    >
-                      <dt className="text-[13px] text-ink-muted">{label}</dt>
-                      <dd className="font-display text-2xl">
-                        {value.toLocaleString()}
-                      </dd>
-                    </div>
-                  ),
-                )}
-                <div className="flex-[1_1_7rem] border-l border-ink-line pl-4">
-                  <dt className="text-[13px] text-ink-muted">Attended</dt>
-                  <dd className="font-display text-2xl">
-                    {data.tickets.attended_percent === null
+                {[
+                  ['Events with sales', data.tickets.events.toLocaleString()],
+                  [
+                    'Attended',
+                    data.tickets.attended_percent === null
                       ? '—'
-                      : `${data.tickets.attended_percent}%`}
-                  </dd>
-                </div>
+                      : `${data.tickets.attended_percent}%`,
+                  ],
+                ].map(([label, value]) => (
+                  <div
+                    key={label}
+                    className="flex-[1_1_7rem] border-l border-ink-line pl-4"
+                  >
+                    <dt className="text-[13px] text-ink-muted">{label}</dt>
+                    <dd className="font-display text-2xl">{value}</dd>
+                  </div>
+                ))}
               </dl>
             </div>
             {data.money.length > 0 && (
@@ -221,7 +218,7 @@ export function OrganizerDashboardPage() {
                 <MoneyTable rows={data.money} scope="organizer" />
                 <p className="max-w-[70ch] text-[13px] text-muted-foreground">
                   Your share is 90% of what stays after refunds, card fees
-                  included. Payouts open about 26 to 27 hours after an event
+                  included. Payouts open a little over a day after an event
                   ends, and an Eventra admin sends each one.{' '}
                   <Link to="/organizer/payouts" className="link">
                     See payouts

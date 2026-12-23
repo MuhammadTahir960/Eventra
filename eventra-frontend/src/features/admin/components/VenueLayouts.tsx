@@ -2,11 +2,13 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
-import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import type { Venue } from '@/features/catalog/types'
 import { seatingApi } from '@/features/seating/api'
@@ -123,7 +125,7 @@ export function VenueLayouts({ venue }: { venue: Venue }) {
         your edits only reach events created afterwards.
       </p>
       {failure && <Notice tone="error">{failure}</Notice>}
-      {layouts.isError && <Notice tone="error">{layouts.error.message}</Notice>}
+      {failedToLoad(layouts) && <LoadError query={layouts} />}
       {layouts.data?.length === 0 && (
         <Notice>
           This venue has no seat map yet, so it can’t hold events.
@@ -175,21 +177,15 @@ export function VenueLayouts({ venue }: { venue: Venue }) {
       >
         <h3 className="text-[19px] font-semibold">New seat map</h3>
         <div className="grid gap-4 sm:grid-cols-2">
-          <FormField
+          <TextField
             id="layout-name"
             label="Name"
             hint="For example Concert, Qawwali or Fight night."
             error={errors.name}
-          >
-            {(control) => (
-              <Input
-                {...control}
-                value={name}
-                maxLength={100}
-                onChange={(e) => setName(e.target.value)}
-              />
-            )}
-          </FormField>
+            value={name}
+            maxLength={100}
+            onChange={(e) => setName(e.target.value)}
+          />
           <FormField id="layout-from" label="Start from" error={errors.layout}>
             {(control) => (
               <NativeSelect

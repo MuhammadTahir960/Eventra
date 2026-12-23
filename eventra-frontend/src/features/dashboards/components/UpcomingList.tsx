@@ -1,3 +1,4 @@
+import { NO_PAYEE } from '../constants'
 import { Link } from 'react-router-dom'
 import { StatusBadge } from '@/components/StatusBadge'
 import { EVENT_STATUS } from '@/features/events/status'
@@ -50,7 +51,7 @@ export function UpcomingList({
                   <p className="text-sm">
                     <span className="text-muted-foreground">Paid to </span>
                     <span className="font-semibold">
-                      {event.payee || 'Eventra, no Partner'}
+                      {event.payee || NO_PAYEE}
                     </span>
                   </p>
                 )}

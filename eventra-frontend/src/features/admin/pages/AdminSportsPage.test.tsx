@@ -59,17 +59,8 @@ describe('AdminSportsPage', () => {
     await waitFor(() =>
       expect(apiFetch).toHaveBeenCalledWith('/teams/', {
         method: 'POST',
-        body: expect.any(FormData),
+        body: { name: 'Harbour Town', sport: FOOTBALL.id },
       }),
     )
-    const body = vi
-      .mocked(apiFetch)
-      .mock.calls.find(
-        ([path, options]) => path === '/teams/' && options?.method,
-      )?.[1]?.body as FormData
-    expect(Object.fromEntries(body)).toEqual({
-      name: 'Harbour Town',
-      sport: FOOTBALL.id,
-    })
   })
 })

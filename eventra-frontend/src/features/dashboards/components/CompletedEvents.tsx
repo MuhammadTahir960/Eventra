@@ -1,12 +1,14 @@
+import { NO_PAYEE } from '../constants'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { LoadingBlock } from '@/components/LoadingBlock'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { Notice } from '@/components/Notice'
 import { StatusBadge } from '@/components/StatusBadge'
 import { TableFrame } from '@/components/TableFrame'
 import { Button } from '@/components/ui/button'
 import { NativeSelect } from '@/components/ui/native-select'
-import { errorMessage } from '@/lib/api-client'
 import { DATE_DAY_MONTH } from '@/lib/constants'
 import {
   countryName,
@@ -107,10 +109,11 @@ export function CompletedEvents({
         </div>
       </div>
 
-      {events.isError ? (
-        <Notice tone="error">
-          {errorMessage(events.error, 'Completed events could not be loaded.')}
-        </Notice>
+      {failedToLoad(events) ? (
+        <LoadError
+          query={events}
+          fallback="Completed events could not be loaded."
+        />
       ) : !events.data ? (
         <LoadingBlock label="Loading completed events" className="h-64" />
       ) : events.data.count === 0 ? (
@@ -159,9 +162,7 @@ export function CompletedEvents({
                       )}
                     </span>
                   </td>
-                  {scope === 'admin' && (
-                    <td>{event.payee || 'Eventra, no Partner'}</td>
-                  )}
+                  {scope === 'admin' && <td>{event.payee || NO_PAYEE}</td>}
                   <td className="num">
                     {formatMoney(event.gross_revenue, event.currency)}
                   </td>

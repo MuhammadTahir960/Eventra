@@ -168,8 +168,31 @@ describe('AdminEventsPage', () => {
     await act(() => vi.advanceTimersByTimeAsync(5000))
     expect(apiFetch).toHaveBeenCalledWith(
       `/admin/events/${PENDING.id}/approve/`,
-      { method: 'POST' },
+      { method: 'POST', headers: { 'If-Match': `"${PENDING.updated_at}"` } },
     )
+  })
+
+  it('loads a listing again when its approval is refused', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    serve()
+    const card = await open('A Midsummer Rehearsal')
+    const answer = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation((path, options) =>
+      path.endsWith('/approve/')
+        ? Promise.reject(new Error('changed'))
+        : answer(path, options),
+    )
+    fireEvent.click(
+      card.getByRole('button', { name: 'Approve and put on sale' }),
+    )
+    const before = lastQueries().length
+
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+
+    expect(lastQueries().length).toBeGreaterThan(before)
+    expect(
+      await screen.findByRole('button', { name: 'A Midsummer Rehearsal' }),
+    ).toBeInTheDocument()
   })
 
   it('takes an approval back with Undo', async () => {
@@ -253,7 +276,9 @@ describe('AdminEventsPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'To review 0' }))
     expect(
-      await screen.findByText('Nothing waiting for review'),
+      await screen.findByRole('heading', {
+        name: 'Nothing waiting for review.',
+      }),
     ).toBeInTheDocument()
   })
 
