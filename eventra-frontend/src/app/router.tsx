@@ -1,5 +1,7 @@
+import type { Scope } from '@/features/dashboards/api'
 import type { ComponentType } from 'react'
 import { Navigate, createBrowserRouter } from 'react-router-dom'
+import { AccountShell } from './AccountShell'
 import { AppShell } from './AppShell'
 import { PageLoadBar, RootLayout } from './RootLayout'
 import { RouteError } from './RouteError'
@@ -63,10 +65,6 @@ const loadMyTickets = page(
   () => import('@/features/tickets/pages/MyTicketsPage'),
   (m) => m.MyTicketsPage,
 )
-const loadTicket = page(
-  () => import('@/features/tickets/pages/TicketPage'),
-  (m) => m.TicketPage,
-)
 const loadProfile = page(
   () => import('@/features/auth/pages/ProfilePage'),
   (m) => m.ProfilePage,
@@ -79,7 +77,7 @@ const loadEditEvent = page(
   () => import('@/features/organizer/pages/EditEventPage'),
   (m) => m.EditEventPage,
 )
-const loadEventSales = (scope: 'organizer' | 'admin') =>
+const loadEventSales = (scope: Scope) =>
   page(
     () => import('@/features/organizer/pages/EventSalesPage'),
     (m) => () => <m.EventSalesPage scope={scope} />,
@@ -97,7 +95,7 @@ const loadAuditLog = page(
   (m) => m.AuditLogPage,
 )
 // Pages shared by both workspaces take the role they're shown to
-const loadPayouts = (scope: 'organizer' | 'admin') =>
+const loadPayouts = (scope: Scope) =>
   page(
     () => import('@/features/organizer/pages/PayoutsPage'),
     (m) => () => <m.PayoutsPage scope={scope} />,
@@ -110,7 +108,7 @@ const loadTrash = page(
   () => import('@/features/organizer/pages/TrashPage'),
   (m) => m.TrashPage,
 )
-const loadVenueRequests = (scope: 'organizer' | 'admin') =>
+const loadVenueRequests = (scope: Scope) =>
   page(
     () => import('@/features/organizer/pages/VenueRequestsPage'),
     (m) => () => <m.VenueRequestsPage scope={scope} />,
@@ -153,16 +151,21 @@ export const router = createBrowserRouter([
     errorElement: <RouteError />,
     children: [
       {
-        element: <AppShell />,
+        element: <AccountShell />,
         children: [
-          { index: true, lazy: loadHome },
-
-          // Public
           { path: 'login', lazy: loadLogin },
           { path: 'register', lazy: loadRegister },
           { path: 'verify-email', lazy: loadVerifyEmail },
           { path: 'forgot-password', lazy: loadForgotPassword },
           { path: 'reset-password', lazy: loadResetPassword },
+        ],
+      },
+      {
+        element: <AppShell />,
+        children: [
+          { index: true, lazy: loadHome },
+
+          // Public
           { path: 'events', lazy: loadEvents },
           { path: 'sports', lazy: loadSports },
           // Events are addressed by id; the slug is only for the seat-map socket
@@ -180,7 +183,6 @@ export const router = createBrowserRouter([
                 path: 'bookings/:id',
                 element: <Navigate to="/bookings" replace />,
               },
-              { path: 'tickets/:id', lazy: loadTicket },
               { path: 'profile', lazy: loadProfile },
             ],
           },

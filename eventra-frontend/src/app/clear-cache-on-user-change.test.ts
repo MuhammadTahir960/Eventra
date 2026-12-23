@@ -1,19 +1,11 @@
+import { sessionUser } from '@/test/render-page'
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { authStore, type SessionUser } from '@/features/auth/auth-store'
+import { authStore } from '@/features/auth/auth-store'
 import { saveCheckoutContext } from '@/features/bookings/api'
 import { clearCacheOnUserChange } from './clear-cache-on-user-change'
 
-const user = (id: string): SessionUser => ({
-  id,
-  email: `${id}@example.com`,
-  role: 'attendee',
-  first_name: '',
-  last_name: '',
-  full_name: '',
-  gender: '',
-  avatar: null,
-})
+const user = (id: string) => sessionUser({ id })
 
 describe('clearCacheOnUserChange', () => {
   let client: QueryClient

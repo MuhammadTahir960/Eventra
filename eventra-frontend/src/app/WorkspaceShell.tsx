@@ -34,7 +34,7 @@ export function WorkspaceShell() {
           <div className="lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col">
             <div className="gutter flex h-16 items-center justify-between lg:px-5">
               <Link to="/" aria-label="Eventra home">
-                <Logo size={24} inverted />
+                <Logo height={20} />
               </Link>
               <div className="lg:hidden">
                 <LazyAccountMenu user={user} />
@@ -91,11 +91,7 @@ export function WorkspaceShell() {
           </div>
         </aside>
 
-        <main
-          id="main"
-          tabIndex={-1}
-          className="min-w-0 flex-1 outline-none brand"
-        >
+        <main id="main" tabIndex={-1} className="min-w-0 flex-1 outline-none">
           <div className="gutter mx-auto max-w-[1440px] py-8 lg:py-10">
             <Outlet />
           </div>
