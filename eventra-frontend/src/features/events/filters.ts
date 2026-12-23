@@ -1,12 +1,9 @@
-import { isUuid, pageParam } from '@/lib/ids'
+import { isUuid, pageParam, textParam } from '@/lib/ids'
 import type { EventType } from './types'
 import { DAY_MS } from '@/lib/constants'
-import { DATE_PRESETS, MAX_TEXT_LENGTH } from './constants'
+import { DATE_OPTIONS, DEFAULT_FILTERS } from './constants'
 
-// "upcoming" = approved events that haven't started; "past" = completed ones
-export type EventWhen = 'upcoming' | 'past'
-
-// Date presets for upcoming events (the API takes date_from / date_to)
+// Date presets (the API takes date_from / date_to)
 export type EventDates = '' | 'weekend' | 'week' | 'month'
 
 export interface EventFilters {
@@ -16,8 +13,8 @@ export interface EventFilters {
   // city name exists in several countries
   country: string
   city: string
-  type: EventType | ''
-  when: EventWhen
+  // Never read from the address bar: matches are only listed on the sports page
+  type: EventType
   dates: EventDates
   page: number
 }
@@ -25,24 +22,26 @@ export interface EventFilters {
 // The URL is user-editable, so every value is checked against an allow-list
 // before it is used. Anything unrecognised falls back to the default.
 export function parseFilters(params: URLSearchParams): EventFilters {
-  const type = params.get('type')
   const category = params.get('category') ?? ''
   const dates = params.get('dates') ?? ''
   const country = params.get('country') ?? ''
   const hasCountry = /^[A-Z]{2}$/.test(country)
 
   return {
-    search: (params.get('q') ?? '').slice(0, MAX_TEXT_LENGTH),
+    search: textParam(params.get('q')),
     category: isUuid(category) ? category : '',
     country: hasCountry ? country : '',
-    city: hasCountry
-      ? (params.get('city') ?? '').slice(0, MAX_TEXT_LENGTH)
-      : '',
-    type: type === 'general' || type === 'sports_match' ? type : '',
-    when: params.get('when') === 'past' ? 'past' : 'upcoming',
-    dates: DATE_PRESETS.includes(dates) ? (dates as EventDates) : '',
+    city: hasCountry ? textParam(params.get('city')) : '',
+    type: DEFAULT_FILTERS.type,
+    dates: DATE_OPTIONS.find((option) => option.value === dates)?.value ?? '',
     page: pageParam(params.get('page')),
   }
+}
+
+// A place picker's value: "PK" is a whole country, "PK:Lahore" one city in it
+export function readPlace(value: string) {
+  const [country, ...city] = value.split(':')
+  return { country, city: city.join(':') }
 }
 
 // Only non-default values go in the URL, keeping shared links short
@@ -52,8 +51,6 @@ export function toSearchParams(filters: EventFilters): URLSearchParams {
   if (filters.category) params.set('category', filters.category)
   if (filters.country) params.set('country', filters.country)
   if (filters.country && filters.city) params.set('city', filters.city)
-  if (filters.type) params.set('type', filters.type)
-  if (filters.when !== 'upcoming') params.set('when', filters.when)
   if (filters.dates) params.set('dates', filters.dates)
   if (filters.page > 1) params.set('page', String(filters.page))
   return params
@@ -68,15 +65,11 @@ export function toApiQuery(filters: EventFilters, nowIso: string) {
     city: filters.city,
     event_type: filters.type,
     page: filters.page,
-    // The server orders the pages: soonest first ahead, newest first behind
-    ordering: filters.when === 'upcoming' ? 'start' : '-start',
-    ...(filters.when === 'upcoming'
-      ? {
-          status: 'approved',
-          date_from: nowIso,
-          date_to: presetEnd(filters.dates, new Date(nowIso)),
-        }
-      : { status: 'completed' }),
+    // The server orders the pages, soonest first
+    ordering: 'start',
+    status: 'approved',
+    date_from: nowIso,
+    date_to: presetEnd(filters.dates, new Date(nowIso)),
   }
 }
 

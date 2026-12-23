@@ -20,6 +20,8 @@ export interface EventItem {
   // Used only for the seat-map WebSocket URL; pages are addressed by `id`
   slug: string
   description: string
+  // The organizer's own picture; null falls back to the teams or the venue
+  photo: string | null
   event_type: EventType
   status: EventStatus
   // Only for the event's organizer and admins
@@ -27,6 +29,9 @@ export interface EventItem {
   organizer_name?: string
   // Workspace lists only: tickets people hold (valid or used)
   tickets_held?: number | null
+  // GET /events/ and /events/{id}/ only: the cheapest ticket, a decimal string like "45.00"
+  lowest_price?: string | null
+  sold_out?: boolean | null
   sent_back_at?: string | null
   door_opens_at?: string
   // The name of the venue seat map the event copied

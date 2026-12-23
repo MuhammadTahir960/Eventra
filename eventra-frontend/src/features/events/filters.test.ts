@@ -13,7 +13,7 @@ describe('parseFilters', () => {
   it('reads valid values', () => {
     const filters = parseFilters(
       new URLSearchParams(
-        `q=derby&category=${UUID}&country=PK&city=Karachi&type=sports_match&when=past&dates=week&page=3`,
+        `q=derby&category=${UUID}&country=PK&city=Karachi&dates=week&page=3`,
       ),
     )
     expect(filters).toEqual({
@@ -21,8 +21,7 @@ describe('parseFilters', () => {
       category: UUID,
       country: 'PK',
       city: 'Karachi',
-      type: 'sports_match',
-      when: 'past',
+      type: 'general',
       dates: 'week',
       page: 3,
     })
@@ -54,7 +53,6 @@ describe('toSearchParams', () => {
       search: 'derby',
       country: 'PK',
       city: 'Lahore',
-      when: 'past' as const,
       dates: 'weekend' as const,
       page: 2,
     }
@@ -65,7 +63,7 @@ describe('toSearchParams', () => {
 describe('toApiQuery', () => {
   const now = '2026-10-12T10:00:00.000Z'
 
-  it('asks for approved events starting from now when upcoming', () => {
+  it('asks for approved events starting from now', () => {
     expect(toApiQuery(DEFAULT_FILTERS, now)).toMatchObject({
       status: 'approved',
       date_from: now,
@@ -74,15 +72,9 @@ describe('toApiQuery', () => {
     })
   })
 
-  it('asks for completed events when past, with no start bound', () => {
-    const query = toApiQuery({ ...DEFAULT_FILTERS, when: 'past' }, now)
-    expect(query).toMatchObject({ status: 'completed', ordering: '-start' })
-    expect(query).not.toHaveProperty('date_from')
-  })
-
   it('maps the type filter to the backend name', () => {
-    const query = toApiQuery({ ...DEFAULT_FILTERS, type: 'general' }, now)
-    expect(query.event_type).toBe('general')
+    const query = toApiQuery({ ...DEFAULT_FILTERS, type: 'sports_match' }, now)
+    expect(query.event_type).toBe('sports_match')
   })
 })
 
@@ -119,13 +111,10 @@ describe('presetEnd', () => {
     )
   })
 
-  it('is sent as date_to for upcoming events only', () => {
+  it('is sent as date_to', () => {
     const now = wednesday.toISOString()
     expect(
       toApiQuery({ ...DEFAULT_FILTERS, dates: 'week' }, now),
     ).toMatchObject({ date_to: presetEnd('week', wednesday) })
-    expect(
-      toApiQuery({ ...DEFAULT_FILTERS, when: 'past', dates: 'week' }, now),
-    ).not.toHaveProperty('date_to')
   })
 })

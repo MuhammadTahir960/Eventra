@@ -1,16 +1,20 @@
-import type { EventFilters } from './filters'
+import type { EventDates, EventFilters } from './filters'
 
-export const DATE_PRESETS: readonly string[] = ['weekend', 'week', 'month']
+export const DATE_OPTIONS: { value: EventDates; label: string }[] = [
+  { value: '', label: 'Any date' },
+  { value: 'weekend', label: 'This weekend' },
+  { value: 'week', label: 'Next 7 days' },
+  { value: 'month', label: 'Next 30 days' },
+]
 
 export const DEFAULT_FILTERS: EventFilters = {
   search: '',
   category: '',
   country: '',
   city: '',
-  type: '',
-  when: 'upcoming',
+  type: 'general',
   dates: '',
   page: 1,
 }
 
-export const MAX_TEXT_LENGTH = 100
+export const TBC = 'To be confirmed'

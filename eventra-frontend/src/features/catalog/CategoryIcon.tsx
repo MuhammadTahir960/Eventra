@@ -36,11 +36,18 @@ const ICONS = {
   ticket: Ticket01Icon,
 }
 
-export function CategoryIcon({ icon }: { icon: string }) {
+export function CategoryIcon({
+  icon,
+  className,
+}: {
+  icon: string
+  className?: string
+}) {
   return (
     <HugeiconsIcon
       icon={ICONS[icon as keyof typeof ICONS] ?? Ticket01Icon}
       size={18}
+      className={className}
       aria-hidden
     />
   )

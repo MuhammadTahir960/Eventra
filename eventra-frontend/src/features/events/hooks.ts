@@ -1,3 +1,4 @@
+import { MINUTE_MS } from '@/lib/constants'
 import {
   queryOptions,
   useQuery,
@@ -12,7 +13,10 @@ import { usePagedList, type Page } from '@/lib/pagination'
 import { toApiQuery, startOfHourIso, type EventFilters } from './filters'
 import type { EventItem, EventLocation, TicketTier } from './types'
 
-export function useEvents(filters: EventFilters) {
+export function useEvents(
+  filters: EventFilters,
+  options?: { enabled?: boolean },
+) {
   // Stable for the life of the page so the query key doesn't change each render
   const nowIso = useMemo(() => startOfHourIso(), [])
 
@@ -22,6 +26,7 @@ export function useEvents(filters: EventFilters) {
     ['events', 'list', filters, nowIso],
     '/events/',
     () => toApiQuery(filters, new Date().toISOString()),
+    options,
   )
 }
 
@@ -30,7 +35,7 @@ export function useEventLocations() {
     queryKey: ['events', 'locations'],
     queryFn: ({ signal }) =>
       apiFetch<EventLocation[]>('/events/locations/', { signal }),
-    staleTime: 5 * 60_000,
+    staleTime: 5 * MINUTE_MS,
   })
 }
 
@@ -80,12 +85,25 @@ export function useTicketTiers(id: string | undefined) {
   })
 }
 
-// A pointer on an event's link (or focus on it): its page's code and its
-// ticket tiers start loading before the click
-export function usePrefetchEvent() {
+const HOVER_MS = 80
+let hover: ReturnType<typeof setTimeout> | undefined
+
+// Props for a link to an event's page. A pointer resting on it (or focus)
+// starts loading the page's code and the ticket tiers before the click. Only
+// the last link of a sweep counts: a request per row would use up the API's
+// rate limit
+export function useEventLink(id: string) {
   const client = useQueryClient()
-  return (id: string) => {
-    void import('./pages/EventDetailPage')
-    void client.prefetchQuery(ticketTiersQuery(id))
+  function prefetch() {
+    clearTimeout(hover)
+    hover = setTimeout(() => {
+      void import('./pages/EventDetailPage')
+      void client.prefetchQuery(ticketTiersQuery(id))
+    }, HOVER_MS)
+  }
+  return {
+    to: `/events/${id}`,
+    onPointerEnter: prefetch,
+    onFocus: prefetch,
   }
 }

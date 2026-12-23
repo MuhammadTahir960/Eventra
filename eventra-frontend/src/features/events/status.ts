@@ -23,7 +23,9 @@ export function ownsEvent(
   return Boolean(user) && event.organizer === user?.id
 }
 
-export type BookingBlocker = 'not_on_sale' | 'started'
+// 'sold_out' is the event page's alone: the seat map stays open, live, for seats
+// that come back
+export type BookingBlocker = 'not_on_sale' | 'started' | 'sold_out'
 
 // Why seats can't be picked for this event, or null if they can.
 // The backend enforces the same rules (hold returns 400/409), this just lets
@@ -37,4 +39,5 @@ export function bookingBlocker(event: EventItem): BookingBlocker | null {
 export const BLOCKER_MESSAGE: Record<BookingBlocker, string> = {
   not_on_sale: 'Tickets are not on sale for this event.',
   started: 'This event has already started.',
+  sold_out: 'Sold out.',
 }
