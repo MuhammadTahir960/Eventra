@@ -1,4 +1,5 @@
-import { apiFetch } from '@/lib/api-client'
+import { MINUTE_MS } from '@/lib/constants'
+import { ApiError, apiFetch, isNotFound } from '@/lib/api-client'
 import type { Booking, EventSeat } from '@/features/seating/types'
 
 // POST /bookings/{id}/checkout/: creates or refreshes the PaymentIntent, or
@@ -19,9 +20,20 @@ export const bookingsApi = {
     }),
 }
 
+// The hold or booking ran out on the server first. A closed event is a 409 too,
+// so its message tells them apart.
+export function hasExpired(error: unknown): boolean {
+  return (
+    isNotFound(error) ||
+    (error instanceof ApiError &&
+      error.status === 409 &&
+      error.message.includes('expired'))
+  )
+}
+
 // Pending bookings expire this long after they're created
 // (BOOKING_EXPIRY_MINUTES in the backend's bookings/services.py)
-export const BOOKING_EXPIRY_MS = 5 * 60_000
+export const BOOKING_EXPIRY_MS = 5 * MINUTE_MS
 
 export function bookingDeadline(booking: Pick<Booking, 'created_at'>): Date {
   return new Date(new Date(booking.created_at).getTime() + BOOKING_EXPIRY_MS)

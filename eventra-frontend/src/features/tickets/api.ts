@@ -1,11 +1,10 @@
 import {
   useMutation,
   useQueries,
-  useQuery,
   useQueryClient,
+  type UseQueryResult,
 } from '@tanstack/react-query'
 import { apiDownload, apiFetch } from '@/lib/api-client'
-import { isUuid } from '@/lib/ids'
 import { usePagedList } from '@/lib/pagination'
 import type { EventItem } from '@/features/events/types'
 import { DAY_MS } from '@/lib/constants'
@@ -33,13 +32,22 @@ export interface Ticket {
   created_at: string
 }
 
-export const TICKET_STATUS: Record<
+const TICKET_STATUS: Record<
   TicketStatus,
-  { label: string; tone: 'success' | 'neutral' | 'danger' }
+  // `closed` says why a ticket no longer gets anyone in; its code is not shown
+  { label: string; tone: 'success' | 'neutral' | 'danger'; closed?: string }
 > = {
   valid: { label: 'Valid', tone: 'success' },
-  used: { label: 'Used', tone: 'neutral' },
-  cancelled: { label: 'Cancelled', tone: 'danger' },
+  used: {
+    label: 'Used',
+    tone: 'neutral',
+    closed: 'This ticket was already used for entry.',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    tone: 'danger',
+    closed: 'This ticket was cancelled and can’t be used for entry.',
+  },
 }
 
 // An event is over once it has ended, even before the server marks it
@@ -51,14 +59,21 @@ export const hasEnded = (
   event.status === 'completed' || new Date(event.end_datetime).getTime() <= now
 
 // What a ticket's status means to its holder: a valid ticket for an event that
-// is over has expired, unused
+// is over has expired, unused, and a used one is a memory
 export function ticketStatus(
   ticket: Pick<Ticket, 'status'>,
   event?: Pick<EventItem, 'status' | 'end_datetime'>,
-) {
-  return ticket.status === 'valid' && event && hasEnded(event)
-    ? ({ label: 'Expired', tone: 'neutral' } as const)
-    : TICKET_STATUS[ticket.status]
+): (typeof TICKET_STATUS)[TicketStatus] {
+  const ended = event && hasEnded(event)
+  if (ended && ticket.status === 'valid')
+    return {
+      label: 'Expired',
+      tone: 'neutral',
+      closed: 'This event has ended.',
+    }
+  if (ended && ticket.status === 'used')
+    return { ...TICKET_STATUS.used, closed: 'You were there.' }
+  return TICKET_STATUS[ticket.status]
 }
 
 // One page of a My tickets tab: upcoming soonest first, past most recent
@@ -83,32 +98,26 @@ export function useCancelBooking() {
   })
 }
 
-export function useTicket(id: string | undefined) {
-  return useQuery({
-    queryKey: ['tickets', 'detail', id],
-    queryFn: ({ signal }) => apiFetch<Ticket>(`/tickets/${id}/`, { signal }),
-    enabled: isUuid(id),
-    retry: false,
-  })
+// Outside the hook, so the map stays the same one until an event changes
+function joinEvents(results: UseQueryResult<EventItem>[]) {
+  const byId = new Map<string, EventItem>()
+  for (const { data } of results) if (data) byId.set(data.id, data)
+  return { byId, isPending: results.some((result) => result.isPending) }
 }
 
 // Tickets carry only the event's id and title; dates and venues come from
 // the events themselves. Buyers can always open events they paid for, even
 // cancelled or trashed ones; a failed lookup just leaves that event's details out.
 export function useEventsById(ids: string[]) {
-  const results = useQueries({
+  return useQueries({
     queries: ids.map((id) => ({
       queryKey: ['events', 'detail', id],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         apiFetch<EventItem>(`/events/${id}/`, { signal }),
       retry: false,
     })),
+    combine: joinEvents,
   })
-  const byId = new Map<string, EventItem>()
-  for (const result of results) {
-    if (result.data) byId.set(result.data.id, result.data)
-  }
-  return { byId, isPending: results.some((result) => result.isPending) }
 }
 
 // Free tickets can be handed back until the event starts, also while it is
