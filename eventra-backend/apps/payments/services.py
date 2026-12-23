@@ -173,17 +173,13 @@ def confirm_payment_from_webhook(
             and paid_in_full
         )
 
+        payment.status = Payment.Status.SUCCEEDED
+        payment.save(update_fields=["status", "updated_at"])
         if not fulfillable:
-            payment.status = Payment.Status.SUCCEEDED
-            payment.save(update_fields=["status", "updated_at"])
-            booking.tickets.filter(status=Ticket.Status.PENDING).update(
-                status=Ticket.Status.CANCELLED, updated_at=timezone.now()
-            )
+            booking.cancel_pending_tickets()
             release_seats(seats)
         else:
             fulfil_booking(booking, seats)
-            payment.status = Payment.Status.SUCCEEDED
-            payment.save(update_fields=["status", "updated_at"])
             if event_status == Event.Status.APPROVED:
                 refund_price_drops(seats[0].event, actor=booking.user, booking=booking)
 

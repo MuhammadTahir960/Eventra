@@ -71,7 +71,7 @@ def _seats(tickets) -> str:
     rows = {}
     for seat in sorted(
         (t.event_seat for t in tickets),
-        key=lambda s: (s.section, s.row_label, s.seat_number),
+        key=lambda s: (s.section, len(s.row_label), s.row_label, s.seat_number),
     ):
         rows.setdefault((seat.section, seat.row_label, seat.standing), []).append(
             str(seat.seat_number)

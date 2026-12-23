@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from apps.common.constants import ZERO
 from apps.common.models import UUIDBaseModel
@@ -62,6 +63,11 @@ class Booking(UUIDBaseModel):
     def held_seats(self):
         return EventSeat.objects.filter(
             tickets__booking=self, tickets__status="pending"
+        )
+
+    def cancel_pending_tickets(self) -> None:
+        self.tickets.filter(status="pending").update(
+            status="cancelled", updated_at=timezone.now()
         )
 
     def lock_held_seats(self) -> list:
