@@ -9,3 +9,11 @@ export function initial(text: string, fallback = '?'): string {
   }
   return fallback
 }
+
+// "OB" for Olivia Bennett; "?" when neither name has a letter
+export function initials(user: {
+  first_name: string
+  last_name: string
+}): string {
+  return initial(user.first_name, '') + initial(user.last_name, '') || '?'
+}

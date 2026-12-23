@@ -8,9 +8,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: 'bg-ember-deep text-white hover:bg-ember-deeper',
-        ink: 'bg-ink text-paper hover:bg-ink/85',
-        // The one main action of a workspace screen, with an ink label
+        ink: 'bg-ink text-sand hover:bg-ink/85',
+        // The one main action of a screen, with an ink label
         primary:
           'bg-flame text-ink shadow-[0_2px_6px_rgb(232_105_58/0.28)] hover:bg-flame-hover',
         outline:
@@ -18,7 +17,7 @@ const buttonVariants = cva(
         ghost: 'text-foreground hover:bg-muted aria-expanded:bg-muted',
         destructive:
           'border-danger-line bg-card text-danger hover:bg-danger-bg',
-        link: 'text-ember-deep underline-offset-4 hover:underline',
+        link: 'text-flame-text underline-offset-4 hover:underline',
       },
       size: {
         default: 'h-10 px-4 text-sm',
@@ -29,7 +28,7 @@ const buttonVariants = cva(
       },
     },
     defaultVariants: {
-      variant: 'default',
+      variant: 'primary',
       size: 'default',
     },
   },
@@ -37,7 +36,7 @@ const buttonVariants = cva(
 
 function Button({
   className,
-  variant = 'default',
+  variant = 'primary',
   size = 'default',
   ...props
 }: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {

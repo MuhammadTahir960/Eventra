@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { initial } from './initial'
+import { initial, initials } from './initial'
 
 describe('initial', () => {
   it.each([
@@ -18,4 +18,10 @@ describe('initial', () => {
     expect(initial('🦊')).toBe('?')
     expect(initial('', '')).toBe('')
   })
+})
+
+it('joins two initials, or falls back to one question mark', () => {
+  expect(initials({ first_name: 'Olivia', last_name: 'Bennett' })).toBe('OB')
+  expect(initials({ first_name: 'Olivia', last_name: '' })).toBe('O')
+  expect(initials({ first_name: '', last_name: '' })).toBe('?')
 })

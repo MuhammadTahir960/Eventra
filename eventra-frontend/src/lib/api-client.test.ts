@@ -41,6 +41,25 @@ describe('apiFetch', () => {
     expect(headers.Authorization).toBe('Bearer old-token')
   })
 
+  it('sends a body holding a file as multipart, leaving out empty fields', async () => {
+    fetchMock.mockResolvedValueOnce(json({}))
+    const photo = new File(['x'], 'night.jpg', { type: 'image/jpeg' })
+    await apiFetch('/events/', {
+      method: 'POST',
+      body: { title: 'Derby', max: 8, league: null, photo },
+    })
+
+    const sent = fetchMock.mock.calls[0][1]
+    const body = sent?.body as FormData
+    expect(body).toBeInstanceOf(FormData)
+    expect(body.get('title')).toBe('Derby')
+    expect(body.get('max')).toBe('8')
+    expect((body.get('photo') as File).name).toBe('night.jpg')
+    expect(body.has('league')).toBe(false)
+    // The browser adds the multipart boundary itself
+    expect(sent?.headers).not.toHaveProperty('Content-Type')
+  })
+
   it('skips the token for public endpoints', async () => {
     fetchMock.mockResolvedValueOnce(json({}))
     await apiFetch('/auth/login/', { method: 'POST', body: {}, auth: false })

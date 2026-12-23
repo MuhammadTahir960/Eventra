@@ -1,3 +1,5 @@
+import { MAX_TEXT_LENGTH } from './constants'
+
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -7,6 +9,11 @@ const UUID_PATTERN =
 export function pageParam(value: string | null): number {
   const page = Number(value)
   return Number.isInteger(page) && page > 1 ? page : 1
+}
+
+// Text from the URL, such as ?q=
+export function textParam(value: string | null): string {
+  return (value ?? '').slice(0, MAX_TEXT_LENGTH)
 }
 
 export function isUuid(value: string | null | undefined): value is string {

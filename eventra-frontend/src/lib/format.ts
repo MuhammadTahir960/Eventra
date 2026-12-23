@@ -151,5 +151,5 @@ export function countryName(code: string): string {
 }
 
 // "1 ticket", "5 tickets"
-export const plural = (count: number, word: string) =>
-  `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
+export const plural = (count: number, word: string, words = `${word}s`) =>
+  `${count.toLocaleString()} ${count === 1 ? word : words}`

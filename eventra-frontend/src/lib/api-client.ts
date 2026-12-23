@@ -31,6 +31,10 @@ export class ApiError extends Error {
   }
 }
 
+export function isNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404
+}
+
 function collectFieldErrors(
   key: string,
   value: unknown,
@@ -56,7 +60,7 @@ function messageFromBody(status: number, body: unknown): string {
     }
   }
   if (status === 429) return 'Too many requests. Please wait and try again.'
-  return `Request failed (${status}).`
+  return 'Something went wrong on our side. Please try again in a moment.'
 }
 
 // The auth feature registers these at startup. Keeping them behind an
@@ -77,7 +81,7 @@ type QueryValue = string | number | boolean | null | undefined | string[]
 
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
-  // Plain objects are sent as JSON; FormData is sent as multipart
+  // Sent as JSON, or as multipart when a field is a File
   body?: unknown
   query?: Record<string, QueryValue>
   // false for public endpoints (login, register, refresh)
@@ -102,6 +106,20 @@ function buildUrl(path: string, query?: Record<string, QueryValue>): string {
   return url.toString()
 }
 
+// Multipart has no null: an empty field is left out
+function toFormData(fields: object): FormData {
+  const form = new FormData()
+  for (const [key, value] of Object.entries(fields))
+    if (value !== null && value !== undefined)
+      form.append(key, value instanceof File ? value : String(value))
+  return form
+}
+
+const holdsFile = (body: unknown): body is object =>
+  typeof body === 'object' &&
+  body !== null &&
+  Object.values(body).some((value) => value instanceof File)
+
 async function send(
   path: string,
   options: RequestOptions,
@@ -117,9 +135,9 @@ async function send(
   if (token) headers.Authorization = `Bearer ${token}`
 
   let body: BodyInit | undefined
-  if (options.body instanceof FormData) {
+  if (holdsFile(options.body)) {
     // The browser sets the multipart boundary itself
-    body = options.body
+    body = toFormData(options.body)
   } else if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json'
     body = JSON.stringify(options.body)
@@ -192,7 +210,10 @@ export async function apiDownload(
 
 // What to show the user: the server's message, or `fallback` when the request
 // never got a usable answer (a bug or a network failure)
-export function errorMessage(error: unknown, fallback: string): string {
+export function errorMessage(
+  error: unknown,
+  fallback = 'Something went wrong. Please try again.',
+): string {
   return error instanceof ApiError ? error.message : fallback
 }
 
