@@ -16,6 +16,7 @@ from .constants import (
     CLOSE_RATE_LIMITED,
     CLOSE_UNEXPECTED_MESSAGE,
 )
+from .services import seat_group
 
 
 class SeatConsumer(AsyncJsonWebsocketConsumer):
@@ -52,7 +53,7 @@ class SeatConsumer(AsyncJsonWebsocketConsumer):
             await self._refuse(CLOSE_EVENT_NOT_VISIBLE)
             return
 
-        self.group_name = f"seats_{event.slug}"
+        self.group_name = seat_group(event)
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         await self.accept()
 

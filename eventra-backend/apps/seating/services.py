@@ -222,13 +222,10 @@ def hold_seats(
     try:
         with transaction.atomic():
             lock_buyer(user)
-            current = (
-                SeatHold.objects.filter(
-                    user=user, event_seat__event=event, expires_at__gte=timezone.now()
-                )
-                .values_list("group_id", "expires_at")
-                .first()
-            )
+            now = timezone.now()
+            active_holds = SeatHold.objects.filter(user=user, expires_at__gte=now)
+            holds_here = active_holds.filter(event_seat__event=event)
+            current = holds_here.values_list("group_id", "expires_at").first()
             if current is not None:
                 group_id, expires_at = current
 
@@ -242,7 +239,6 @@ def hold_seats(
             if missing_ids:
                 raise SeatsNotFoundError(missing_ids)
 
-            now = timezone.now()
             existing_holds = {
                 hold.event_seat_id: hold
                 for hold in SeatHold.objects.filter(event_seat__in=locked_seats)
@@ -265,9 +261,7 @@ def hold_seats(
                 raise SeatsUnavailableError(conflict_ids)
 
             active_elsewhere = (
-                SeatHold.objects.filter(user=user, expires_at__gte=now)
-                .exclude(event_seat_id__in=found_ids)
-                .count()
+                active_holds.exclude(event_seat_id__in=found_ids).count()
                 + EventSeat.objects.filter(
                     tickets__booking__user=user, tickets__status=Ticket.Status.PENDING
                 )
@@ -277,17 +271,19 @@ def hold_seats(
             if active_elsewhere + len(found_ids) > MAX_ACTIVE_SEATS_PER_USER:
                 raise TooManyActiveSeatsError()
 
+            tickets_here = Ticket.objects.filter(
+                booking__user=user,
+                event_seat__event=event,
+                status__in=Ticket.OWNED_STATUSES,
+            )
             owned_here = (
-                EventSeat.objects.filter(event=event)
-                .filter(
-                    Q(hold__user=user, hold__expires_at__gte=now)
-                    | Q(
-                        tickets__booking__user=user,
-                        tickets__status__in=Ticket.OWNED_STATUSES,
+                holds_here.exclude(event_seat_id__in=found_ids)
+                .values_list("event_seat_id")
+                .union(
+                    tickets_here.exclude(event_seat_id__in=found_ids).values_list(
+                        "event_seat_id"
                     )
                 )
-                .exclude(id__in=found_ids)
-                .distinct()
                 .count()
             )
             if owned_here + len(found_ids) > event.max_tickets_per_buyer:
@@ -335,11 +331,15 @@ def seats_changed(event_id) -> None:
     cache.incr(key)
 
 
+def seat_group(event: Event) -> str:
+    return f"seats_{event.slug}"
+
+
 def broadcast_seat_update(*, event: Event, seats: list[EventSeat]) -> None:
     seats_changed(event.id)
     channel_layer = get_channel_layer()
     async_to_sync(channel_layer.group_send)(
-        f"seats_{event.slug}",
+        seat_group(event),
         {
             "type": "seat_update",
             "seats": seats_json(seats),
