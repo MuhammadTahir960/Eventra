@@ -10,7 +10,7 @@ export interface FieldControlProps {
 interface FormFieldProps {
   id: string
   label: string
-  hint?: string
+  hint?: ReactNode
   error?: string
   children: (control: FieldControlProps) => ReactNode
 }

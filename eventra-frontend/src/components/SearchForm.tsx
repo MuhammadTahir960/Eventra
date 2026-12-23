@@ -1,6 +1,8 @@
 import type { FormEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { MAX_TEXT_LENGTH } from '@/lib/constants'
+import { submittedQuery } from '@/lib/submitted-query'
 
 // `value` comes from the URL; the key resets the box when it changes (back button)
 export function SearchForm({
@@ -17,9 +19,7 @@ export function SearchForm({
   onSearch: (value: string) => void
 }) {
   function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const query = new FormData(event.currentTarget).get('q')
-    onSearch(typeof query === 'string' ? query : '')
+    onSearch(submittedQuery(event))
   }
 
   return (
@@ -36,7 +36,7 @@ export function SearchForm({
         id={id}
         name="q"
         type="search"
-        maxLength={100}
+        maxLength={MAX_TEXT_LENGTH}
         placeholder={placeholder}
         defaultValue={value}
       />

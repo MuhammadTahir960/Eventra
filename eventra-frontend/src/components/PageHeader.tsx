@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
-// Serif page title with optional supporting line and actions on the right
+// Page title with optional supporting line and actions on the right
 export function PageHeader({
   title,
   description,
@@ -26,10 +26,12 @@ export function PageHeader({
       <div className="flex min-w-0 flex-col gap-1.5">
         <h1
           className={cn(
-            'font-display leading-[1.05]',
+            'font-display',
             size === 'lg'
               ? 'text-[clamp(2.5rem,6vw,3.75rem)]'
               : 'text-[clamp(2rem,4vw,2.5rem)]',
+            // After the size, which would otherwise reset it
+            'leading-[1.05]',
           )}
         >
           {title}

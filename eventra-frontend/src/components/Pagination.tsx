@@ -1,22 +1,19 @@
 import { Button } from '@/components/ui/button'
+import type { Page } from '@/lib/pagination'
 
 // The API's page size (PAGE_SIZE in the backend settings)
 const PAGE_SIZE = 50
 
 export function Pagination({
   page,
-  count,
-  hasPrevious,
-  hasNext,
+  data,
   onPage,
 }: {
   page: number
-  count: number
-  hasPrevious: boolean
-  hasNext: boolean
+  data: Pick<Page<unknown>, 'count' | 'previous' | 'next'>
   onPage: (page: number) => void
 }) {
-  const totalPages = Math.max(1, Math.ceil(count / PAGE_SIZE))
+  const totalPages = Math.max(1, Math.ceil(data.count / PAGE_SIZE))
   // Past the end (an action emptied the last page) the API sends the last
   // page, so that is the page on show
   const current = Math.min(page, totalPages)
@@ -29,7 +26,7 @@ export function Pagination({
     >
       <Button
         variant="outline"
-        disabled={!hasPrevious}
+        disabled={!data.previous}
         onClick={() => onPage(current - 1)}
       >
         Previous
@@ -39,7 +36,7 @@ export function Pagination({
       </span>
       <Button
         variant="outline"
-        disabled={!hasNext}
+        disabled={!data.next}
         onClick={() => onPage(current + 1)}
       >
         Next

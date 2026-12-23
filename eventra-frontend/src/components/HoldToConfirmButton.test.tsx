@@ -4,15 +4,21 @@ import { HoldToConfirmButton } from './HoldToConfirmButton'
 
 function setup() {
   const onConfirm = vi.fn()
-  render(
+  const button = (pending: boolean) => (
     <HoldToConfirmButton
       label="Hold to cancel event"
-      confirmedLabel="Cancelling…"
-      durationMs={1600}
+      pendingLabel="Cancelling…"
+      hintId="hint"
+      pending={pending}
       onConfirm={onConfirm}
-    />,
+    />
   )
-  return { onConfirm, button: screen.getByRole('button') }
+  const { rerender } = render(button(false))
+  return {
+    onConfirm,
+    button: screen.getByRole('button'),
+    setPending: (pending: boolean) => rerender(button(pending)),
+  }
 }
 
 describe('HoldToConfirmButton', () => {
@@ -26,7 +32,20 @@ describe('HoldToConfirmButton', () => {
     expect(onConfirm).not.toHaveBeenCalled()
     act(() => vi.advanceTimersByTime(1))
     expect(onConfirm).toHaveBeenCalledOnce()
+  })
+
+  it('ignores a hold while the action runs, and works again once it failed', () => {
+    const { onConfirm, button, setPending } = setup()
+    setPending(true)
     expect(button).toHaveTextContent('Cancelling…')
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 })
+    act(() => vi.advanceTimersByTime(1600))
+    expect(onConfirm).not.toHaveBeenCalled()
+    fireEvent.pointerUp(button, { pointerId: 1 })
+    setPending(false)
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 })
+    act(() => vi.advanceTimersByTime(1600))
+    expect(onConfirm).toHaveBeenCalledOnce()
   })
 
   it('does nothing when released early, and a plain click never fires it', () => {

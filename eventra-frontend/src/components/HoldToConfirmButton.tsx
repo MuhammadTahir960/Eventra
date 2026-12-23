@@ -8,8 +8,7 @@ import {
 import { cn } from '@/lib/utils'
 import { SwapLabel } from './SwapLabel'
 
-type Phase = 'idle' | 'holding' | 'confirmed'
-
+const HOLD_MS = 1600
 const ROLLBACK_MS = 180
 
 // For the most destructive actions: press and hold (pointer, Enter or Space)
@@ -17,40 +16,37 @@ const ROLLBACK_MS = 180
 // stray click can never fire it.
 export function HoldToConfirmButton({
   label,
-  confirmedLabel,
+  pendingLabel,
+  pending,
   onConfirm,
-  durationMs = 1600,
-  disabled = false,
   hintId,
 }: {
   label: string
-  // Shown once the hold completes, while the action runs
-  confirmedLabel: string
+  // Shown while the action runs
+  pendingLabel: string
+  pending: boolean
   onConfirm: () => void
-  durationMs?: number
-  disabled?: boolean
   // id of visible text that explains the hold, for aria-describedby
-  hintId?: string
+  hintId: string
 }) {
-  const [phase, setPhase] = useState<Phase>('idle')
+  const [holding, setHolding] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  // To re-arm after a failed request, the parent remounts it with a new key
   useEffect(() => () => clearTimeout(timer.current), [])
 
   function start() {
-    if (disabled || phase !== 'idle') return
-    setPhase('holding')
+    if (pending || holding) return
+    setHolding(true)
     timer.current = setTimeout(() => {
-      setPhase('confirmed')
+      setHolding(false)
       onConfirm()
-    }, durationMs)
+    }, HOLD_MS)
   }
 
   function cancel() {
-    if (phase !== 'holding') return
+    if (!holding) return
     clearTimeout(timer.current)
-    setPhase('idle')
+    setHolding(false)
   }
 
   function onPointerDown(event: PointerEvent<HTMLButtonElement>) {
@@ -71,14 +67,13 @@ export function HoldToConfirmButton({
     if (event.key === 'Enter' || event.key === ' ') cancel()
   }
 
-  const filled = phase !== 'idle'
-  const text = phase === 'confirmed' ? confirmedLabel : label
+  const text = pending ? pendingLabel : label
 
   return (
     <button
       type="button"
-      disabled={disabled && phase !== 'confirmed'}
-      aria-busy={phase === 'holding' || undefined}
+      aria-disabled={pending || undefined}
+      aria-busy={holding || undefined}
       aria-describedby={hintId}
       onPointerDown={onPointerDown}
       onPointerUp={cancel}
@@ -97,12 +92,12 @@ export function HoldToConfirmButton({
         aria-hidden
         className={cn(
           'absolute inset-0 flex items-center justify-center bg-danger text-white',
-          phase === 'idle' ? 'ease-out' : 'ease-linear',
+          holding ? 'ease-linear' : 'ease-out',
         )}
         style={{
-          clipPath: filled ? 'inset(0 0 0 0)' : 'inset(0 100% 0 0)',
+          clipPath: holding || pending ? 'inset(0 0 0 0)' : 'inset(0 100% 0 0)',
           transitionProperty: 'clip-path',
-          transitionDuration: `${phase === 'holding' ? durationMs : phase === 'idle' ? ROLLBACK_MS : 0}ms`,
+          transitionDuration: `${holding ? HOLD_MS : pending ? 0 : ROLLBACK_MS}ms`,
         }}
       >
         <SwapLabel>{text}</SwapLabel>
