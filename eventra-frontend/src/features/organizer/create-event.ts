@@ -3,6 +3,7 @@ import { seatOfKey } from '@/features/seating/map/core'
 import type { Country } from '@/features/catalog/types'
 import type { EventItem, TicketTier } from '@/features/events/types'
 import { DAY_MS, HOUR_MS } from '@/lib/constants'
+import { photoError } from '@/lib/photo'
 import {
   MAX_LEAD_DAYS,
   MAX_LENGTH_DAYS,
@@ -24,6 +25,7 @@ export interface EventDraft {
   categoryId: string
   title: string
   description: string
+  photo?: File | null
   // <input type="datetime-local"> values, e.g. "2026-11-01T18:30"
   start: string
   end: string
@@ -72,7 +74,13 @@ export function isDisplayName(value: string): boolean {
 
 export type EventDetails = Pick<
   EventDraft,
-  'title' | 'description' | 'categoryId' | 'start' | 'end' | 'maxTickets'
+  | 'title'
+  | 'description'
+  | 'photo'
+  | 'categoryId'
+  | 'start'
+  | 'end'
+  | 'maxTickets'
 >
 
 // The event's own fields, shared by the create and edit forms
@@ -94,6 +102,9 @@ export function validateDetails(
   else if (description.length > 5000) {
     errors.description = 'Use 5000 characters or fewer.'
   }
+
+  const tooBig = photoError(values.photo)
+  if (tooBig) errors.photo = tooBig
 
   const start = values.start ? new Date(values.start) : null
   const end = values.end ? new Date(values.end) : null
@@ -273,6 +284,7 @@ export async function submitEvent(
           category: draft.categoryId,
           title: draft.title.trim(),
           description: draft.description.trim(),
+          ...(draft.photo ? { photo: draft.photo } : {}),
           ...(draft.match
             ? {
                 event_type: 'sports_match',

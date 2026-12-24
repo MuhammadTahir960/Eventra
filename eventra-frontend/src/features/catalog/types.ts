@@ -32,7 +32,7 @@ export interface Category {
   slug: string
   icon: string
   sort_order: number
-  // Only admins may list events here (Sports)
+  // Only admins may list events here (Sports: every match, and only there)
   admin_only: boolean
 }
 

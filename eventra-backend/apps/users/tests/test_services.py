@@ -27,7 +27,7 @@ from apps.events.factories import EventFactory
 from apps.events.models import Event
 from apps.payments.models import Refund
 from apps.payouts.factories import OrganizerPayoutFactory
-from apps.payouts.models import OrganizerPayout
+from apps.payouts.models import OrganizerPayout, PayoutAccount
 from apps.seating.factories import EventSeatFactory, SeatHoldFactory
 from apps.seating.models import EventSeat
 from apps.tickets.factories import TicketFactory
@@ -45,6 +45,7 @@ from ..services import (
     AccountDeletionBlockedError,
     IncorrectPasswordError,
     account_for_mailbox,
+    change_password,
     delete_account,
     flush_expired_tokens,
     issue_ws_ticket,
@@ -166,17 +167,52 @@ def test_one_mailbox_gets_one_account_and_its_owner_hears_about_the_attempt(
 
 
 @pytest.mark.django_db
-def test_signing_up_again_before_verifying_resends_the_link(
+def test_a_new_sign_up_replaces_an_account_nobody_activated(
     django_capture_on_commit_callbacks,
 ):
-    owner = UserFactory(email="late@example.com", is_active=False)
+    squatter = UserFactory(
+        email="late@example.com",
+        role=Roles.ORGANIZER,
+        password="attackers-pass-1",
+        is_active=False,
+    )
+    old_link = generate_verification_token(squatter.id)
 
     with django_capture_on_commit_callbacks(execute=True):
-        assert _sign_up("late@example.com") is None
+        owner = _sign_up("late@example.com")
 
-    assert User.objects.count() == 1
+    assert User.objects.get() == owner
+    assert owner.role == Roles.ATTENDEE
+    assert owner.check_password("a-genuinely-strong-pass-1")
+    assert not PayoutAccount.objects.exists()
+    assert verify_user_email(old_link) is None
     assert [m.to for m in mail.outbox] == [[owner.email]]
     assert mail.outbox[0].subject == "Verify your email to finish signing up"
+
+
+@pytest.mark.django_db
+def test_a_never_verified_account_with_events_is_not_replaced():
+    organizer = EventFactory(organizer__is_active=False).organizer
+
+    assert _sign_up(organizer.email) is None
+
+    assert User.objects.get() == organizer
+    assert PayoutAccount.objects.filter(organizer=organizer).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_activating_while_signing_up_again_never_mixes_the_two():
+    first = UserFactory(email="late@example.com", is_active=False)
+    link = generate_verification_token(first.id)
+
+    activated, replaced = race(
+        lambda: verify_user_email(link), lambda: _sign_up("late@example.com")
+    )
+
+    assert (activated is None) == (replaced is not None)
+    user = User.objects.get()
+    assert user == (replaced or first)
+    assert user.is_active == (replaced is None)
 
 
 @pytest.mark.django_db
@@ -630,6 +666,17 @@ def test_wipes_personal_data_and_signs_out_everywhere(
 
 
 @pytest.mark.django_db
+def test_change_password_needs_the_current_one():
+    user = UserFactory()
+    refresh = RefreshToken.for_user(user)
+    with pytest.raises(IncorrectPasswordError):
+        change_password(user, "not-it", "a-new-strong-pass-2")
+    user.refresh_from_db()
+    assert user.check_password(PASSWORD)
+    assert not BlacklistedToken.objects.filter(token__jti=refresh["jti"]).exists()
+
+
+@pytest.mark.django_db
 def test_wrong_password_changes_nothing():
     user = UserFactory()
     with pytest.raises(IncorrectPasswordError):
@@ -681,6 +728,30 @@ def test_a_sent_back_event_with_buyers_blocks_its_organizer_and_buyers():
 
     assert "sent back with buyers" in _reasons(organizer)
     assert "tickets for events that haven't happened" in _reasons(buyer)
+
+
+@pytest.mark.django_db
+def test_a_finished_free_event_has_no_payout_to_wait_for():
+    user = UserFactory(role=Roles.ORGANIZER)
+    event = EventFactory(organizer=user, status=Event.Status.COMPLETED)
+    TicketFactory(
+        booking=BookingFactory(status=Booking.Status.CONFIRMED),
+        event_seat=EventSeatFactory(event=event, status=EventSeat.Status.BOOKED),
+        status=Ticket.Status.VALID,
+        price="0.00",
+    )
+    delete_account(user, PASSWORD)
+    user.refresh_from_db()
+    assert not user.is_active
+
+
+@pytest.mark.django_db
+def test_a_payout_that_has_not_settled_blocks_its_organizer():
+    user = UserFactory(role=Roles.ORGANIZER)
+    event = EventFactory(organizer=user, status=Event.Status.COMPLETED)
+    _ticket(UserFactory(), event)
+    OrganizerPayoutFactory(event=event, status=OrganizerPayout.Status.FAILED)
+    assert "haven't been paid out" in _reasons(user)
 
 
 @pytest.mark.django_db

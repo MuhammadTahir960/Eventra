@@ -17,7 +17,7 @@ import {
 import { CELL, MIN_SEAT_PX, PICK_SEAT_PX, PALETTE } from './constants'
 
 // How a section is drawn. Colours may be CSS variables; they're resolved
-// against the map's own element, so the `.brand` scope applies.
+// against the map's own element, so the page's tokens apply.
 export interface SectionLook {
   fill: string
   // Dashed outline: no price yet, or not on sale
@@ -60,8 +60,8 @@ interface Props {
   editor?: EditorHooks
   // Change it to refit the view (a different layout); edits keep the view
   fitKey?: string
-  // Screen pixels on the left kept clear when fitting, for a floating panel
-  insetLeft?: number
+  // Screen pixels at the edges kept clear when fitting, for floating panels
+  inset?: { top?: number; right?: number; bottom?: number; left?: number }
   className?: string
 }
 
@@ -527,9 +527,10 @@ export default function VenueMap(props: Props) {
     const bounds = L.latLngBounds(
       layout.elements.flatMap((e) => outline(e).map(([x, y]) => ll(x, y))),
     )
+    const { top = 0, right = 0, bottom = 0, left = 0 } = props.inset ?? {}
     m.fitBounds(bounds, {
-      paddingTopLeft: [24 + (props.insetLeft ?? 0), 24],
-      paddingBottomRight: [24, 24],
+      paddingTopLeft: [24 + left, 24 + top],
+      paddingBottomRight: [24 + right, 24 + bottom],
       animate: false,
     })
     // Reads the layout only when the key changes, so edits keep the view
@@ -551,6 +552,7 @@ export default function VenueMap(props: Props) {
       {hover && (
         <p
           role="status"
+          style={{ marginTop: props.inset?.top }}
           className="pointer-events-none absolute top-3 left-3 z-[500] m-0 rounded-full bg-card px-3 py-1.5 text-[13px] font-semibold shadow-(--card-shadow)"
         >
           {hover}

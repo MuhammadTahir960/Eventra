@@ -933,6 +933,74 @@ class TestDeleteAccount:
         assert client.get("/auth/me/").status_code == status.HTTP_401_UNAUTHORIZED
 
 
+class TestPassword:
+    url = "/auth/me/password/"
+
+    def _change(self, client, current="testpass123", new="a-new-strong-pass-2"):
+        return client.post(
+            self.url,
+            {"current_password": current, "new_password": new},
+            format="json",
+        )
+
+    def test_changes_it_and_keeps_only_this_device_signed_in(self):
+        user = UserFactory()
+        other_device = str(RefreshToken.for_user(user))
+        response = self._change(auth_client(user))
+        assert response.status_code == status.HTTP_200_OK
+
+        user.refresh_from_db()
+        assert user.check_password("a-new-strong-pass-2")
+        client = APIClient()
+        assert AccessToken(response.data["access"])["role"] == user.role
+        old = client.post("/auth/refresh/", {"refresh": other_device})
+        assert old.status_code == status.HTTP_401_UNAUTHORIZED
+        new = client.post("/auth/refresh/", {"refresh": response.data["refresh"]})
+        assert new.status_code == status.HTTP_200_OK
+
+    def test_a_new_password_ends_older_access_tokens_at_once(self):
+        user = UserFactory()
+        stolen = auth_client(user)
+        assert stolen.get("/auth/me/").status_code == 200
+
+        changed = auth_client(user).post(
+            "/auth/me/password/",
+            {
+                "current_password": "testpass123",
+                "new_password": "a-genuinely-strong-pass-1",
+            },
+            format="json",
+        )
+
+        assert stolen.get("/auth/me/").status_code == 401
+        mine = APIClient()
+        mine.credentials(HTTP_AUTHORIZATION=f"Bearer {changed.data['access']}")
+        assert mine.get("/auth/me/").status_code == 200
+
+    def test_wrong_current_password_is_a_field_error(self):
+        response = self._change(auth_client(UserFactory()), current="nope")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert list(response.data) == ["current_password"]
+
+    def test_new_password_follows_the_sign_up_rules(self):
+        user = UserFactory(email="olivia.bennett@example.com")
+        client = auth_client(user)
+        for weak in ("short1", "1234567890", "password123", "olivia.bennett"):
+            response = self._change(client, new=weak)
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert list(response.data) == ["new_password"]
+        user.refresh_from_db()
+        assert user.check_password("testpass123")
+
+    def test_anonymous_is_rejected(self):
+        assert self._change(APIClient()).status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_guessing_is_stopped_after_ten_tries(self):
+        client = auth_client(UserFactory())
+        codes = [self._change(client, current="nope").status_code for _ in range(11)]
+        assert codes == [400] * 10 + [429]
+
+
 def test_an_old_verification_link_does_not_revive_a_deleted_account():
     user = UserFactory()
     token = generate_verification_token(user.id)

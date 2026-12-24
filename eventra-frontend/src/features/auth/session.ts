@@ -25,7 +25,7 @@ async function performRefresh(): Promise<string | null> {
       error instanceof ApiError &&
       [400, 401].includes(error.status)
     ) {
-      authStore.clear()
+      authStore.clear(true)
     }
     return null
   }

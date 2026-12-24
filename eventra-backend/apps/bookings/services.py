@@ -179,6 +179,4 @@ def _release_booking(booking_id) -> None:
 
         booking.status = Booking.Status.CANCELLED
         booking.save(update_fields=["status", "updated_at"])
-        booking.tickets.filter(status=Ticket.Status.PENDING).update(
-            status=Ticket.Status.CANCELLED, updated_at=timezone.now()
-        )
+        booking.cancel_pending_tickets()

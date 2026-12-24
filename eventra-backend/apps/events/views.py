@@ -1,5 +1,4 @@
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 from rest_framework import generics, permissions, status, views, viewsets
 from rest_framework.decorators import action
@@ -18,6 +17,7 @@ from apps.common.permissions import (
     IsOwnerOrAdmin,
     has_role,
 )
+from apps.common.preconditions import ensure_unchanged
 from apps.payments.services import event_failed_refunds
 from apps.payments.tasks import refund_event_bookings_task, retry_event_refunds_task
 
@@ -48,6 +48,7 @@ from .services import (
     visible_events_for_ticket_holder,
     visible_events_for_user,
     with_review_facts,
+    with_sale_facts,
 )
 
 
@@ -98,7 +99,14 @@ class EventViewSet(
             events = visible_events_for_user(user)
         if has_role(user, Roles.ORGANIZER) or has_role(user, Roles.ADMIN):
             events = with_review_facts(events)
+        if self.action in ("list", "retrieve"):
+            events = with_sale_facts(events)
         return events.order_by("-start_datetime", "id")
+
+    def get_throttles(self):
+        if self.action == "create":
+            self.throttle_scope = "event-create"
+        return super().get_throttles()
 
     def get_permissions(self):
         if self.action in ("list", "retrieve", "locations"):
@@ -153,8 +161,8 @@ class EventViewSet(
         return Response(
             event_locations(
                 visible_events_for_user(None).filter(
-                    Q(status=Event.Status.COMPLETED)
-                    | Q(start_datetime__gt=timezone.now())
+                    start_datetime__gt=timezone.now(),
+                    event_type=Event.EventType.GENERAL,
                 )
             )
         )
@@ -274,7 +282,15 @@ class EventApproveView(views.APIView):
 
     def post(self, request, event_id):
         event = get_object_or_404(Event.objects, pk=event_id)
-        approve_event(event, actor=request.user)
+        with transaction.atomic():
+            lock_event(event)
+            ensure_unchanged(
+                request,
+                event,
+                "This event changed since you opened it. "
+                "Check it again before you approve it.",
+            )
+            approve_event(event, actor=request.user)
         return Response(EventSerializer(event, context={"request": request}).data)
 
 

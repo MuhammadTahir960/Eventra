@@ -1,17 +1,20 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import type { Scope } from '@/features/dashboards/api'
+import { useReviewVenueRequest } from '@/features/admin/api'
 import { useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { EmptyState } from '@/components/EmptyState'
 import { Pagination } from '@/components/Pagination'
 import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { errorMessage, firstFieldErrors } from '@/lib/api-client'
 import { CountrySelect } from '@/features/catalog/CountrySelect'
 import { countryName, formatDateTime } from '@/lib/format'
 import {
@@ -90,28 +93,22 @@ function RequestForm() {
           </Notice>
         )}
       <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-1">
-        <FormField id="vr-name" label="Venue name" error={errors.venue_name}>
-          {(control) => (
-            <Input
-              {...control}
-              maxLength={200}
-              value={values.venue_name}
-              onChange={(e) =>
-                setValues({ ...values, venue_name: e.target.value })
-              }
-            />
-          )}
-        </FormField>
-        <FormField id="vr-city" label="City" error={errors.city}>
-          {(control) => (
-            <Input
-              {...control}
-              maxLength={100}
-              value={values.city}
-              onChange={(e) => setValues({ ...values, city: e.target.value })}
-            />
-          )}
-        </FormField>
+        <TextField
+          id="vr-name"
+          label="Venue name"
+          error={errors.venue_name}
+          maxLength={200}
+          value={values.venue_name}
+          onChange={(e) => setValues({ ...values, venue_name: e.target.value })}
+        />
+        <TextField
+          id="vr-city"
+          label="City"
+          error={errors.city}
+          maxLength={100}
+          value={values.city}
+          onChange={(e) => setValues({ ...values, city: e.target.value })}
+        />
         <FormField id="vr-country" label="Country" error={errors.country}>
           {(control) => (
             <CountrySelect
@@ -155,24 +152,9 @@ function RequestForm() {
 // Admin decision on a pending request. Fulfil means the admin has created the
 // venue; reject needs a note explaining why.
 function ReviewActions({ request }: { request: VenueRequest }) {
-  const client = useQueryClient()
   const [mode, setMode] = useState<'fulfil' | 'reject' | null>(null)
   const [notes, setNotes] = useState('')
-  const review = useMutation({
-    mutationFn: (action: 'fulfil' | 'reject') =>
-      apiFetch<VenueRequest>(`/venue-requests/${request.id}/${action}/`, {
-        method: 'POST',
-        body: action === 'reject' ? { admin_notes: notes.trim() } : undefined,
-      }),
-    onSuccess: (_, action) => {
-      toast.success(
-        action === 'reject' ? 'Request declined' : 'Request marked as added',
-      )
-      setMode(null)
-      setNotes('')
-      void client.invalidateQueries({ queryKey: ['venue-requests'] })
-    },
-  })
+  const review = useReviewVenueRequest(request.id)
 
   const dialog = (action: 'fulfil' | 'reject') => (
     <ConfirmDialog
@@ -195,7 +177,26 @@ function ReviewActions({ request }: { request: VenueRequest }) {
       confirmLabel={action === 'reject' ? 'Decline request' : 'Mark added'}
       destructive={action === 'reject'}
       pending={review.isPending}
-      onConfirm={() => review.mutate(action)}
+      onConfirm={() =>
+        review.mutate(
+          { action, notes: notes.trim() },
+          {
+            onSuccess: () => {
+              toast.success(
+                action === 'reject'
+                  ? 'Request declined'
+                  : 'Request marked as added',
+              )
+              setMode(null)
+              setNotes('')
+            },
+          },
+        )
+      }
+      error={
+        review.isError &&
+        errorMessage(review.error, 'The request could not be updated.')
+      }
     >
       {/* Only a decline takes a note; marking it added has nothing to send */}
       {action === 'reject' && (
@@ -210,11 +211,6 @@ function ReviewActions({ request }: { request: VenueRequest }) {
             />
           )}
         </FormField>
-      )}
-      {review.isError && (
-        <Notice tone="error" className="mt-3">
-          {errorMessage(review.error, 'The request could not be updated.')}
-        </Notice>
       )}
     </ConfirmDialog>
   )
@@ -308,7 +304,7 @@ function OwnRequests({ list }: { list: VenueRequest[] }) {
   )
 }
 
-export function VenueRequestsPage({ scope }: { scope: 'organizer' | 'admin' }) {
+export function VenueRequestsPage({ scope }: { scope: Scope }) {
   usePageTitle('Venue requests')
   const [params, setParams] = useSearchParams()
   const page = pageParam(params.get('page'))
@@ -331,23 +327,23 @@ export function VenueRequestsPage({ scope }: { scope: 'organizer' | 'admin' }) {
   const pages = requests.data && (
     <Pagination
       page={page}
-      count={requests.data.count}
-      hasPrevious={Boolean(requests.data.previous)}
-      hasNext={Boolean(requests.data.next)}
+      data={requests.data}
       onPage={(next) => setParams(listParams({ page: next, selected }))}
     />
   )
 
-  const body = requests.isError ? (
-    <Notice tone="error">{requests.error.message}</Notice>
+  const body = failedToLoad(requests) ? (
+    <LoadError query={requests} />
   ) : requests.isPending ? (
     <LoadingBlock label="Loading requests" className="h-40" />
   ) : list.length === 0 ? (
     <EmptyState
-      title="No requests"
+      outline="rows"
+      title={scope === 'admin' ? 'Nothing' : 'No requests'}
+      turn={scope === 'admin' ? 'waiting.' : 'yet.'}
       body={
         scope === 'admin'
-          ? 'Nothing waiting for review.'
+          ? 'Venues that organizers ask for appear here.'
           : "Requests you send appear here with the admin's answer."
       }
     />

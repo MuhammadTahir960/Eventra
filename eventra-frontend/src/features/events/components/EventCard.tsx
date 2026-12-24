@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { StatusBadge } from '@/components/StatusBadge'
 import { formatDateTime } from '@/lib/format'
-import { usePrefetchEvent } from '../hooks'
+import { useEventLink } from '../hooks'
 import { EVENT_STATUS } from '../status'
 import type { EventItem } from '../types'
 import { EventMedia } from './EventMedia'
@@ -19,7 +19,7 @@ export function EventCard({
 }) {
   const status = EVENT_STATUS[event.status]
   const { venue } = event
-  const prefetch = usePrefetchEvent()
+  const link = useEventLink(event.id)
 
   return (
     <article className="group relative flex min-w-0 flex-col gap-3">
@@ -29,7 +29,7 @@ export function EventCard({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <time
             dateTime={event.start_datetime}
-            className="tabular text-[13px] font-medium text-ember-deep"
+            className="tabular text-[13px] font-medium text-flame-text"
           >
             {formatDateTime(event.start_datetime, event.time_zone)}
           </time>
@@ -38,14 +38,13 @@ export function EventCard({
             <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
           )}
         </div>
-        <Heading className="line-clamp-3 font-display text-[26px] leading-[1.1] wrap-anywhere">
+        <Heading className="line-clamp-3 font-display text-lg leading-[1.12] sm:text-[22px] wrap-anywhere">
           {/* Clamped so cards in a row stay even; the full title is on hover and the event page */}
           <Link
-            to={`/events/${event.id}`}
+            {...link}
             title={event.title}
-            onPointerEnter={() => prefetch(event.id)}
-            onFocus={() => prefetch(event.id)}
-            className="decoration-1 underline-offset-4 outline-none group-hover:underline after:absolute after:inset-0 after:rounded-lg focus-visible:after:outline-2 focus-visible:after:outline-offset-4 focus-visible:after:outline-ring"
+
+            className="decoration-1 underline-offset-4 outline-none group-hover:underline after:absolute after:inset-0 after:rounded-3xl focus-visible:after:outline-2 focus-visible:after:outline-offset-4 focus-visible:after:outline-ring"
           >
             {event.title}
           </Link>
@@ -63,7 +62,7 @@ export function EventCard({
 export function EventCardSkeleton() {
   return (
     <div aria-hidden className="flex flex-col gap-3">
-      <div className="aspect-[4/3] animate-pulse rounded-lg bg-muted" />
+      <div className="aspect-[4/3] animate-pulse rounded-3xl bg-muted" />
       <div className="h-3 w-1/3 animate-pulse rounded bg-muted" />
       <div className="h-6 w-4/5 animate-pulse rounded bg-muted" />
       <div className="h-3 w-1/2 animate-pulse rounded bg-muted" />

@@ -8,7 +8,7 @@ const toneClass: Record<StatusTone, string> = {
   warning: 'bg-warning-bg text-warning',
   danger: 'bg-danger-bg text-danger',
   neutral: 'bg-muted text-muted-foreground',
-  info: 'bg-ember-wash text-ember-deeper',
+  info: 'bg-flame-tint text-ink',
 }
 
 const MARK: Partial<Record<StatusTone, string>> = {

@@ -9,9 +9,7 @@ describe('Pagination', () => {
     render(
       <Pagination
         page={5}
-        count={60}
-        hasPrevious
-        hasNext={false}
+        data={{ count: 60, previous: '/events/?page=1', next: null }}
         onPage={onPage}
       />,
     )

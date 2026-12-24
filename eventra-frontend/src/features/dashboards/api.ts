@@ -1,3 +1,4 @@
+import type { Role } from '@/features/auth/auth-store'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api-client'
 import { type Page, usePagedList } from '@/lib/pagination'
@@ -130,7 +131,7 @@ export interface AdminDashboard extends Dashboard {
     oldest_venue_request: string | null
   }
   events_by_status: Partial<Record<EventStatus, number>>
-  users_by_role: Partial<Record<'attendee' | 'organizer' | 'admin', number>>
+  users_by_role: Partial<Record<Role, number>>
   joined_recently: number
   recent_actions: AuditEntry[]
 }

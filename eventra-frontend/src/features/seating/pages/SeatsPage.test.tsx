@@ -101,7 +101,7 @@ const MAP = {
 
 // The server's side of holding: numbered seats by id, standing places by
 // quantity (the next free ones), each release by seat
-function serve(refuse: string[] = [], holdMs = 5 * 60_000) {
+function serve(refuse: string[] = [], holdMs = 5 * 60_000, owned = 0) {
   const freeSpots = ['p1', 'p2']
   // Like the server, the seat list shows what's held
   const held = new Set<string>()
@@ -145,6 +145,19 @@ function serve(refuse: string[] = [], holdMs = 5 * 60_000) {
     )
       held.delete(path.split('/').at(-2) ?? '')
     if (path === '/bookings/') return { id: 'b1' }
+    if (path === '/tickets/')
+      return {
+        count: owned + 1,
+        next: null,
+        previous: null,
+        results: [
+          { id: 'other', event_id: 'another-event' },
+          ...Array.from({ length: owned }, (_, i) => ({
+            id: `t${i}`,
+            event_id: EVENT_ID,
+          })),
+        ],
+      }
     if (path === '/auth/ws-tickets/') return { ticket: 't', expires_at: '' }
     return undefined
   })
@@ -168,9 +181,7 @@ const releasedOnEntry = () =>
 
 async function serveAndPickSeat1(refuse?: string[], holdMs?: number) {
   await serve(refuse, holdMs)
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Pick from a list' }),
-  )
+  fireEvent.click(await screen.findByRole('button', { name: 'List' }))
   await releasedOnEntry()
   fireEvent.click(
     await screen.findByRole('button', {
@@ -205,9 +216,7 @@ describe('SeatsPage', () => {
 
   it('holds a seat when it is picked and lets it go when it is picked again', async () => {
     await serve()
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick from a list' }),
-    )
+    fireEvent.click(await screen.findByRole('button', { name: 'List' }))
     expect(
       await screen.findByRole('button', {
         name: 'Stalls, row A, seat 2, Stalls, taken',
@@ -258,9 +267,7 @@ describe('SeatsPage', () => {
       Promise.reject(new ApiError(503, 'Service unavailable')),
     )
     await opened
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick from a list' }),
-    )
+    fireEvent.click(await screen.findByRole('button', { name: 'List' }))
 
     expect(
       await screen.findByText(
@@ -275,10 +282,42 @@ describe('SeatsPage', () => {
     expect(calls(`/events/${EVENT_ID}/seat-holds/`, 'POST')).toHaveLength(0)
   })
 
+  it('picks standing places in the list too, on the area’s own tile', async () => {
+    await serve()
+    fireEvent.click(await screen.findByRole('button', { name: 'List' }))
+    await releasedOnEntry()
+    expect(
+      screen.getByRole('button', { name: /^Stalls 1 left/ }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    const pit = screen.getByRole('group', { name: 'Pit places' })
+    fireEvent.click(within(pit).getByRole('button', { name: 'One more' }))
+    const tickets = screen.getByRole('region', { name: 'Your tickets' })
+    await within(tickets).findByText('Pit × 1')
+    expect(
+      calls(`/events/${EVENT_ID}/seat-holds/`, 'POST')[0][1]?.body,
+    ).toEqual({ section: 'Pit', quantity: 1 })
+  })
+
+  it('keeps a seat’s button on while its hold is on the way', async () => {
+    await serve()
+    fireEvent.click(await screen.findByRole('button', { name: 'List' }))
+    await releasedOnEntry()
+    const server = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation((p, init) =>
+      init?.method === 'POST' ? new Promise(() => {}) : server(p, init),
+    )
+    const name = 'Stalls, row A, seat 1, Stalls'
+    fireEvent.click(await screen.findByRole('button', { name }))
+    await act(async () =>
+      FakeSocket.last!.send(seatItem('a1', { status: 'held' })),
+    )
+    expect(screen.getByRole('button', { name })).toBeEnabled()
+  })
+
   it('says when held places are lost, over an older message', async () => {
     const tickets = await serveWithSeat1Held(['p1'])
     // An older message: the standing place asked for next was taken
-    fireEvent.click(screen.getByRole('button', { name: 'Show the map' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Map' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Map: Pit' }))
     fireEvent.click(screen.getByRole('button', { name: 'One more' }))
     await within(tickets).findByText('Pit was just taken. Pick another.')
@@ -338,7 +377,7 @@ describe('SeatsPage', () => {
     fireEvent.click(within(tickets).getByRole('button', { name: /^Remove / }))
 
     await within(tickets).findByText(
-      'Some places could not be let go. Try again.',
+      'Some seats could not be released. Try again.',
     )
     expect(within(tickets).getByText('1 of 10')).toBeInTheDocument()
   })
@@ -362,6 +401,31 @@ describe('SeatsPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('counts the tickets the buyer already has towards the limit', async () => {
+    await serve([], undefined, 9)
+    fireEvent.click(await screen.findByRole('button', { name: 'List' }))
+    await releasedOnEntry()
+    const tickets = screen.getByRole('region', { name: 'Your tickets' })
+    await within(tickets).findByText('0 of 1')
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Stalls, row A, seat 1, Stalls',
+      }),
+    )
+    await within(tickets).findByText('1 of 1')
+
+    // The limit is reached, so the page says why and asks for no more
+    fireEvent.click(screen.getByRole('button', { name: 'Map' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Map: Pit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'One more' }))
+    expect(
+      within(tickets).getByText(
+        'This event allows 10 tickets per person, and you already have 9.',
+      ),
+    ).toBeInTheDocument()
+    expect(calls(`/events/${EVENT_ID}/seat-holds/`, 'POST')).toHaveLength(1)
+  })
+
   it('says so when a picked seat was just taken', async () => {
     await serveAndPickSeat1(['a1'])
 
@@ -380,6 +444,27 @@ describe('SeatsPage', () => {
       ).toHaveLength(2),
     )
   })
+
+  it.each([
+    [404, 'No matching hold found for this hold_id.', /Your hold has ended/],
+    [409, 'This hold has already expired.', /Your hold has ended/],
+    [409, 'This event is no longer available.', /no longer available/],
+  ])(
+    'explains a checkout the server refuses (%i, %s)',
+    async (status, detail, text) => {
+      const tickets = await serveWithSeat1Held()
+      const server = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (path, init) => {
+        if (path === '/bookings/') throw new ApiError(status, detail)
+        return server(path, init)
+      })
+      fireEvent.click(
+        within(tickets).getByRole('button', { name: /Continue to checkout/ }),
+      )
+
+      expect(await within(tickets).findByText(text)).toBeInTheDocument()
+    },
+  )
 
   it('holds standing places the server picks, by quantity, and books the group', async () => {
     await serve()

@@ -1,3 +1,4 @@
+import { BackLink } from '@/components/BackLink'
 import {
   Elements,
   PaymentElement,
@@ -10,19 +11,35 @@ import type { Appearance, Stripe } from '@stripe/stripe-js'
 import { loadStripe } from '@stripe/stripe-js/pure'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
+import { HugeiconsIcon } from '@hugeicons/react'
+import {
+  AlertCircleIcon,
+  Clock01Icon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { EmptyState } from '@/components/EmptyState'
+import { SeatMessage } from '@/components/SeatMessage'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
+import { Logo } from '@/components/Logo'
 import { Notice } from '@/components/Notice'
-import { PageHeader } from '@/components/PageHeader'
 import { SwapLabel } from '@/components/SwapLabel'
-import { TicketStub } from '@/components/TicketStub'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
-import { ApiError, errorMessage } from '@/lib/api-client'
-import { formatMoney } from '@/lib/format'
+import { isNotFound } from '@/lib/api-client'
+import { EventMedia } from '@/features/events/components/EventMedia'
+import { useEvent } from '@/features/events/hooks'
+import type { EventSeat } from '@/features/seating/types'
+import { HelpLine } from '@/components/HelpLine'
+import { formatDateTime, formatMoney, plural } from '@/lib/format'
+import { sumPrices } from '@/lib/money'
+import { isCalm } from '@/lib/scroll-progress'
+import { cn } from '@/lib/utils'
 import { isUuid } from '@/lib/ids'
-import { ReceiptPrinter, type PrinterStage } from '../components/ReceiptPrinter'
+import { OrderComplete } from '../components/OrderComplete'
 import {
   bookingDeadline,
+  hasExpired,
   loadCheckoutContext,
   type CheckoutContext,
 } from '../api'
@@ -43,38 +60,54 @@ import { seatLabel } from '@/features/seating/seat-state'
 const APPEARANCE: Appearance = {
   theme: 'stripe',
   variables: {
-    colorPrimary: '#c9431f',
-    colorBackground: '#ffffff',
-    colorText: '#141413',
-    colorTextSecondary: '#6b6a65',
-    colorDanger: '#b4233c',
-    fontFamily: 'Geist, ui-sans-serif, system-ui, sans-serif',
+    colorPrimary: '#111111',
+    colorBackground: '#fbf8f2',
+    colorText: '#111111',
+    colorTextSecondary: '#434240',
+    colorDanger: '#8e2439',
+    fontFamily: 'Inter, ui-sans-serif, system-ui, sans-serif',
     fontSizeBase: '15px',
     borderRadius: '8px',
     spacingUnit: '4px',
   },
   rules: {
-    '.Input': { borderColor: '#cfcbc0', boxShadow: 'none' },
+    '.Input': { borderColor: 'rgba(17, 17, 17, 0.5)', boxShadow: 'none' },
     '.Input:focus': {
-      borderColor: '#c9431f',
+      borderColor: '#111111',
       // Stripe's appearance API rejects the `rgb(r g b / a)` form
-      boxShadow: '0 0 0 3px rgba(201, 67, 31, 0.15)',
+      boxShadow: '0 0 0 3px rgba(17, 17, 17, 0.15)',
     },
-    '.Label': { fontWeight: '500', color: '#141413' },
+    '.Label': { fontWeight: '500', color: '#111111' },
   },
 }
 const FONTS = [
   {
     cssSrc:
-      'https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap',
+      'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap',
   },
 ]
 
 // One Stripe.js instance per publishable key
 const stripeByKey = new Map<string, Promise<Stripe | null>>()
 function stripeFor(key: string) {
-  if (!stripeByKey.has(key)) stripeByKey.set(key, loadStripe(key))
+  if (!stripeByKey.has(key))
+    stripeByKey.set(
+      key,
+      // Stripe's floating test-mode badge would cover the total
+      loadStripe(key, { developerTools: { assistant: { enabled: false } } }),
+    )
   return stripeByKey.get(key)!
+}
+
+// The sand half, lined up with the site's 1200px column on wide screens
+const FORM_SIDE =
+  'min-w-0 bg-background px-4 sm:px-8 lg:col-start-1 lg:pr-14 lg:pl-[max(2rem,calc(50vw-600px))] xl:pr-22'
+
+// Which way each part leaves once paid: sideways, or up and down on phones
+const DOOR = {
+  start: 'door [--door:0_-100dvh] lg:[--door:-101%_0]',
+  order: 'door [--door:0_-100dvh] lg:[--door:101%_0]',
+  form: 'door [--door:0_100dvh] lg:[--door:-101%_0]',
 }
 
 // Payments run in Stripe test mode, which declines real cards
@@ -90,29 +123,44 @@ function TestCardHint() {
   )
 }
 
+// Runs once, when the message appears: on a phone the Pay button is well below it
+const showMessage = (node: HTMLElement | null) =>
+  node?.scrollIntoView?.({ block: 'nearest' })
+
+type PaymentFailure = { reason: string; charged: 'no' | 'unknown' }
+
 function PaymentForm({
   bookingId,
   amount,
   currency,
   expired,
+  progress,
+  cameBackFailed,
   onPaid,
 }: {
   bookingId: string
   amount: string
   currency: string | null
   expired: boolean
+  progress: 'open' | 'paid' | 'confirmed'
+  // Back from the bank's 3-D Secure page without approval
+  cameBackFailed: boolean
   onPaid: () => void
 }) {
   const stripe = useStripe()
   const elements = useElements()
-  const [error, setError] = useState<string | null>(null)
+  const [failure, setFailure] = useState<PaymentFailure | null>(
+    cameBackFailed
+      ? { reason: 'Your bank did not approve the payment.', charged: 'no' }
+      : null,
+  )
   const [paying, setPaying] = useState(false)
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
     if (!stripe || !elements) return
     setPaying(true)
-    setError(null)
+    setFailure(null)
     const result = await stripe.confirmPayment({
       elements,
       // Only used when a card needs a redirect (3-D Secure)
@@ -122,8 +170,17 @@ function PaymentForm({
       redirect: 'if_required',
     })
     if (result.error) {
-      setError(result.error.message ?? 'The payment could not be completed.')
+      const { type, message, payment_intent: intent } = result.error
+      // The answer to an earlier try got lost on the way, but it went through
+      if (intent?.status === 'succeeded') return onPaid()
       setPaying(false)
+      // Stripe marks unfinished fields itself
+      if (type === 'validation_error') return
+      setFailure({
+        reason: message ?? 'The payment could not be completed.',
+        charged:
+          intent?.status === 'requires_payment_method' ? 'no' : 'unknown',
+      })
       return
     }
     onPaid()
@@ -131,80 +188,181 @@ function PaymentForm({
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+      {failure && (
+        <div ref={showMessage} className="scroll-m-4">
+          <Notice tone="error" className="flex gap-3 rounded-xl px-4 py-4">
+            <HugeiconsIcon
+              icon={AlertCircleIcon}
+              size={22}
+              aria-hidden
+              className="shrink-0"
+            />
+            <div className="min-w-0 wrap-anywhere">
+              <p className="text-[17px] font-semibold">{failure.reason}</p>
+              <p className="mt-0.5 text-[15px] text-foreground">
+                {failure.charged === 'no'
+                  ? 'You haven’t been charged, and your seats are still held. Check the details or try another card.'
+                  : 'Your seats are still held. Please try again.'}
+              </p>
+            </div>
+          </Notice>
+        </div>
+      )}
       {/* Link would add bank and Klarna tabs on top of the card-only intent */}
       <PaymentElement
         options={{ layout: 'tabs', wallets: { link: 'never' } }}
       />
-      {error && <Notice tone="error">{error}</Notice>}
       <Button
         type="submit"
         size="lg"
-        className="w-full"
+        className={cn('w-full', progress !== 'open' && 'disabled:opacity-100')}
         disabled={!stripe || paying || expired}
       >
-        <SwapLabel>
-          {paying
-            ? 'Processing payment…'
-            : `Pay ${formatMoney(amount, currency)}`}
+        <SwapLabel swapKey={`${progress} ${paying}`}>
+          {progress === 'confirmed' ? (
+            <>
+              <HugeiconsIcon
+                icon={Tick02Icon}
+                aria-hidden
+                strokeWidth={2.5}
+                className="size-7"
+              />
+              <span className="sr-only">Paid</span>
+            </>
+          ) : paying ? (
+            'Processing payment…'
+          ) : (
+            `${failure ? 'Try again and pay' : 'Pay'} ${formatMoney(amount, currency)}`
+          )}
         </SwapLabel>
       </Button>
     </form>
   )
 }
 
+// On phones the card form sits below the order, so a longer list starts folded
+const FOLD_ABOVE = 3
+
 function OrderSummary({
   context,
   total,
   currency,
+  className,
 }: {
   context: CheckoutContext | null
   total: string
   currency: string | null
+  className?: string
 }) {
+  // The hand-over from the seat page has no date, venue or picture
+  const event = useEvent(context?.eventId).data
+  const [unfolded, setUnfolded] = useState(false)
+  // Standing places have no number, so one area is one line
+  const lines = new Map<string, EventSeat[]>()
+  for (const seat of context?.seats ?? []) {
+    const label = seatLabel(seat)
+    lines.set(label, [...(lines.get(label) ?? []), seat])
+  }
+  const folds = lines.size > FOLD_ABOVE
+
   return (
-    <TicketStub
-      as="section"
+    <section
       aria-label="Order summary"
-      stub={<TotalRow total={total} currency={currency} />}
+      className={cn(
+        'ink-panel flex min-w-0 flex-col bg-ink text-sand lg:sticky lg:top-0 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:h-dvh lg:min-h-160 lg:self-start',
+        className,
+      )}
     >
-      <h2 className="text-lg font-semibold tracking-tight">Order summary</h2>
-      {context ? (
-        <>
-          <p className="mt-1 text-[15px]">{context.eventTitle}</p>
-          <ul className="mt-3 flex flex-col">
-            {context.seats.map((seat) => (
+      {context && (
+        <div className="h-32 shrink-0 border-b border-border bg-ink-raised lg:h-[28%]">
+          {event && (
+            <EventMedia
+              event={event}
+              eager
+              className="size-full rounded-none"
+            />
+          )}
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1 flex-col px-4 pt-5 pb-6 lg:pt-7 lg:pr-[max(2rem,calc(50vw-600px))] lg:pb-9 lg:pl-14">
+        <h2 className="line-clamp-2 shrink-0 font-display text-[28px] leading-tight lg:text-[38px] lg:leading-tight">
+          {context?.eventTitle ?? 'Order summary'}
+        </h2>
+        {event ? (
+          <p className="mt-2 text-[15px] text-muted-foreground">
+            <time dateTime={event.start_datetime} className="tabular">
+              {formatDateTime(event.start_datetime, event.time_zone)}
+            </time>
+            {event.venue && <span className="block">{event.venue.name}</span>}
+          </p>
+        ) : (
+          !context && (
+            <p className="mt-2 text-[15px] text-muted-foreground">
+              Your reserved seats
+            </p>
+          )
+        )}
+        {folds && (
+          <button
+            type="button"
+            aria-expanded={unfolded}
+            onClick={() => setUnfolded(!unfolded)}
+            className="mt-3 flex min-h-11 items-center justify-between border-t border-border text-[15px] font-semibold lg:hidden"
+          >
+            {plural(context?.seats.length ?? 0, 'ticket')}
+            <span className="underline underline-offset-4">
+              {unfolded ? 'Hide' : 'Show'}
+            </span>
+          </button>
+        )}
+        {lines.size > 0 && (
+          <ul
+            className={cn(
+              'mt-4 border-t border-border lg:mt-5 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain',
+              folds && (unfolded ? 'max-lg:mt-0' : 'max-lg:hidden'),
+            )}
+          >
+            {[...lines].map(([label, seats]) => (
               <li
-                key={seat.id}
-                className="flex justify-between gap-4 border-b border-border py-2 text-sm last:border-b-0"
+                key={label}
+                className="flex justify-between gap-4 border-b border-border py-2.5 text-[15px]"
               >
-                <span>
-                  {seatLabel(seat)}
-                  <span className="block text-[13px] text-muted-foreground">
-                    {seat.tier_name}
-                  </span>
+                <span className="min-w-0">
+                  {seats[0].standing ? `${label} × ${seats.length}` : label}
+                  {seats[0].tier_name !== seats[0].section && (
+                    <span className="block text-[13px] text-muted-foreground">
+                      {seats[0].tier_name}
+                    </span>
+                  )}
                 </span>
-                <span className="tabular font-medium">
-                  {formatMoney(seat.price, currency)}
+                <span className="tabular font-semibold">
+                  {formatMoney(sumPrices(seats.map((s) => s.price)), currency)}
                 </span>
               </li>
             ))}
           </ul>
-        </>
-      ) : (
-        <p className="mt-1 text-sm text-muted-foreground">
-          Your reserved seats
-        </p>
-      )}
-      <div className="mt-3 flex justify-between text-sm text-muted-foreground">
-        <span>Booking fees</span>
-        <span>None</span>
+        )}
+        <div className="mt-3 mb-4 flex shrink-0 justify-between text-[15px] text-muted-foreground">
+          <span>Booking fees</span>
+          <span>None</span>
+        </div>
+        <div className="mt-auto shrink-0">
+          <TotalRow
+            label={
+              context
+                ? `Total for ${plural(context.seats.length, 'ticket')}`
+                : 'Total'
+            }
+            total={total}
+            currency={currency}
+          />
+        </div>
       </div>
-    </TicketStub>
+    </section>
   )
 }
 
 export function CheckoutPage() {
-  usePageTitle('Checkout')
   const { bookingId } = useParams()
   const location = useLocation()
   const [params] = useSearchParams()
@@ -213,8 +371,10 @@ export function CheckoutPage() {
     params.get('redirect_status') === 'succeeded' ? Date.now() : null,
   )
   const paid = paidAt !== null
-  // Set when the receipt has finished feeding out
-  const [printed, setPrinted] = useState(false)
+  // Paid on this visit: the checkout page slides apart to show the tickets.
+  // A booking opened later shows them straight away.
+  const [wasPending, setWasPending] = useState(false)
+  const [doorsOpen, setDoorsOpen] = useState(isCalm)
 
   const context = useMemo<CheckoutContext | null>(
     () =>
@@ -225,6 +385,10 @@ export function CheckoutPage() {
 
   const booking = useBooking(bookingId, paidAt)
   const isPending = booking.data?.status === 'pending'
+  const confirmed = booking.data?.status === 'confirmed'
+  if (isPending && !wasPending) setWasPending(true)
+  usePageTitle(confirmed ? 'You’re going' : 'Checkout')
+  const opening = confirmed && wasPending && !doorsOpen
   const deadline = useMemo(
     () => (booking.data && isPending ? bookingDeadline(booking.data) : null),
     [booking.data, isPending],
@@ -237,22 +401,29 @@ export function CheckoutPage() {
   const stillConfirming = !useHasPassed(confirmWindow)
   const expired = useHasPassed(deadline) && !paid
   const checkout = useCheckout(bookingId, isPending && !paid && !expired)
+  // By the clock here, or by the server's
+  const ended = expired || hasExpired(checkout.error)
 
-  if (
-    !isUuid(bookingId) ||
-    (booking.error instanceof ApiError && booking.error.status === 404)
-  ) {
+  if (!isUuid(bookingId) || isNotFound(booking.error)) {
     return (
-      <div className="gutter mx-auto max-w-[1200px] pt-16">
-        <EmptyState
-          title="Booking not found"
-          body="The link may be wrong, or the booking belongs to another account."
-          action={
-            <ButtonLink variant="ink" to="/events">
-              Browse events
-            </ButtonLink>
-          }
-        />
+      <SeatMessage
+        sign="404"
+        title="No such"
+        turn="booking."
+        body="The link may be wrong, or the booking belongs to another account."
+        actions={
+          <ButtonLink size="lg" to="/bookings">
+            View my tickets
+          </ButtonLink>
+        }
+      />
+    )
+  }
+
+  if (failedToLoad(booking)) {
+    return (
+      <div className="gutter mx-auto max-w-xl pt-16">
+        <LoadError query={booking} />
       </div>
     )
   }
@@ -260,20 +431,16 @@ export function CheckoutPage() {
   if (booking.isPending) {
     return (
       <div
+        data-bare
         aria-busy="true"
         aria-label="Loading checkout"
-        className="gutter mx-auto max-w-[1100px] pt-10"
+        className="grid min-h-dvh lg:grid-cols-[1.12fr_1fr]"
       >
-        <div className="h-12 w-1/3 animate-pulse rounded bg-muted" />
-        <div className="mt-8 h-80 animate-pulse rounded-lg bg-muted" />
-      </div>
-    )
-  }
-
-  if (booking.isError) {
-    return (
-      <div className="gutter mx-auto max-w-xl pt-16">
-        <Notice tone="error">{booking.error.message}</Notice>
+        <div className="gutter pt-10">
+          <div className="h-12 w-1/3 animate-pulse rounded bg-muted" />
+          <div className="mt-8 h-80 animate-pulse rounded-lg bg-muted" />
+        </div>
+        <div className="bg-ink max-lg:hidden" />
       </div>
     )
   }
@@ -281,67 +448,15 @@ export function CheckoutPage() {
   const order = booking.data
   const seatsLink = context ? `/events/${context.eventId}/seats` : '/events'
 
-  // Paid: the printer shows "confirming" until the webhook lands, then feeds
-  // the receipt out. A confirmed booking opened later shows it already printed.
-  if (order.status === 'confirmed' || (paid && isPending)) {
-    const confirmed = order.status === 'confirmed'
-    const stalled = !confirmed && !stillConfirming
-    const stage: PrinterStage = !confirmed
-      ? 'processing'
-      : paid && !printed
-        ? 'printing'
-        : 'complete'
-    return (
-      <div className="gutter mx-auto flex max-w-[640px] flex-col gap-8 pt-12">
-        <PageHeader
-          title={
-            stage === 'processing'
-              ? 'Confirming your payment'
-              : stage === 'printing'
-                ? 'Payment confirmed'
-                : "You're going"
-          }
-          description={
-            stalled
-              ? "Your payment went through. Your tickets will appear in My tickets as soon as it's confirmed."
-              : stage === 'processing'
-                ? 'This usually takes a few seconds. Please keep this page open.'
-                : 'Your tickets are ready, and a copy is on its way to your email.'
-          }
-        />
-        <ReceiptPrinter
-          stage={stage}
-          stalled={stalled}
-          eventTitle={context?.eventTitle ?? null}
-          seats={context?.seats ?? []}
-          total={order.total_amount}
-          currency={order.currency}
-          orderId={order.id}
-          paidAt={new Date(paidAt ?? order.updated_at)}
-          onPrinted={() => setPrinted(true)}
-        />
-        {(stage === 'complete' || stalled) && (
-          <div className="flex flex-wrap justify-center gap-3 transition-opacity duration-200 ease-out starting:opacity-0">
-            <ButtonLink variant="ink" size="lg" to="/bookings">
-              View my tickets
-            </ButtonLink>
-            <ButtonLink variant="ghost" size="lg" to="/events">
-              Find more events
-            </ButtonLink>
-          </div>
-        )}
-      </div>
-    )
-  }
-
-  if (!isPending) {
+  if (!isPending && !confirmed) {
     return (
       <div className="gutter mx-auto max-w-[640px] pt-16">
         <EmptyState
-          title="This booking is closed"
-          body="It was cancelled or refunded, so it can't be paid for."
+          title="This booking is"
+          turn="closed."
+          body="It was cancelled or refunded, so it can’t be paid for."
           action={
-            <ButtonLink variant="ink" to="/bookings">
+            <ButtonLink variant="primary" to="/bookings">
               View my tickets
             </ButtonLink>
           }
@@ -353,83 +468,150 @@ export function CheckoutPage() {
   const key = checkout.data?.publishable_key ?? ''
   // The project never takes real payments: refuse anything but a test key
   const keyIsTest = key.startsWith('pk_test_')
+  const done = paid || confirmed
+  // Paid, but the confirmation is taking longer than the page keeps asking
+  const stalled = paid && !confirmed && !stillConfirming
 
   return (
-    <div className="gutter mx-auto max-w-[1100px] pt-8">
-      <Link
-        to={seatsLink}
-        className="text-sm text-muted-foreground hover:text-foreground"
-      >
-        Change seats
-      </Link>
-      <PageHeader className="mt-4" title="Checkout" size="md" />
-
-      <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <section aria-label="Payment" className="flex min-w-0 flex-col gap-5">
-          {expired ? (
-            <EmptyState
-              title="Your hold has ended"
-              body="The seats were released so others can book them. Pick seats again to start a new booking."
-              action={
-                <ButtonLink to={seatsLink}>Choose seats again</ButtonLink>
-              }
-            />
-          ) : (
-            <>
-              {deadline && <HeldUntil deadline={deadline} />}
-              {Number(order.total_amount) > 0 && <TestCardHint />}
-              {checkout.isPending ? (
-                <LoadingBlock label="Loading payment form" className="h-64" />
-              ) : checkout.isError ? (
-                <Notice tone="error">
-                  {errorMessage(
-                    checkout.error,
-                    'The payment form could not be loaded.',
-                  )}{' '}
-                  <button
-                    type="button"
-                    className="font-medium underline"
-                    onClick={() => void checkout.refetch()}
-                  >
-                    Try again
-                  </button>
-                </Notice>
-              ) : !keyIsTest ? (
-                <Notice tone="error">
-                  Payments are unavailable right now. Please try again later.
-                </Notice>
-              ) : (
-                <div className="rounded-lg border border-border bg-card p-5 sm:p-6">
-                  <Elements
-                    stripe={stripeFor(key)}
-                    options={{
-                      clientSecret: checkout.data.client_secret,
-                      appearance: APPEARANCE,
-                      fonts: FONTS,
-                    }}
-                  >
-                    <PaymentForm
-                      bookingId={order.id}
-                      amount={order.total_amount}
-                      currency={order.currency}
-                      expired={expired}
-                      onPaid={() => setPaidAt(Date.now())}
-                    />
-                  </Elements>
+    <>
+      {confirmed && (
+        <OrderComplete
+          order={order}
+          context={context}
+          scene={wasPending && !isCalm()}
+          behind={opening}
+        />
+      )}
+      {(isPending || opening) && (
+        <div
+          data-bare
+          inert={opening}
+          onAnimationEnd={(event) => {
+            if (event.animationName !== 'door') return
+            window.scrollTo(0, 0)
+            setDoorsOpen(true)
+          }}
+          className="relative grid min-h-dvh overflow-x-clip lg:grid-cols-[1.12fr_1fr] lg:grid-rows-[auto_1fr]"
+        >
+          <div
+            className={cn(
+              FORM_SIDE,
+              'pt-3 pb-5 lg:pt-6 lg:pb-7',
+              opening && DOOR.start,
+            )}
+          >
+            <div className="flex items-center justify-between gap-4">
+              <Link to="/" aria-label="Eventra home" className="-my-1 py-3">
+                <Logo height={24} />
+              </Link>
+              <BackLink to={seatsLink}>Change seats</BackLink>
+            </div>
+            <h1 className="mt-2 font-display text-[40px] leading-none lg:mt-8 lg:text-[64px] lg:leading-none">
+              Checkout
+            </h1>
+            {done ? (
+              <p className="mt-3 flex items-center gap-2 text-[15px]">
+                <HugeiconsIcon
+                  icon={Tick02Icon}
+                  size={18}
+                  aria-hidden
+                  className="shrink-0 text-flame-text"
+                />
+                {paid ? 'Payment received' : 'Booking confirmed'}
+              </p>
+            ) : (
+              deadline &&
+              !ended && (
+                <div className="mt-3 flex items-center gap-2">
+                  <HugeiconsIcon
+                    icon={Clock01Icon}
+                    size={18}
+                    aria-hidden
+                    className="shrink-0 text-flame-text"
+                  />
+                  <HeldUntil deadline={deadline} />
                 </div>
-              )}
-            </>
-          )}
-        </section>
+              )
+            )}
+          </div>
 
-        <aside className="lg:sticky lg:top-24 lg:self-start">
           <OrderSummary
             context={context}
             total={order.total_amount}
             currency={order.currency}
+            className={opening ? DOOR.order : undefined}
           />
-        </aside>
-      </div>
-    </div>
+
+          <section
+            aria-label="Payment"
+            className={cn(
+              FORM_SIDE,
+              'flex flex-col gap-4 pt-6 pb-4 lg:pt-0',
+              opening && DOOR.form,
+            )}
+          >
+            {stalled ? (
+              <EmptyState
+                title="Your payment"
+                turn="went through."
+                body="Confirming it is taking longer than usual. Your tickets will appear in My tickets as soon as it’s done."
+                action={<ButtonLink to="/bookings">View my tickets</ButtonLink>}
+              />
+            ) : done && !keyIsTest ? null : ended ? (
+              <EmptyState
+                title="Your hold"
+                turn="has ended."
+                body="Your seats were released. Choose again to book."
+                action={
+                  <ButtonLink to={seatsLink}>Choose seats again</ButtonLink>
+                }
+              />
+            ) : failedToLoad(checkout) ? (
+              <LoadError
+                query={checkout}
+                fallback="The payment form could not be loaded."
+              />
+            ) : checkout.isPending ? (
+              <LoadingBlock label="Loading payment form" className="h-64" />
+            ) : !keyIsTest ? (
+              <Notice tone="error">
+                Payments are unavailable right now. Please try again later.
+              </Notice>
+            ) : (
+              <>
+                <Elements
+                  stripe={stripeFor(key)}
+                  options={{
+                    clientSecret: checkout.data.client_secret,
+                    appearance: APPEARANCE,
+                    fonts: FONTS,
+                  }}
+                >
+                  <PaymentForm
+                    bookingId={order.id}
+                    amount={order.total_amount}
+                    currency={order.currency}
+                    expired={expired}
+                    progress={confirmed ? 'confirmed' : paid ? 'paid' : 'open'}
+                    cameBackFailed={params.get('redirect_status') === 'failed'}
+                    onPaid={() => setPaidAt(Date.now())}
+                  />
+                </Elements>
+                {!done && <TestCardHint />}
+              </>
+            )}
+            {/* Stays while the doors open, so the page keeps its height */}
+            {paid && !stalled && (
+              <Notice>
+                Confirming your payment. This usually takes a few seconds, so
+                please keep this page open.
+              </Notice>
+            )}
+            {/* No site footer here, and a failed payment needs a way to reach us */}
+            <HelpLine className="mt-auto" />
+          </section>
+        </div>
+      )}
+    </>
   )
 }

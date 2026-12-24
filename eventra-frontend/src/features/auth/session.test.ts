@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/lib/api-client'
 import { authApi } from './api'
 import { authStore } from './auth-store'
 import { refreshTokens } from './session'
@@ -32,5 +33,22 @@ describe('refreshTokens', () => {
 
     expect(await refreshTokens()).toBe('new-access')
     expect(authStore.getState().refreshToken).toBe('new-refresh')
+  })
+
+  it('marks the session as ended only when the server refuses it', async () => {
+    authStore.setTokens('old-access', 'old-refresh')
+    vi.mocked(authApi.refresh).mockRejectedValue(new ApiError(0, 'Offline'))
+    expect(await refreshTokens()).toBeNull()
+    expect(authStore.getState()).toMatchObject({
+      refreshToken: 'old-refresh',
+      expired: false,
+    })
+
+    vi.mocked(authApi.refresh).mockRejectedValue(new ApiError(401, 'Expired'))
+    expect(await refreshTokens()).toBeNull()
+    expect(authStore.getState()).toMatchObject({
+      refreshToken: null,
+      expired: true,
+    })
   })
 })

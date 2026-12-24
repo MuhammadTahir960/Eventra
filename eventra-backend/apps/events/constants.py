@@ -17,6 +17,7 @@ FIXED_ONCE_SEATED = ("event_type", "league", "home_team", "away_team", "payee_pa
 SENSITIVE_EVENT_FIELDS = frozenset(
     {
         "title",
+        "photo",
         "venue",
         "layout_snapshot",
         "category",

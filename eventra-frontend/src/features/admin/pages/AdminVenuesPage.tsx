@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { EmptyState } from '@/components/EmptyState'
 import { ImageWithFallback } from '@/components/ImageWithFallback'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { Facts, Workbench } from '@/components/Workbench'
 import { Button } from '@/components/ui/button'
@@ -60,13 +61,11 @@ function MoveToTrashButton({
           },
         })
       }
-    >
-      {trash.isError && (
-        <Notice tone="error">
-          {errorMessage(trash.error, 'The venue could not be moved.')}
-        </Notice>
-      )}
-    </ConfirmDialog>
+      error={
+        trash.isError &&
+        errorMessage(trash.error, 'The venue could not be moved.')
+      }
+    />
   )
 }
 
@@ -146,20 +145,22 @@ export function AdminVenuesPage() {
       <PageHeader
         size="md"
         title="Venues"
-        description="Venue photos appear on every event held there, so a good photo matters."
+        description="A venue's photo appears on every event held there that has no photo of its own."
         actions={
           <ButtonLink variant="outline" to="/admin/venues/new">
             Add venue
           </ButtonLink>
         }
       />
-      {venues.isError ? (
-        <Notice tone="error">{venues.error.message}</Notice>
+      {failedToLoad(venues) ? (
+        <LoadError query={venues} />
       ) : venues.isPending ? (
         <LoadingBlock label="Loading venues" className="h-64" />
       ) : list.length === 0 ? (
         <EmptyState
-          title="No venues yet"
+          outline="rows"
+          title="No venues"
+          turn="yet."
           body="Add a venue and its seat map so organizers can list events there."
         />
       ) : (
@@ -171,7 +172,7 @@ export function AdminVenuesPage() {
           backLabel="Venues"
           panel={chosen && <VenuePanel venue={chosen} onTrashed={close} />}
           list={
-            <VenueTable venues={list} selected={selected} onSelect={select} />
+            <VenueTable list={list} selected={selected} onSelect={select} />
           }
         />
       )}

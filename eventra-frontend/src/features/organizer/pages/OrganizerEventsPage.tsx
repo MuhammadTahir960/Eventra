@@ -1,3 +1,4 @@
+import { SentBackNotice } from '@/features/events/components/SentBackNotice'
 import { Menu } from '@base-ui/react/menu'
 import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -5,16 +6,18 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { menuItemClass, menuPopupClass } from '@/components/AccountMenu'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { type DialogControl, useDialogOpen } from '@/lib/use-dialog-open'
-import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 import { EmptyState } from '@/components/EmptyState'
+import { ImageWithFallback } from '@/components/ImageWithFallback'
 import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useAuth } from '@/features/auth/auth-store'
 import { useRejectEvent } from '@/features/admin/api'
@@ -52,10 +55,11 @@ import { EventSeatMap } from '@/features/seating/components/EventSeatMap'
 import { Pagination } from '@/components/Pagination'
 import { SearchForm } from '@/components/SearchForm'
 import { Tabs } from '@/components/Tabs'
+import { VenueTimeNote } from '../components/EventDetailFields'
 import { EventTable } from '../components/EventTable'
 import { ViewTabs } from '@/components/ViewTabs'
 import { NativeSelect } from '@/components/ui/native-select'
-import { pageParam } from '@/lib/ids'
+import { pageParam, textParam } from '@/lib/ids'
 import type { Scope } from '@/features/dashboards/api'
 import { doorIsOpen, doorPath, salesPath } from '@/features/dashboards/paths'
 import { useSelection } from '@/lib/use-selection'
@@ -108,33 +112,27 @@ function RunningLateButton({
           },
         })
       }}
+      error={
+        runLate.isError &&
+        !fieldError &&
+        errorMessage(runLate.error, 'The end time could not be changed.')
+      }
     >
-      <FormField
-        id={`late-end-${event.id}`}
-        label="Now ends"
-        error={fieldError}
-      >
-        {(control) => (
-          <Input
-            {...control}
-            type="datetime-local"
-            value={end}
-            min={toLocalInput(event.end_datetime, event.time_zone)}
-            onChange={(e) => {
-              setEnd(e.target.value)
-              setMissing(false)
-            }}
-          />
-        )}
-      </FormField>
-      <p className="mt-2 text-sm text-muted-foreground">
-        Times are local to the venue ({event.time_zone}).
-      </p>
-      {runLate.isError && !fieldError && (
-        <Notice tone="error" className="mt-3">
-          {errorMessage(runLate.error, 'The end time could not be changed.')}
-        </Notice>
-      )}
+      <div className="flex flex-col gap-2">
+        <TextField
+          id={`late-end-${event.id}`}
+          label="Now ends"
+          error={fieldError}
+          type="datetime-local"
+          value={end}
+          min={toLocalInput(event.end_datetime, event.time_zone)}
+          onChange={(e) => {
+            setEnd(e.target.value)
+            setMissing(false)
+          }}
+        />
+        <VenueTimeNote timeZone={event.time_zone} />
+      </div>
     </ConfirmDialog>
   )
 }
@@ -198,53 +196,40 @@ function PostponeButton({
           },
         )
       }}
+      error={
+        postpone.isError &&
+        !startError &&
+        !endError &&
+        errorMessage(postpone.error, 'The event could not be postponed.')
+      }
     >
       <div className="flex flex-col gap-4">
-        <FormField
+        <TextField
           id={`postpone-start-${event.id}`}
           label="New start"
           error={startError}
-        >
-          {(control) => (
-            <Input
-              {...control}
-              type="datetime-local"
-              value={start}
-              min={toLocalInput(event.start_datetime, event.time_zone)}
-              onChange={(e) => {
-                setStart(e.target.value)
-                setMissing(false)
-              }}
-            />
-          )}
-        </FormField>
-        <FormField
+          type="datetime-local"
+          value={start}
+          min={toLocalInput(event.start_datetime, event.time_zone)}
+          onChange={(e) => {
+            setStart(e.target.value)
+            setMissing(false)
+          }}
+        />
+        <TextField
           id={`postpone-end-${event.id}`}
           label="New end"
           error={endError}
-        >
-          {(control) => (
-            <Input
-              {...control}
-              type="datetime-local"
-              value={end}
-              min={start}
-              onChange={(e) => {
-                setEnd(e.target.value)
-                setMissing(false)
-              }}
-            />
-          )}
-        </FormField>
-        <p className="text-sm text-muted-foreground">
-          Times are local to the venue ({event.time_zone}).
-        </p>
+          type="datetime-local"
+          value={end}
+          min={start}
+          onChange={(e) => {
+            setEnd(e.target.value)
+            setMissing(false)
+          }}
+        />
+        <VenueTimeNote timeZone={event.time_zone} />
       </div>
-      {postpone.isError && !startError && !endError && (
-        <Notice tone="error" className="mt-3">
-          {errorMessage(postpone.error, 'The event could not be postponed.')}
-        </Notice>
-      )}
     </ConfirmDialog>
   )
 }
@@ -267,10 +252,6 @@ export function CancelEventButton({
 } & DialogControl) {
   const { open, setOpen, controlled } = useDialogOpen(control)
   const cancel = useCancelEvent()
-  const [error, setError] = useState<string | null>(null)
-  // Bumped after a failure so the hold button re-arms
-  const [attempt, setAttempt] = useState(0)
-  const hintId = `cancel-hint-${event.id}`
   // An ended event is voided (abandoned or didn't happen), not cancelled
   const voiding = event.status === 'completed'
   const unsold = !refunds
@@ -285,10 +266,6 @@ export function CancelEventButton({
             : 'Every buyer is being refunded in full.',
         })
       },
-      onError: (caught) => {
-        setError(errorMessage(caught, 'The event could not be cancelled.'))
-        setAttempt((n) => n + 1)
-      },
     })
   }
 
@@ -297,7 +274,7 @@ export function CancelEventButton({
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
-        if (!next) setError(null)
+        if (!next) cancel.reset()
       }}
       trigger={
         controlled ? undefined : (
@@ -330,28 +307,14 @@ export function CancelEventButton({
       destructive
       pending={cancel.isPending}
       onConfirm={confirm}
+      error={
+        cancel.isError &&
+        errorMessage(cancel.error, 'The event could not be cancelled.')
+      }
       // Refunding every buyer is the most destructive action in the app, so
       // it takes a deliberate hold rather than one click
-      confirmControl={
-        <HoldToConfirmButton
-          key={attempt}
-          label={voiding ? 'Hold to void event' : 'Hold to cancel event'}
-          confirmedLabel={voiding ? 'Voiding…' : 'Cancelling…'}
-          hintId={hintId}
-          disabled={cancel.isPending}
-          onConfirm={confirm}
-        />
-      }
-    >
-      <p id={hintId} className="text-[13px] text-muted-foreground">
-        Press and hold the button until it fills to confirm.
-      </p>
-      {error && (
-        <Notice tone="error" className="mt-3">
-          {error}
-        </Notice>
-      )}
-    </ConfirmDialog>
+      hold={voiding ? 'Voiding…' : 'Cancelling…'}
+    />
   )
 }
 
@@ -703,15 +666,23 @@ function EventPanel({
             </ul>
           )}
           {event.description && <Description text={event.description} />}
+          {event.photo && (
+            <ImageWithFallback
+              src={event.photo}
+              alt={`Photo for ${event.title}`}
+              loading="lazy"
+              fallback={
+                <p className="text-sm text-muted-foreground">
+                  The photo could not be loaded.
+                </p>
+              }
+              className="aspect-video w-full rounded-2xl bg-muted object-cover"
+            />
+          )}
 
           {event.status === 'rejected' && (
             <div className="flex flex-col gap-2">
-              {event.rejection_reason && (
-                <p className="rounded-2xl bg-danger-bg px-4 py-3 text-danger">
-                  <span className="font-semibold">Sent back: </span>
-                  {event.rejection_reason}
-                </p>
-              )}
+              <SentBackNotice event={event} />
               <p className="text-sm text-muted-foreground">
                 {scope === 'admin'
                   ? 'Waiting for the organizer to edit and resubmit. It comes back here as pending.'
@@ -859,7 +830,7 @@ export function OrganizerEventsPage() {
       <PageHeader
         size="md"
         title="My events"
-        description="Every event you've listed. Edits to dates, venue or category go back to an admin for approval."
+        description="Every event you've listed. Edits to the title, photo, dates, venue or category go back to an admin for approval."
       />
       <EventsWorkbench scope="organizer" />
     </div>
@@ -883,7 +854,7 @@ const QUEUE: Record<
   admin: {
     statuses: ['pending_approval'],
     label: 'To review',
-    empty: 'Nothing waiting for review',
+    empty: 'waiting for review.',
     emptyBody: 'New listings and edits to events on sale appear here.',
     noMatch: 'No listing waiting for review matches your search.',
     back: 'Events',
@@ -892,7 +863,7 @@ const QUEUE: Record<
     // What waits on the organizer; pending waits on an admin, so it's in All
     statuses: ['rejected'],
     label: 'Sent back',
-    empty: 'Nothing sent back',
+    empty: 'sent back.',
     emptyBody:
       'If an admin asks for changes, the event shows up here with their note.',
     noMatch: 'Nothing sent back matches your search.',
@@ -929,7 +900,7 @@ export function EventsWorkbench({
     status: others.includes(status as EventStatus)
       ? (status as EventStatus)
       : '',
-    search: (params.get('q') ?? '').slice(0, 100),
+    search: textParam(params.get('q')),
     page: pageParam(params.get('page')),
   }
   const askedView = params.get('view')
@@ -1064,19 +1035,17 @@ export function EventsWorkbench({
             review={scope}
           />
         ) : (
-          <p className="rounded-lg border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
-            <span className="block font-display text-lg text-foreground">
-              {queue.empty}
-            </span>
-            {filters.search ? queue.noMatch : queue.emptyBody}
-          </p>
+          <EmptyState
+            outline="rows"
+            title="Nothing"
+            turn={queue.empty}
+            body={filters.search ? queue.noMatch : queue.emptyBody}
+          />
         )}
         {queued.data && (
           <Pagination
             page={filters.page}
-            count={queued.data.count}
-            hasPrevious={Boolean(queued.data.previous)}
-            hasNext={Boolean(queued.data.next)}
+            data={queued.data}
             onPage={(page) => show({ ...filters, page }, 'queue')}
           />
         )}
@@ -1091,9 +1060,7 @@ export function EventsWorkbench({
         />
         <Pagination
           page={filters.page}
-          count={all.data.count}
-          hasPrevious={Boolean(all.data.previous)}
-          hasNext={Boolean(all.data.next)}
+          data={all.data}
           onPage={(page) => show({ ...filters, page }, 'all')}
         />
       </>
@@ -1102,21 +1069,25 @@ export function EventsWorkbench({
       !filters.search &&
       !filters.status ? (
       <EmptyState
-        title="No events yet"
+        outline="rows"
+        title="No events"
+        turn="yet."
         body="Create your first event. An admin reviews it before it goes on sale."
       />
     ) : (
       <EmptyState
-        title="No events match"
+        outline="rows"
+        title="No events"
+        turn="match."
         body="Try another status or search."
       />
     )
 
-  if (current.error)
+  if (failedToLoad(current))
     return (
       <>
         {controls}
-        <Notice tone="error">{current.error.message}</Notice>
+        <LoadError query={current} />
       </>
     )
   if (loading)

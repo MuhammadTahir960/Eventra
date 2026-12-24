@@ -109,7 +109,9 @@ describe('EventSalesPage', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Search' }))
 
-    expect(await screen.findByText('No one by that name')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'No one by that name.' }),
+    ).toBeInTheDocument()
     await waitFor(() =>
       expect(apiFetch).toHaveBeenCalledWith(
         `/events/${ID}/sales/tickets/`,

@@ -12,6 +12,7 @@ from django.utils.text import slugify
 from django.utils.timezone import now
 
 from apps.common.constants import Roles
+from apps.common.fields import ShrunkImageField
 from apps.common.models import SoftDeleteModel, UUIDBaseModel
 from apps.common.validators import validate_display_name, validate_ticket_price
 
@@ -82,6 +83,7 @@ class Event(SoftDeleteModel):
     )
     slug = models.SlugField(max_length=220, blank=True, db_index=True)
     description = models.TextField()
+    photo = ShrunkImageField(upload_to="event_photos/", blank=True)
     event_type = models.CharField(max_length=20, choices=EventType.choices)
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.PENDING_APPROVAL

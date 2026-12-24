@@ -1,20 +1,25 @@
-import { EmptyState } from '@/components/EmptyState'
 import { ButtonLink } from '@/components/ui/button-link'
 import { usePageTitle } from '@/lib/use-page-title'
+import { SeatMessage } from '@/components/SeatMessage'
 
 export function NotFoundPage() {
   usePageTitle('Page not found')
   return (
-    <div className="gutter mx-auto max-w-[1200px] pt-16">
-      <EmptyState
-        title="Page not found"
-        body="That page doesn't exist or has moved."
-        action={
-          <ButtonLink variant="ink" to="/events">
+    <SeatMessage
+      sign="404"
+      title="No such"
+      turn="seat."
+      body="The page you’re looking for has moved or never existed."
+      actions={
+        <>
+          <ButtonLink size="lg" to="/events">
             Browse events
           </ButtonLink>
-        }
-      />
-    </div>
+          <ButtonLink variant="outline" size="lg" to="/">
+            Go to the home page
+          </ButtonLink>
+        </>
+      }
+    />
   )
 }

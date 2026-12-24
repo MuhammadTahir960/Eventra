@@ -1,5 +1,5 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
-import { EmptyState } from '@/components/EmptyState'
+import { SeatMessage } from '@/components/SeatMessage'
 import { ButtonLink } from '@/components/ui/button-link'
 import { useAuth, type Role } from './auth-store'
 import { ROLE_HOME } from './role-routes'
@@ -28,12 +28,14 @@ export function RequireRole({ roles }: { roles: Role[] }) {
   // Signed in with the wrong role: explain instead of silently redirecting
   if (!roles.includes(user.role)) {
     return (
-      <div role="alert" className="gutter mx-auto max-w-[1200px] pt-16">
-        <EmptyState
-          title="Access restricted"
-          body="Your account type can't open this page."
-          action={
-            <ButtonLink variant="ink" to={ROLE_HOME[user.role]}>
+      <div role="alert" className="flex min-h-[70dvh] flex-col">
+        <SeatMessage
+          sign="!"
+          title="Not your"
+          turn="section."
+          body="Your account type can’t open this page."
+          actions={
+            <ButtonLink size="lg" to={ROLE_HOME[user.role]}>
               Go to your home page
             </ButtonLink>
           }

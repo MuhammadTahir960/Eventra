@@ -1,3 +1,4 @@
+import { authStore, type SessionUser } from '@/features/auth/auth-store'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
@@ -36,7 +37,22 @@ export function renderPage(
   )
 }
 
-// An event as the workspace lists it, on sale; override what a test needs
+export const sessionUser = (extra: Partial<SessionUser> = {}): SessionUser => ({
+  id: 'u1',
+  email: 'omar@example.com',
+  role: 'attendee',
+  first_name: 'Omar',
+  last_name: 'Organizer',
+  full_name: 'Omar Organizer',
+  gender: '',
+  avatar: null,
+  created_at: '2026-06-15T12:00:00Z',
+  ...extra,
+})
+
+export const signIn = (extra: Partial<SessionUser>) =>
+  authStore.setSession(sessionUser(extra), 'test-access', 'test-refresh')
+
 // One seat as the seat list and the live socket send it
 export const seatItem = (
   id: string,
@@ -54,6 +70,7 @@ export const seatItem = (
   ...extra,
 })
 
+// An event as the workspace lists it, on sale; override what a test needs
 export const eventItem = (id: string, title: string, extra: object = {}) => ({
   id,
   title,

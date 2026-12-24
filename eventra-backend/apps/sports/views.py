@@ -1,7 +1,8 @@
 import django_filters
 from rest_framework import viewsets
-from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.parsers import FormParser, MultiPartParser
 
+from apps.common.parsers import SafeJSONParser
 from apps.common.permissions import IsAdminForWrite
 
 from .models import League, Sport, Team
@@ -69,7 +70,7 @@ class LeagueViewSet(
     queryset = League.objects.select_related("sport").all()
     serializer_class = LeagueSerializer
     permission_classes = [IsAdminForWrite]
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    parser_classes = [MultiPartParser, FormParser, SafeJSONParser]
     filterset_class = LeagueFilterSet
     http_method_names = ["get", "post", "patch", "delete"]
     reassignment_guard = staticmethod(ensure_league_sport_reassignable)
@@ -84,7 +85,7 @@ class TeamViewSet(
     queryset = Team.objects.select_related("sport").all()
     serializer_class = TeamSerializer
     permission_classes = [IsAdminForWrite]
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    parser_classes = [MultiPartParser, FormParser, SafeJSONParser]
     filterset_class = TeamFilterSet
     http_method_names = ["get", "post", "patch", "delete"]
     reassignment_guard = staticmethod(ensure_team_sport_reassignable)

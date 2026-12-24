@@ -5,12 +5,12 @@ import { SELECTED_ROW } from '@/lib/use-selection'
 
 // A list of venues to pick one from: the Venues page and the admin Trash
 export function VenueTable({
-  venues,
+  list,
   selected,
   onSelect,
   dimmed = false,
 }: {
-  venues: Venue[]
+  list: Venue[]
   selected: string | null
   onSelect: (id: string) => void
   dimmed?: boolean
@@ -26,7 +26,7 @@ export function VenueTable({
         </tr>
       </thead>
       <tbody>
-        {venues.map((venue) => (
+        {list.map((venue) => (
           <tr
             key={venue.id}
             className={venue.id === selected ? SELECTED_ROW : ''}

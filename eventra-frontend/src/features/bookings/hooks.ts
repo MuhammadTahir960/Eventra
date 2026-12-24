@@ -1,3 +1,4 @@
+import { MINUTE_MS } from '@/lib/constants'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { isUuid } from '@/lib/ids'
@@ -5,7 +6,7 @@ import { bookingsApi } from './api'
 
 // How long checkout waits for the Stripe webhook to confirm a payment
 const CONFIRM_POLL_MS = 2_000
-export const CONFIRM_GIVE_UP_MS = 60_000
+export const CONFIRM_GIVE_UP_MS = MINUTE_MS
 
 // `paidAt` is when the buyer paid (ms), or null while they haven't yet
 export function useBooking(id: string | undefined, paidAt: number | null) {

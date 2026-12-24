@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.core import mail
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -19,6 +20,7 @@ from apps.common.constants import Roles
 from apps.payments.models import Refund, RefundItem
 from apps.payouts.factories import PartnerFactory
 from apps.seating.factories import EventSeatFactory
+from apps.seating.models import EventSeat
 from apps.sports.factories import LeagueFactory, SportFactory, TeamFactory
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
@@ -29,6 +31,7 @@ from tests.helpers import (
     auth_client,
     event_payload,
     paid_booking,
+    png_upload,
     race,
     results,
     sell_ticket,
@@ -193,7 +196,6 @@ class TestListEvents:
         lahore = VenueFactory(city="Lahore", country="PK", time_zone="Asia/Karachi")
         EventFactory(status=Event.Status.APPROVED, venue=lahore)
         EventFactory(status=Event.Status.APPROVED, venue=lahore)
-        EventFactory(status=Event.Status.COMPLETED)
         hidden = {"country": "GB", "time_zone": "Europe/London"}
         EventFactory(
             status=Event.Status.PENDING_APPROVAL,
@@ -209,18 +211,26 @@ class TestListEvents:
         )
         now = timezone.now()
         EventFactory(
+            status=Event.Status.COMPLETED,
+            venue=VenueFactory(city="Ripon", **hidden),
+            start_datetime=now - timedelta(days=2),
+            end_datetime=now - timedelta(days=1),
+        )
+        EventFactory(
             status=Event.Status.APPROVED,
             venue=VenueFactory(city="Hull", **hidden),
             start_datetime=now - timedelta(hours=1),
             end_datetime=now + timedelta(hours=1),
         )
+        EventFactory(
+            status=Event.Status.APPROVED,
+            event_type=Event.EventType.SPORTS_MATCH,
+            venue=VenueFactory(city="Derby", **hidden),
+        )
 
         response = api_client.get("/events/locations/")
         assert response.status_code == status.HTTP_200_OK
-        assert response.data == [
-            {"country": "EC", "city": "Guayaquil"},
-            {"country": "PK", "city": "Lahore"},
-        ]
+        assert response.data == [{"country": "PK", "city": "Lahore"}]
 
     def test_lists_read_every_events_time_zone_in_one_query(self, admin_client):
         url = "/events/"
@@ -324,6 +334,57 @@ class TestListEvents:
         titles = {e["title"] for e in results(response)}
         assert titles == {"Jazz Night"}
 
+    @pytest.mark.parametrize(
+        "words", ["foundry", "riverside", "harbour", "rovers", "premier league"]
+    )
+    def test_search_finds_the_venue_its_city_the_teams_and_the_league(
+        self, api_client, words
+    ):
+        match = EventFactory(
+            title="Cup final",
+            venue=VenueFactory(name="The Foundry", city="Riverside"),
+            home_team=TeamFactory(name="Harbour Athletic"),
+            away_team=TeamFactory(name="Eastfield Rovers"),
+            league=LeagueFactory(name="Coastal Premier League"),
+        )
+        EventFactory(title="Elsewhere")
+        EventFactory(
+            title="Not public", venue=match.venue, status=Event.Status.REJECTED
+        )
+
+        found = results(api_client.get(self.url, {"search": words}))
+
+        assert [event["id"] for event in found] == [str(match.id)]
+
+    def test_shows_the_lowest_price(self, api_client):
+        event = EventFactory()
+        TicketTierFactory(event=event, price="45.00")
+        TicketTierFactory(event=event, price="20.00")
+
+        assert results(api_client.get(self.url))[0]["lowest_price"] == "20.00"
+
+    @pytest.mark.parametrize(
+        "statuses,sold_out",
+        [
+            ([], False),
+            (["closed"], False),
+            (["booked", "available"], False),
+            (["booked", "held"], False),
+            (["booked", "closed"], True),
+        ],
+    )
+    def test_sold_out_means_booked_with_nothing_left(
+        self, api_client, statuses, sold_out
+    ):
+        event = EventFactory()
+        tier = TicketTierFactory(event=event)
+        for seat_status in statuses:
+            EventSeatFactory(
+                event=event, ticket_tier=tier, status=EventSeat.Status(seat_status)
+            )
+
+        assert results(api_client.get(self.url))[0]["sold_out"] is sold_out
+
 
 # ==================================================
 # GET /events/{id}/ (retrieve)
@@ -358,6 +419,16 @@ class TestRetrieveEvent:
         client = auth_client(organizer_user)
         response = client.get(f"/events/{event.pk}/")
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_says_when_the_event_is_sold_out(self, api_client):
+        event = EventFactory()
+        tier = TicketTierFactory(event=event, price="30.00")
+        EventSeatFactory(event=event, ticket_tier=tier, status=EventSeat.Status.BOOKED)
+
+        response = api_client.get(f"/events/{event.pk}/")
+
+        assert response.data["sold_out"] is True
+        assert response.data["lowest_price"] == "30.00"
 
     def test_soft_deleted_event_returns_404(self, admin_client):
         event = EventFactory(status=Event.Status.APPROVED)
@@ -450,6 +521,15 @@ class TestCreateEvent:
         response = client.post(self.url, event_payload(), format="json")
         assert response.status_code == status.HTTP_201_CREATED, response.data
         assert response.data["status"] == Event.Status.APPROVED
+
+    def test_a_photo_can_be_sent_with_the_event(self, organizer_user):
+        payload = event_payload(photo=png_upload())
+        response = auth_client(organizer_user).post(
+            self.url, payload, format="multipart"
+        )
+        assert response.status_code == status.HTTP_201_CREATED, response.data
+        assert "/event_photos/photo" in response.data["photo"]
+        assert response.data["photo"].endswith(".webp")
 
     def test_relations_are_written_as_ids_and_read_back_whole(self, admin_user):
         payload = event_payload()
@@ -712,6 +792,52 @@ class TestUpdateEvent:
         )
         assert response.status_code == status.HTTP_200_OK
         assert response.data["status"] == Event.Status.APPROVED
+
+    def test_a_new_photo_sends_the_event_back_even_under_the_same_name(
+        self, organizer_user
+    ):
+        event = EventFactory(organizer=organizer_user, photo=png_upload())
+        assert event.status == Event.Status.APPROVED
+        response = auth_client(organizer_user).patch(
+            f"/events/{event.pk}/",
+            {"photo": png_upload(event.photo.name.split("/")[-1])},
+            format="multipart",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.data
+        assert response.data["status"] == Event.Status.PENDING_APPROVAL
+
+    @pytest.mark.parametrize(
+        "photo",
+        [
+            SimpleUploadedFile("photo.png", b"<svg onload=alert(1)>"),
+            SimpleUploadedFile("photo.svg", b"<svg onload=alert(1)>"),
+            "https://example.com/photo.png",
+        ],
+    )
+    def test_anything_but_an_image_file_is_refused(self, organizer_user, photo):
+        event = EventFactory(organizer=organizer_user)
+        response = auth_client(organizer_user).patch(
+            f"/events/{event.pk}/", {"photo": photo}, format="multipart"
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "photo" in response.data
+        event.refresh_from_db()
+        assert not event.photo
+        assert event.status == Event.Status.APPROVED
+
+    def test_an_empty_photo_keeps_the_saved_one_and_the_event_on_sale(
+        self, organizer_user
+    ):
+        event = EventFactory(organizer=organizer_user, photo=png_upload())
+        client = auth_client(organizer_user)
+        blank = client.patch(f"/events/{event.pk}/", {"photo": ""}, format="multipart")
+        null = client.patch(f"/events/{event.pk}/", {"photo": None}, format="json")
+        assert blank.status_code == status.HTTP_200_OK
+        assert null.status_code == status.HTTP_400_BAD_REQUEST
+        name = event.photo.name
+        event.refresh_from_db()
+        assert event.photo.name == name
+        assert event.status == Event.Status.APPROVED
 
     def test_cannot_update_completed_event(self, organizer_user):
         event = EventFactory(organizer=organizer_user, status=Event.Status.COMPLETED)
@@ -1020,22 +1146,43 @@ class TestRestoreEvent:
 class TestApproveRejectEvent:
     def test_admin_can_approve_pending_event(self, admin_client):
         event = with_a_seat(EventFactory(status=Event.Status.PENDING_APPROVAL))
-        response = admin_client.post(f"/admin/events/{event.pk}/approve/")
+        response = admin_client.post(
+            f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*"
+        )
         assert response.status_code == status.HTTP_200_OK
         event.refresh_from_db()
         assert event.status == Event.Status.APPROVED
 
+    def test_approving_needs_the_version_the_admin_saw(self, admin_user):
+        event = with_a_seat(EventFactory(status=Event.Status.PENDING_APPROVAL))
+        url = f"/admin/events/{event.pk}/approve/"
+        admin = auth_client(admin_user)
+        seen = f'"{admin.get(f"/events/{event.pk}/").data["updated_at"]}"'
+        auth_client(event.organizer).patch(
+            f"/events/{event.pk}/", {"title": "Something else"}, format="json"
+        )
+
+        assert admin.post(url).status_code == 428
+        assert admin.post(url, HTTP_IF_MATCH=seen).status_code == 412
+        event.refresh_from_db()
+        assert event.status == Event.Status.PENDING_APPROVAL
+
+        now = f'"{admin.get(f"/events/{event.pk}/").data["updated_at"]}"'
+        assert admin.post(url, HTTP_IF_MATCH=now).status_code == 200
+
     def test_approve_bumps_updated_at(self, admin_client):
         event = with_a_seat(EventFactory(status=Event.Status.PENDING_APPROVAL))
         original_updated_at = event.updated_at
-        admin_client.post(f"/admin/events/{event.pk}/approve/")
+        admin_client.post(f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*")
         event.refresh_from_db()
         assert event.updated_at > original_updated_at
 
     def test_an_event_without_seats_cant_be_approved(self, admin_client):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
 
-        response = admin_client.post(f"/admin/events/{event.pk}/approve/")
+        response = admin_client.post(
+            f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*"
+        )
 
         assert response.status_code == status.HTTP_409_CONFLICT
         assert "no seats yet" in response.data["detail"]
@@ -1109,7 +1256,7 @@ class TestApproveRejectEvent:
         assert event.status == Event.Status.PENDING_APPROVAL
         assert event.rejection_reason == "Fix the start time."
 
-        admin_client.post(f"/admin/events/{event.pk}/approve/")
+        admin_client.post(f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*")
         event.refresh_from_db()
         assert event.status == Event.Status.APPROVED
         assert event.rejection_reason == ""
@@ -1117,7 +1264,7 @@ class TestApproveRejectEvent:
     def test_second_rejection_overwrites_first_reason(self, admin_client):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
         admin_client.post(f"/admin/events/{event.pk}/reject/", {"reason": "First."})
-        admin_client.post(f"/admin/events/{event.pk}/approve/")
+        admin_client.post(f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*")
 
         event.refresh_from_db()
         event.status = Event.Status.PENDING_APPROVAL
@@ -1145,7 +1292,9 @@ class TestApproveRejectEvent:
 
     def test_approve_already_approved_event_returns_409(self, admin_client):
         event = EventFactory(status=Event.Status.APPROVED)
-        response = admin_client.post(f"/admin/events/{event.pk}/approve/")
+        response = admin_client.post(
+            f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*"
+        )
         assert response.status_code == status.HTTP_409_CONFLICT
         event.refresh_from_db()
         assert event.status == Event.Status.APPROVED
@@ -1159,7 +1308,9 @@ class TestApproveRejectEvent:
 
     def test_approve_cancelled_event_returns_409(self, admin_client):
         event = EventFactory(status=Event.Status.CANCELLED)
-        response = admin_client.post(f"/admin/events/{event.pk}/approve/")
+        response = admin_client.post(
+            f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*"
+        )
         assert response.status_code == status.HTTP_409_CONFLICT
 
     def test_approving_a_sold_event_emails_its_buyers(
@@ -1171,7 +1322,9 @@ class TestApproveRejectEvent:
         sell_ticket(event, Booking.Status.REFUNDED)
 
         with django_capture_on_commit_callbacks(execute=True):
-            response = admin_client.post(f"/admin/events/{event.pk}/approve/")
+            response = admin_client.post(
+                f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*"
+            )
 
         assert response.status_code == status.HTTP_200_OK
         assert [m.to for m in mail.outbox] == [[attendee_user.email]]
@@ -1182,7 +1335,7 @@ class TestApproveRejectEvent:
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
 
         with django_capture_on_commit_callbacks(execute=True):
-            admin_client.post(f"/admin/events/{event.pk}/approve/")
+            admin_client.post(f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*")
 
         assert mail.outbox == []
 
@@ -1219,7 +1372,7 @@ class TestApproveRejectEvent:
     def test_organizer_cannot_approve(self, organizer_user):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
         client = auth_client(organizer_user)
-        response = client.post(f"/admin/events/{event.pk}/approve/")
+        response = client.post(f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*")
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_organizer_cannot_reject(self, organizer_user):
@@ -1232,7 +1385,9 @@ class TestApproveRejectEvent:
 
     def test_anonymous_cannot_approve(self, api_client):
         event = EventFactory(status=Event.Status.PENDING_APPROVAL)
-        response = api_client.post(f"/admin/events/{event.pk}/approve/")
+        response = api_client.post(
+            f"/admin/events/{event.pk}/approve/", HTTP_IF_MATCH="*"
+        )
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
 
@@ -1891,6 +2046,15 @@ class TestPostponementsEndpoint:
         )
         assert response.status_code == 400
         assert text in response.data[field][0]
+
+
+def test_creating_events_is_rate_limited_but_editing_is_not(organizer_user):
+    event = EventFactory(organizer=organizer_user)
+    client = auth_client(organizer_user)
+    codes = [client.post("/events/", {}, format="json").status_code for _ in range(21)]
+    assert codes[:20] == [400] * 20 and codes[20] == 429
+    edit = client.patch(f"/events/{event.id}/", {"description": "New"}, format="json")
+    assert edit.status_code == 200
 
 
 def test_postponing_is_rate_limited_because_each_one_emails_every_buyer():

@@ -56,6 +56,7 @@ export function SeatMapKey({
   currency,
   places = false,
   states = 'none',
+  className,
 }: {
   tiers: { id: string; name: string; price: string; places?: number }[]
   currency: string | null | undefined
@@ -63,11 +64,15 @@ export function SeatMapKey({
   places?: boolean
   // 'live': held, sold and closed seats; 'mine': those and the buyer's own
   states?: 'none' | 'live' | 'mine'
+  className?: string
 }) {
   return (
     <ul
       aria-label="Key"
-      className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1.5 p-0 text-[13px] font-semibold text-muted-foreground"
+      className={cn(
+        'm-0 flex list-none flex-wrap gap-x-4 gap-y-1.5 p-0 text-[13px] font-semibold text-muted-foreground',
+        className,
+      )}
     >
       {tiers.map((tier, i) => (
         <Item key={tier.id} color={tierColor(i)}>

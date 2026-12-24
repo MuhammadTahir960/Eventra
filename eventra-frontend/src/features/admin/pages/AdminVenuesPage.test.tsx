@@ -67,6 +67,8 @@ describe('AdminVenuesPage', () => {
 
   it('says when there are no venues', async () => {
     serve([])
-    expect(await screen.findByText('No venues yet')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'No venues yet.' }),
+    ).toBeInTheDocument()
   })
 })

@@ -1,11 +1,12 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import type { UseMutationResult } from '@tanstack/react-query'
+import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { EmptyState } from '@/components/EmptyState'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -26,7 +27,7 @@ import type { EventItem } from '@/features/events/types'
 import { errorMessage } from '@/lib/api-client'
 import { countryName, formatDateTime } from '@/lib/format'
 import { pageParam } from '@/lib/ids'
-import { listParams } from '@/lib/pagination'
+import { listParams, type Page } from '@/lib/pagination'
 import { useSelection } from '@/lib/use-selection'
 import { usePageTitle } from '@/lib/use-page-title'
 import { useDeleteForever, useRestoreEvent, useTrashedEvents } from '../api'
@@ -98,13 +99,11 @@ function DeleteForeverButton({
           },
         })
       }
-    >
-      {remove.isError && (
-        <Notice tone="error">
-          {errorMessage(remove.error, `${name} could not be deleted.`)}
-        </Notice>
-      )}
-    </ConfirmDialog>
+      error={
+        remove.isError &&
+        errorMessage(remove.error, `${name} could not be deleted.`)
+      }
+    />
   )
 }
 
@@ -171,111 +170,64 @@ function VenueTrashPanel({ venue }: { venue: Venue }) {
   )
 }
 
-function EventTrash({
-  events,
+type TableProps<T> = {
+  list: T[]
+  selected: string | null
+  onSelect: (id: string) => void
+  dimmed: boolean
+}
+
+function TrashList<T extends { id: string }>({
+  query,
   page,
+  view,
+  noun,
+  empty,
+  table: Table,
+  panel,
 }: {
-  events: ReturnType<typeof useTrashedEvents>
+  query: UseQueryResult<Page<T>>
   page: number
+  // `?view=`, which page links keep
+  view?: 'venues'
+  noun: 'event' | 'venue'
+  empty: { title: string; turn: string; body: string }
+  table: (props: TableProps<T>) => ReactNode
+  panel: (item: T) => ReactNode
 }) {
   const [, setParams] = useSearchParams()
-  const list = events.data?.results ?? []
+  const list = query.data?.results ?? []
   const { selected, chosen, open, select, close } = useSelection(
     list,
-    (e) => e.id,
+    (item) => item.id,
   )
 
-  if (events.isError)
-    return <Notice tone="error">{events.error.message}</Notice>
-  if (events.isPending)
-    return <LoadingBlock label="Loading deleted events" className="h-64" />
-  if (list.length === 0)
-    return (
-      <EmptyState
-        title="Trash is empty"
-        body="Cancelled and completed events you delete show up here."
-      />
-    )
+  if (failedToLoad(query)) return <LoadError query={query} />
+  if (query.isPending)
+    return <LoadingBlock label={`Loading deleted ${noun}s`} className="h-64" />
+  if (list.length === 0) return <EmptyState outline="rows" {...empty} />
   return (
     <Workbench
       panelKey={selected}
-      label="Deleted event"
+      label={`Deleted ${noun}`}
       open={open}
       onBack={close}
       backLabel="Trash"
-      panel={chosen && <EventTrashPanel event={chosen} />}
+      panel={chosen && panel(chosen)}
       list={
         <>
-          <EventTable
+          <Table
             list={list}
             selected={selected}
             onSelect={select}
-            dimmed={events.isPlaceholderData}
+            dimmed={query.isPlaceholderData}
           />
           <Pagination
             page={page}
-            count={events.data.count}
-            hasPrevious={Boolean(events.data.previous)}
-            hasNext={Boolean(events.data.next)}
+            data={query.data}
             onPage={(next) =>
               // The card on show stays through a new page
-              setParams(listParams({ page: next, selected }))
-            }
-          />
-        </>
-      }
-    />
-  )
-}
-
-function VenueTrash({
-  venues,
-  page,
-}: {
-  venues: ReturnType<typeof useTrashedVenues>
-  page: number
-}) {
-  const [, setParams] = useSearchParams()
-  const list = venues.data?.results ?? []
-  const { selected, chosen, open, select, close } = useSelection(
-    list,
-    (v) => v.id,
-  )
-
-  if (venues.isError)
-    return <Notice tone="error">{venues.error.message}</Notice>
-  if (venues.isPending)
-    return <LoadingBlock label="Loading deleted venues" className="h-64" />
-  if (list.length === 0)
-    return (
-      <EmptyState
-        title="No deleted venues"
-        body="Venues you move to the trash show up here."
-      />
-    )
-  return (
-    <Workbench
-      panelKey={selected}
-      label="Deleted venue"
-      open={open}
-      onBack={close}
-      backLabel="Trash"
-      panel={chosen && <VenueTrashPanel venue={chosen} />}
-      list={
-        <>
-          <VenueTable
-            venues={list}
-            selected={selected}
-            onSelect={select}
-            dimmed={venues.isPlaceholderData}
-          />
-          <Pagination
-            page={page}
-            count={venues.data.count}
-            hasPrevious={Boolean(venues.data.previous)}
-            hasNext={Boolean(venues.data.next)}
-            onPage={(next) =>
-              setParams(listParams({ view: 'venues', page: next, selected }))
+              setParams(listParams({ view, page: next, selected }))
             }
           />
         </>
@@ -328,9 +280,34 @@ export function TrashPage() {
         />
       )}
       {view === 'venues' ? (
-        <VenueTrash venues={venues} page={page} />
+        <TrashList
+          key="venues"
+          query={venues}
+          page={page}
+          view="venues"
+          noun="venue"
+          empty={{
+            title: 'No deleted',
+            turn: 'venues.',
+            body: 'Venues you move to the trash show up here.',
+          }}
+          table={VenueTable}
+          panel={(venue) => <VenueTrashPanel venue={venue} />}
+        />
       ) : (
-        <EventTrash events={events} page={page} />
+        <TrashList
+          key="events"
+          query={events}
+          page={page}
+          noun="event"
+          empty={{
+            title: 'The trash is',
+            turn: 'empty.',
+            body: 'Cancelled and completed events you delete show up here.',
+          }}
+          table={EventTable}
+          panel={(event) => <EventTrashPanel event={event} />}
+        />
       )}
     </div>
   )

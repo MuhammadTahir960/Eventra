@@ -1,12 +1,13 @@
 import { Link, useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
-import { Notice } from '@/components/Notice'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { StatusBadge } from '@/components/StatusBadge'
 import { UserAvatar } from '@/components/UserAvatar'
 import { NativeSelect } from '@/components/ui/native-select'
-import { pageParam } from '@/lib/ids'
+import { pageParam, textParam } from '@/lib/ids'
 import { listParams } from '@/lib/pagination'
 import { useAdminUsers, type AdminUserFilters } from '../api'
 import { usePageTitle } from '@/lib/use-page-title'
@@ -19,6 +20,14 @@ import { formatDateTime } from '@/lib/format'
 import { SELECTED_ROW, useSelection } from '@/lib/use-selection'
 import type { AdminUser } from '../api'
 import { ROLE_LABEL } from '@/features/auth/auth-store'
+
+function ActiveBadge({ user }: { user: AdminUser }) {
+  return (
+    <StatusBadge tone={user.is_active ? 'success' : 'neutral'}>
+      {user.is_active ? 'Active' : 'Inactive'}
+    </StatusBadge>
+  )
+}
 
 function UserPanel({ user }: { user: AdminUser }) {
   return (
@@ -34,9 +43,7 @@ function UserPanel({ user }: { user: AdminUser }) {
       </div>
       <div className="flex gap-2">
         <StatusBadge tone="neutral">{ROLE_LABEL[user.role]}</StatusBadge>
-        <StatusBadge tone={user.is_active ? 'success' : 'neutral'}>
-          {user.is_active ? 'Active' : 'Inactive'}
-        </StatusBadge>
+        <ActiveBadge user={user} />
       </div>
       <Facts items={[['Joined', formatDateTime(user.created_at)]]} />
       <p className="border-t border-border pt-4 text-sm text-muted-foreground">
@@ -65,7 +72,7 @@ export function UsersPage() {
   const [params, setParams] = useSearchParams()
   const role = params.get('role') ?? ''
   const filters: AdminUserFilters = {
-    search: (params.get('q') ?? '').slice(0, 100),
+    search: textParam(params.get('q')),
     role: Object.hasOwn(ROLE_LABEL, role)
       ? (role as AdminUserFilters['role'])
       : '',
@@ -129,10 +136,10 @@ export function UsersPage() {
         description="Everyone with an account. Roles can only be changed in Django admin."
       />
 
-      {users.isError ? (
+      {failedToLoad(users) ? (
         <>
           {filterBar}
-          <Notice tone="error">{users.error.message}</Notice>
+          <LoadError query={users} />
         </>
       ) : users.isPending ? (
         <>
@@ -143,7 +150,9 @@ export function UsersPage() {
         <>
           {filterBar}
           <EmptyState
-            title="No users match"
+            outline="rows"
+            title="No users"
+            turn="match."
             body="Try another email or role."
           />
         </>
@@ -197,11 +206,7 @@ export function UsersPage() {
                       </td>
                       <td>{ROLE_LABEL[user.role]}</td>
                       <td className="max-sm:hidden">
-                        <StatusBadge
-                          tone={user.is_active ? 'success' : 'neutral'}
-                        >
-                          {user.is_active ? 'Active' : 'Inactive'}
-                        </StatusBadge>
+                        <ActiveBadge user={user} />
                       </td>
                       <td className="tabular text-muted-foreground max-sm:hidden">
                         {formatDateTime(user.created_at)}
@@ -212,9 +217,7 @@ export function UsersPage() {
               </TableFrame>
               <Pagination
                 page={filters.page}
-                count={users.data.count}
-                hasPrevious={Boolean(users.data.previous)}
-                hasNext={Boolean(users.data.next)}
+                data={users.data}
                 onPage={(page) => setFilters({ ...filters, page })}
               />
             </>

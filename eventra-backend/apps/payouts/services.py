@@ -149,12 +149,12 @@ def payout_state(event: Event, now) -> str:
     return "ready" if payout_window_open(event, now) else "waiting"
 
 
-def _per_event(queryset, event_path: str, aggregate, empty):
+def _subtotal(queryset, path: str, aggregate, empty):
     return Coalesce(
         Subquery(
-            queryset.filter(**{event_path: OuterRef("pk")})
+            queryset.filter(**{path: OuterRef("pk")})
             .order_by()
-            .values(event_path)
+            .values(path)
             .annotate(total=aggregate)
             .values("total")
         ),
@@ -163,12 +163,12 @@ def _per_event(queryset, event_path: str, aggregate, empty):
 
 
 def _kept_amount():
-    return _per_event(
+    return _subtotal(
         Ticket.objects.kept(),
         "event_seat__event",
         models.Sum("price"),
         models.Value(ZERO),
-    ) - _per_event(
+    ) - _subtotal(
         _partial_refund_lines(),
         "ticket__event_seat__event",
         models.Sum("amount"),
@@ -182,22 +182,22 @@ def with_sales(events: models.QuerySet) -> models.QuerySet:
     kept = Ticket.objects.kept()
     seat_event = "event_seat__event"
     return events.annotate(
-        gross=_per_event(paid, seat_event, models.Sum("price"), models.Value(ZERO)),
-        sold=_per_event(paid, seat_event, models.Count("id"), count),
-        kept=_per_event(kept, seat_event, models.Count("id"), count),
-        attended=_per_event(
+        gross=_subtotal(paid, seat_event, models.Sum("price"), models.Value(ZERO)),
+        sold=_subtotal(paid, seat_event, models.Count("id"), count),
+        kept=_subtotal(kept, seat_event, models.Count("id"), count),
+        attended=_subtotal(
             kept.filter(status=Ticket.Status.USED),
             seat_event,
             models.Count("id"),
             count,
         ),
-        refunded=_per_event(
+        refunded=_subtotal(
             RefundItem.objects.all(),
             "ticket__event_seat__event",
             models.Sum("amount"),
             models.Value(ZERO),
         ),
-        capacity=_per_event(
+        capacity=_subtotal(
             EventSeat.objects.exclude(status=EventSeat.Status.CLOSED),
             "event",
             models.Count("id"),
@@ -208,19 +208,21 @@ def with_sales(events: models.QuerySet) -> models.QuerySet:
 
 
 def get_event_sales(event: Event) -> dict:
-    paid = models.Q(event_seats__tickets__booking__status__in=Booking.PAID_STATUSES)
+    count = models.Value(0, output_field=models.IntegerField())
+    paid = Ticket.objects.paid()
+    seat_tier = "event_seat__ticket_tier"
     tiers = list(
         TicketTier.objects.filter(event=event)
         .annotate(
-            capacity=models.Count(
-                "event_seats",
-                filter=~models.Q(event_seats__status=EventSeat.Status.CLOSED),
-                distinct=True,
+            capacity=_subtotal(
+                EventSeat.objects.exclude(status=EventSeat.Status.CLOSED),
+                "ticket_tier",
+                models.Count("id"),
+                count,
             ),
-            sold=models.Count("event_seats__tickets", filter=paid, distinct=True),
-            gross_revenue=Coalesce(
-                models.Sum("event_seats__tickets__price", filter=paid),
-                models.Value(ZERO),
+            sold=_subtotal(paid, seat_tier, models.Count("id"), count),
+            gross_revenue=_subtotal(
+                paid, seat_tier, models.Sum("price"), models.Value(ZERO)
             ),
         )
         .order_by("-price", "name")

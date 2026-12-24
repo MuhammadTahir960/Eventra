@@ -129,6 +129,10 @@ class EventSerializer(
     organizer_name = serializers.CharField(source="organizer.full_name", read_only=True)
     sent_back_at = serializers.DateTimeField(read_only=True, default=None)
     tickets_held = serializers.IntegerField(read_only=True, default=None)
+    lowest_price = serializers.DecimalField(
+        max_digits=18, decimal_places=2, read_only=True, default=None
+    )
+    sold_out = serializers.BooleanField(read_only=True, default=None)
     door_opens_at = serializers.SerializerMethodField()
     payee_partner = serializers.PrimaryKeyRelatedField(
         queryset=Partner.objects.payable(),
@@ -157,11 +161,14 @@ class EventSerializer(
             "title",
             "slug",
             "description",
+            "photo",
             "event_type",
             "status",
             "rejection_reason",
             "sent_back_at",
             "tickets_held",
+            "lowest_price",
+            "sold_out",
             "layout",
             "layout_name",
             "max_tickets_per_buyer",

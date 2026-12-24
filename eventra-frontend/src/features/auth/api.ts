@@ -59,6 +59,13 @@ export const authApi = {
 
   me: () => apiFetch<SessionUser>('/auth/me/'),
 
+  // The other devices are signed out; this one carries on with the new tokens
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<Required<RefreshResponse>>('/auth/me/password/', {
+      method: 'POST',
+      body: { current_password: currentPassword, new_password: newPassword },
+    }),
+
   issueAccountNumber: () =>
     apiFetch<IssuedAccountNumber>('/payout-account-numbers/', {
       method: 'POST',

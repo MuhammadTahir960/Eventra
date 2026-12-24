@@ -1,24 +1,18 @@
 import { StrictMode, type ComponentType, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import sansUrl from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url'
-import serifUrl from '@fontsource/instrument-serif/files/instrument-serif-latin-400-normal.woff2?url'
+import sansUrl from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url'
+import displayUrl from '@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2?url'
+import turnUrl from '@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2?url'
 import App from './app/App'
 
-// The public site's two fonts start downloading now rather than once the first
-// page has rendered its text. The workspace uses its own fonts, so not there.
-if (!/^\/(admin|organizer)(\/|$)/.test(window.location.pathname)) {
-  for (const href of [sansUrl, serifUrl]) {
-    const link = document.createElement('link')
-    Object.assign(link, {
-      rel: 'preload',
-      as: 'font',
-      type: 'font/woff2',
-      href,
-    })
-    link.crossOrigin = 'anonymous'
-    document.head.append(link)
-  }
+// The text and headline fonts start downloading now rather than once the first
+// page has rendered its text
+for (const href of [sansUrl, displayUrl, turnUrl]) {
+  const link = document.createElement('link')
+  Object.assign(link, { rel: 'preload', as: 'font', type: 'font/woff2', href })
+  link.crossOrigin = 'anonymous'
+  document.head.append(link)
 }
 
 async function start() {

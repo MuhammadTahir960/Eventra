@@ -1,8 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { SELECTED_ROW } from '@/lib/use-selection'
+import { SELECTED_ROW, WIDE } from '@/lib/use-selection'
 import { cn } from '@/lib/utils'
 
-const WIDE = '(min-width: 1024px)'
 const GAP = 24
 
 // Keeps a sticky panel taller than the window fully reachable without a

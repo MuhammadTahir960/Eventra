@@ -118,6 +118,20 @@ export function compareNatural(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 }
 
+interface SeatPosition {
+  section: string
+  row_label: string
+  seat_number: number
+}
+
+export function bySeatOrder(a: SeatPosition, b: SeatPosition): number {
+  return (
+    compareNatural(a.section, b.section) ||
+    compareNatural(a.row_label, b.row_label) ||
+    a.seat_number - b.seat_number
+  )
+}
+
 // ---------- arcs: seats spaced evenly along the curve, not by angle ----------
 
 const ARC_STEPS = 64
@@ -153,6 +167,18 @@ function arcAt(
   return arcPoint(el, R, s.a0 + (s.a1 - s.a0) * t)
 }
 
+const centre = (points: Point[]): Point => [
+  points.reduce((sum, p) => sum + p[0], 0) / points.length,
+  points.reduce((sum, p) => sum + p[1], 0) / points.length,
+]
+
+// Turns a place in a grid's own rows and columns into a place on the map
+function gridPoint(el: { x: number; y: number; rot: number }) {
+  const c = Math.cos(rad(el.rot))
+  const s = Math.sin(rad(el.rot))
+  return ([x, y]: Point): Point => [el.x + x * c - y * s, el.y + x * s + y * c]
+}
+
 // ---------- shape filled with rows ----------
 
 // The inward unit normal of the front edge, and that edge's start and direction
@@ -164,8 +190,7 @@ function fillFrame(el: FillRows) {
   const dir: Point = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
   let normal: Point = [-dir[1], dir[0]]
   // Point the normal at the shape's centre, so rows step inwards
-  const cx = p.reduce((s, q) => s + q[0], 0) / p.length
-  const cy = p.reduce((s, q) => s + q[1], 0) / p.length
+  const [cx, cy] = centre(p)
   if ((cx - a[0]) * normal[0] + (cy - a[1]) * normal[1] < 0)
     normal = [-normal[0], -normal[1]]
   return { a, dir, normal }
@@ -239,15 +264,11 @@ export function seatPlaces(el: Element): SeatPlace[] {
         push(label, j + 1, arcAt(el, R, s, (s.total * (j + 0.5)) / count), r)
     })
   } else if (el.kind === 'rows' && el.shape === 'grid') {
-    const c = Math.cos(rad(el.rot))
-    const s = Math.sin(rad(el.rot))
+    const at = gridPoint(el)
     const r = seatRadius(el.seatGap, el.rowGap)
     el.rows.forEach(([label, count], i) => {
-      for (let j = 0; j < count; j++) {
-        const lx = j * el.seatGap
-        const ly = i * el.rowGap
-        push(label, j + 1, [el.x + lx * c - ly * s, el.y + lx * s + ly * c], r)
-      }
+      for (let j = 0; j < count; j++)
+        push(label, j + 1, at([j * el.seatGap, i * el.rowGap]), r)
     })
   } else if (el.kind === 'rows') {
     const r = seatRadius(el.seatGap, el.rowGap)
@@ -350,8 +371,6 @@ export function outline(el: Element): Point[] {
     return out
   }
   if (el.kind === 'rows' && el.shape === 'grid') {
-    const c = Math.cos(rad(el.rot))
-    const s = Math.sin(rad(el.rot))
     const g = el.seatGap
     const h = el.rowGap
     const cols = Math.max(1, ...el.rows.map(([, n]) => n))
@@ -361,10 +380,7 @@ export function outline(el: Element): Point[] {
       [(cols - 0.4) * g, (el.rows.length - 0.4) * h],
       [-g * 0.6, (el.rows.length - 0.4) * h],
     ]
-    return corners.map(([lx, ly]) => [
-      el.x + lx * c - ly * s,
-      el.y + lx * s + ly * c,
-    ])
+    return corners.map(gridPoint(el))
   }
   if (el.kind === 'table')
     return ellipsePoints(el.cx, el.cy, el.r * 2.1, el.r * 2.1, 32)
@@ -379,11 +395,7 @@ export function anchorOf(el: Element): Point {
       rad((el.a0 + el.a1) / 2),
     )
   if (el.kind === 'table') return [el.cx, el.cy]
-  const p = outline(el)
-  return [
-    p.reduce((a, q) => a + q[0], 0) / p.length,
-    p.reduce((a, q) => a + q[1], 0) / p.length,
-  ]
+  return centre(outline(el))
 }
 
 // A copy of `el` moved by (dx, dy)

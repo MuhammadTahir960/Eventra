@@ -1,7 +1,9 @@
 import django_filters
 from django.contrib.postgres.search import SearchQuery, SearchVector
+from django.db.models import Q
 
-from apps.venues.models import COUNTRY_CHOICES
+from apps.sports.models import League, Team
+from apps.venues.models import COUNTRY_CHOICES, Venue
 
 from .models import EVENT_SEARCH_CONFIG, Event
 
@@ -50,10 +52,20 @@ class EventFilterSet(PlaceFilterSet):
         ]
 
     def filter_search(self, queryset, name, value):
-        return queryset.annotate(
-            search=SearchVector("title", "description", config=EVENT_SEARCH_CONFIG)
-        ).filter(
-            search=SearchQuery(
-                value, config=EVENT_SEARCH_CONFIG, search_type="websearch"
-            )
+        query = SearchQuery(value, config=EVENT_SEARCH_CONFIG, search_type="websearch")
+
+        def matching(rows, *fields):
+            vector = SearchVector(*fields, config=EVENT_SEARCH_CONFIG)
+            return rows.annotate(search=vector).filter(search=query).values("pk")
+
+        venues = matching(Venue.all_objects, "name", "city")
+        teams = matching(Team.objects, "name")
+        leagues = matching(League.objects, "name")
+        found = matching(Event.all_objects, "title", "description").union(
+            Event.all_objects.filter(venue__in=venues).values("pk"),
+            Event.all_objects.filter(
+                Q(home_team__in=teams) | Q(away_team__in=teams)
+            ).values("pk"),
+            Event.all_objects.filter(league__in=leagues).values("pk"),
         )
+        return queryset.filter(pk__in=found)

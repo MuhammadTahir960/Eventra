@@ -1,12 +1,13 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
+import { PhotoField } from '@/components/PhotoField'
 import { Steps } from '@/components/Steps'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
-import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { CountrySelect } from '@/features/catalog/CountrySelect'
 import { useCountries, useVenues } from '@/features/catalog/hooks'
@@ -14,15 +15,11 @@ import type { Venue } from '@/features/catalog/types'
 import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
 import { countryName } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
+import { photoError } from '@/lib/photo'
 import { VenueLayouts } from '../components/VenueLayouts'
 import { usePageTitle } from '@/lib/use-page-title'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import {
-  MAX_PHOTO_MB,
-  PHOTO_TYPES,
-  VENUE_DETAILS_FORM,
-  VENUE_EDITOR_STEPS,
-} from '../constants'
+import { VENUE_DETAILS_FORM, VENUE_EDITOR_STEPS } from '../constants'
 
 function DetailsForm({
   venue,
@@ -49,25 +46,14 @@ function DetailsForm({
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saved, setSaved] = useState(false)
 
-  // One preview URL per chosen file, released when the file changes or the form closes
-  const preview = useMemo(
-    () => (photo ? URL.createObjectURL(photo) : null),
-    [photo],
-  )
-  useEffect(
-    () => () => {
-      if (preview) URL.revokeObjectURL(preview)
-    },
-    [preview],
-  )
-
   const save = useMutation({
     mutationFn: () => {
-      // Multipart, because the photo is a file; the other fields go along
-      const body = new FormData()
-      for (const [key, value] of Object.entries(values))
-        body.append(key, value.trim())
-      if (photo) body.append('photo', photo)
+      const body = {
+        ...Object.fromEntries(
+          Object.entries(values).map(([key, value]) => [key, value.trim()]),
+        ),
+        ...(photo ? { photo } : {}),
+      }
       return venue
         ? apiFetch<Venue>(`/venues/${venue.id}/`, { method: 'PATCH', body })
         : apiFetch<Venue>('/venues/', { method: 'POST', body })
@@ -97,8 +83,8 @@ function DetailsForm({
     const capacity = Number(values.capacity)
     if (!Number.isInteger(capacity) || capacity < 1)
       clientErrors.capacity = 'Enter a whole number of seats.'
-    if (photo && photo.size > MAX_PHOTO_MB * 1024 * 1024)
-      clientErrors.photo = `Use an image under ${MAX_PHOTO_MB} MB.`
+    const tooBig = photoError(photo)
+    if (tooBig) clientErrors.photo = tooBig
     setErrors(clientErrors)
     setSaved(false)
     if (Object.keys(clientErrors).length === 0) {
@@ -108,19 +94,15 @@ function DetailsForm({
   }
 
   const text = (key: keyof typeof values, label: string, max: number) => (
-    <FormField id={`venue-${key}`} label={label} error={errors[key]}>
-      {(control) => (
-        <Input
-          {...control}
-          maxLength={max}
-          value={values[key]}
-          onChange={(e) => setValues({ ...values, [key]: e.target.value })}
-        />
-      )}
-    </FormField>
+    <TextField
+      id={`venue-${key}`}
+      label={label}
+      error={errors[key]}
+      maxLength={max}
+      value={values[key]}
+      onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+    />
   )
-
-  const shownPhoto = preview ?? venue?.photo ?? null
 
   return (
     <form
@@ -182,56 +164,26 @@ function DetailsForm({
           )}
         </FormField>
         <div className="grid gap-5 sm:grid-cols-2">
-          <FormField
+          <TextField
             id="venue-capacity"
             label="Capacity"
             error={errors.capacity}
-          >
-            {(control) => (
-              <Input
-                {...control}
-                inputMode="numeric"
-                value={values.capacity}
-                onChange={(e) =>
-                  setValues({ ...values, capacity: e.target.value })
-                }
-              />
-            )}
-          </FormField>
+            inputMode="numeric"
+            value={values.capacity}
+            onChange={(e) => setValues({ ...values, capacity: e.target.value })}
+          />
         </div>
       </div>
 
-      <div className="flex flex-col gap-3">
-        <span className="text-sm font-medium">Photo</span>
-        <div className="aspect-[4/3] overflow-hidden rounded-lg border border-border bg-muted">
-          {shownPhoto ? (
-            <img
-              src={shownPhoto}
-              alt="Venue photo preview"
-              className="size-full object-cover"
-            />
-          ) : (
-            <span className="grid size-full place-items-center text-sm text-muted-foreground">
-              No photo yet
-            </span>
-          )}
-        </div>
-        <label htmlFor="venue-photo" className="sr-only">
-          Choose a photo
-        </label>
-        <input
-          id="venue-photo"
-          type="file"
-          accept={PHOTO_TYPES}
-          onChange={(e) => setPhoto(e.target.files?.[0] ?? null)}
-          className="text-sm file:mr-3 file:h-9 file:rounded-md file:border file:border-hairline-strong file:bg-card file:px-3 file:text-sm file:font-medium hover:file:bg-muted"
-        />
-        <p className="text-[13px] text-muted-foreground">
-          JPEG, PNG or WebP, up to {MAX_PHOTO_MB} MB. A wide shot of the room
-          works best.
-        </p>
-        {errors.photo && <p className="text-sm text-danger">{errors.photo}</p>}
-      </div>
+      <PhotoField
+        id="venue-photo"
+        label="Photo"
+        hint="A wide shot of the room works best."
+        saved={venue?.photo}
+        file={photo}
+        error={errors.photo}
+        onChange={setPhoto}
+      />
     </form>
   )
 }

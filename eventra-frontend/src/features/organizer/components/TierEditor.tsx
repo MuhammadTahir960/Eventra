@@ -1,6 +1,5 @@
-import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import type { DraftErrors, TierDraft } from '../create-event'
 import { KeyDot } from '@/features/seating/components/SeatMapKey'
@@ -99,41 +98,29 @@ export function TierEditor({
               />
             </label>
 
-            <FormField
+            <TextField
               id={`tier-${tier.key}-name`}
               label="Tier name"
               error={errors[`tier-${tier.key}-name`]}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  value={tier.name}
-                  maxLength={100}
-                  placeholder="e.g. VIP"
-                  onChange={(event) =>
-                    onTierChange(tier.key, { name: event.target.value })
-                  }
-                />
-              )}
-            </FormField>
+              value={tier.name}
+              maxLength={100}
+              placeholder="e.g. VIP"
+              onChange={(event) =>
+                onTierChange(tier.key, { name: event.target.value })
+              }
+            />
 
-            <FormField
+            <TextField
               id={`tier-${tier.key}-price`}
               label={currency ? `Price (${currency.toUpperCase()})` : 'Price'}
               error={errors[`tier-${tier.key}-price`]}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  value={tier.price}
-                  inputMode="decimal"
-                  placeholder="45.00"
-                  onChange={(event) =>
-                    onTierChange(tier.key, { price: event.target.value })
-                  }
-                />
-              )}
-            </FormField>
+              value={tier.price}
+              inputMode="decimal"
+              placeholder="45.00"
+              onChange={(event) =>
+                onTierChange(tier.key, { price: event.target.value })
+              }
+            />
 
             <Button
               variant="ghost"

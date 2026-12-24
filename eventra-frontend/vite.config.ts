@@ -37,6 +37,11 @@ function contentSecurityPolicy(apiOrigin: string): Plugin {
         attrs: { 'http-equiv': 'Content-Security-Policy', content: policy },
         injectTo: 'head-prepend',
       },
+      {
+        tag: 'link',
+        attrs: { rel: 'preconnect', href: apiOrigin, crossorigin: '' },
+        injectTo: 'head',
+      },
     ],
   }
 }

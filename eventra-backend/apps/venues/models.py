@@ -8,14 +8,9 @@ from django.core.validators import (
 from django.db import models
 from django.db.models.functions import Lower
 
-from apps.common.constants import IMAGE_EXTENSION_VALIDATOR
 from apps.common.fields import ShrunkImageField
 from apps.common.models import SoftDeleteModel, UUIDBaseModel
-from apps.common.validators import (
-    validate_display_name,
-    validate_image_upload_size,
-    validate_proper_name,
-)
+from apps.common.validators import validate_display_name, validate_proper_name
 
 from .constants import (
     COUNTRY_CODES,
@@ -40,11 +35,7 @@ class Venue(SoftDeleteModel):
     capacity = models.PositiveIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(VENUE_MAX_CAPACITY)]
     )
-    photo = ShrunkImageField(
-        upload_to="venue_photos/",
-        blank=True,
-        validators=[IMAGE_EXTENSION_VALIDATOR, validate_image_upload_size],
-    )
+    photo = ShrunkImageField(upload_to="venue_photos/", blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

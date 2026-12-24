@@ -70,8 +70,8 @@ describe('RegisterPage payout details', () => {
     const number = await screen.findByDisplayValue('1111 2222 3333 4444')
     expect(number).toHaveAttribute('readonly')
 
-    fireEvent.click(screen.getByLabelText(/Attendee/))
-    fireEvent.click(screen.getByLabelText(/Organizer/))
+    fireEvent.click(screen.getByLabelText(/Going out/))
+    fireEvent.click(screen.getByLabelText(/Organizing/))
 
     expect(
       await screen.findByDisplayValue('1111 2222 3333 4444'),
@@ -90,7 +90,7 @@ describe('RegisterPage payout details', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
 
-    await screen.findByText('Check your email')
+    await screen.findByRole('heading', { name: 'Check your email.' })
     expect(sent).toHaveLength(1)
     expect(JSON.stringify(sent[0])).not.toContain('1111222233334444')
     expect(sent[0]).toMatchObject({

@@ -12,6 +12,7 @@ from apps.common import validators
 from apps.sports.factories import LeagueFactory, TeamFactory
 from apps.users.factories import UserFactory
 from apps.venues.factories import VenueFactory
+from tests.helpers import png_upload
 
 from ..constants import MAX_IMAGE_UPLOAD_SIZE_MB
 from ..validators import (
@@ -30,13 +31,6 @@ def _admin_client():
     access = RefreshToken.for_user(admin).access_token
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
     return client
-
-
-def _valid_png(name="photo.png"):
-    buffer = io.BytesIO()
-    Image.new("RGB", (10, 10), color="blue").save(buffer, format="PNG")
-    buffer.seek(0)
-    return SimpleUploadedFile(name, buffer.read(), content_type="image/png")
 
 
 def _oversized_png(name="huge.png"):
@@ -105,7 +99,7 @@ def test_valid_image_round_trips_through_storage(case_factory):
     url, field_name = case_factory()
     client = _admin_client()
 
-    response = client.patch(url, {field_name: _valid_png()}, format="multipart")
+    response = client.patch(url, {field_name: png_upload()}, format="multipart")
 
     assert response.status_code == 200, response.data
     assert response.data[field_name]

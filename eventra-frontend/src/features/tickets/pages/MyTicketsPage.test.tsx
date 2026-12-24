@@ -70,7 +70,9 @@ describe('MyTicketsPage', () => {
     expect(await screen.findByText('Winter Gala')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Past' }))
-    expect(await screen.findByText('No past tickets')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'No past tickets.' }),
+    ).toBeInTheDocument()
     expect(apiFetch).toHaveBeenCalledWith(
       '/tickets/',
       expect.objectContaining({
@@ -78,4 +80,59 @@ describe('MyTicketsPage', () => {
       }),
     )
   })
+
+  it('opens one order at a time and shows the code of the ticket picked', async () => {
+    const titles = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((x) => `Show ${x}`)
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === '/tickets/')
+        return page([
+          { ...ticket(1, 'e0', titles[0]), status: 'used' },
+          { ...ticket(2, 'e0', titles[0]), booking: 'b1' },
+          ...titles
+            .slice(1)
+            .map((title, i) => ticket(i + 3, `e${i + 1}`, title)),
+        ])
+      const id = path.split('/')[2]
+      const n = Number(id.slice(1))
+      return {
+        ...event(id, titles[n]),
+        start_datetime: `2027-06-0${n + 1}T13:00:00Z`,
+      }
+    })
+    renderPage(<MyTicketsPage />, { url: '/bookings' })
+
+    // The next event is open, on the ticket that still gets someone in
+    const first = await screen.findByRole('article', { name: 'Show A' })
+    expect(first).toHaveTextContent('CODE-2')
+    fireEvent.click(screen.getByRole('button', { name: /^Ticket 1,/ }))
+    expect(first).toHaveTextContent('already used')
+    expect(first).not.toHaveTextContent('CODE-')
+
+    // The seventh is a row under Later
+    expect(screen.getByRole('heading', { name: 'Later' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show G/ }))
+    expect(screen.getAllByRole('article')).toHaveLength(1)
+    expect(screen.getByRole('article')).toHaveTextContent('CODE-8')
+    expect(screen.getByRole('heading', { name: 'Show G' })).toHaveFocus()
+  })
+
+  it.each([
+    ['completed', 1],
+    ['cancelled', 0],
+  ])(
+    'looks back on past events people went to (%s: %i)',
+    async (status, headings) => {
+      vi.mocked(apiFetch).mockImplementation(async (path: string) =>
+        path === '/tickets/'
+          ? page([ticket(1, 'e1', 'The Glass Orchard')])
+          : { ...event('e1', 'The Glass Orchard'), status },
+      )
+      renderPage(<MyTicketsPage />, { url: '/bookings?tab=past' })
+
+      await screen.findByText('The Glass Orchard')
+      expect(
+        screen.queryAllByRole('heading', { name: 'Some days stay with you.' }),
+      ).toHaveLength(headings)
+    },
+  )
 })

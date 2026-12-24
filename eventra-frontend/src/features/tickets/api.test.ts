@@ -84,6 +84,17 @@ describe('ticketStatus', () => {
     } as const
     expect(ticketStatus({ status: 'valid' }, done).label).toBe('Expired')
     expect(ticketStatus({ status: 'valid' }, undefined).label).toBe('Valid')
-    expect(ticketStatus({ status: 'used' }, done).label).toBe('Used')
+    expect(ticketStatus({ status: 'used' }, done)).toMatchObject({
+      label: 'Used',
+      closed: 'You were there.',
+    })
+    // Scanned at the door, and the event is still on
+    const running = {
+      status: 'approved',
+      end_datetime: new Date(Date.now() + 3_600_000).toISOString(),
+    } as const
+    expect(ticketStatus({ status: 'used' }, running).closed).toBe(
+      'This ticket was already used for entry.',
+    )
   })
 })

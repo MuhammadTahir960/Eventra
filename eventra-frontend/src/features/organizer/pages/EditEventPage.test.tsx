@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { authStore } from '@/features/auth/auth-store'
 import { apiFetch } from '@/lib/api-client'
-import { page, renderPage } from '@/test/render-page'
+import { page, renderPage, signIn } from '@/test/render-page'
 import { EditEventPage } from './EditEventPage'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
@@ -72,22 +72,6 @@ function serve(event: object = EVENT) {
   })
 }
 
-const signInAsOrganizer = (id: string) =>
-  authStore.setSession(
-    {
-      id,
-      email: 'omar@example.com',
-      role: 'organizer',
-      first_name: 'Omar',
-      last_name: 'Organizer',
-      full_name: 'Omar Organizer',
-      gender: '',
-      avatar: null,
-    },
-    'test-access',
-    'test-refresh',
-  )
-
 describe('EditEventPage', () => {
   afterEach(() => {
     vi.mocked(apiFetch).mockReset()
@@ -95,11 +79,11 @@ describe('EditEventPage', () => {
   })
 
   it('shows another organizer’s event as not found', async () => {
-    signInAsOrganizer('org-2')
+    signIn({ id: 'org-2', role: 'organizer' })
     serve({ ...EVENT, organizer: 'org-1' })
 
     expect(
-      await screen.findByText('This event could not be found.'),
+      await screen.findByRole('heading', { name: /No such/ }),
     ).toBeInTheDocument()
     expect(screen.queryByText('The Glass Orchard')).not.toBeInTheDocument()
   })
@@ -124,6 +108,12 @@ describe('EditEventPage', () => {
         body: { title: 'The Glass Orchard, encore' },
       }),
     )
+    // The save's answer has no price or sold-out state, so the event is read again
+    await waitFor(() => {
+      const calls = vi.mocked(apiFetch).mock.calls
+      const reads = calls.filter(([path]) => path === `/events/${EVENT.id}/`)
+      expect(reads.at(-1)?.[1]?.method).toBeUndefined()
+    })
     expect(
       await screen.findByText(
         'Saved. The event is back with an admin for approval.',
@@ -149,6 +139,43 @@ describe('EditEventPage', () => {
       expect(apiFetch).toHaveBeenCalledWith(`/events/${EVENT.id}/`, {
         method: 'PATCH',
         body: { category: 'c2' },
+      }),
+    )
+  })
+
+  it('previews a new photo, warns about re-approval, and sends only it', async () => {
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, {
+        createObjectURL: () => 'blob:new-photo',
+        revokeObjectURL: () => {},
+      }),
+    )
+    serve({ ...EVENT, photo: 'https://media.example/old.webp' })
+    expect(await screen.findByAltText('Photo preview')).toHaveAttribute(
+      'src',
+      'https://media.example/old.webp',
+    )
+
+    const photo = new File(['x'], 'night.jpg', { type: 'image/jpeg' })
+    fireEvent.change(screen.getByLabelText('Photo (optional)'), {
+      target: { files: [photo] },
+    })
+    expect(screen.getByAltText('Photo preview')).toHaveAttribute(
+      'src',
+      'blob:new-photo',
+    )
+    expect(screen.getByText(/the event back to an admin/)).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    expect(screen.getByText('→ night.jpg')).toBeInTheDocument()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Save and send for review' }),
+    )
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(`/events/${EVENT.id}/`, {
+        method: 'PATCH',
+        body: { photo },
       }),
     )
   })

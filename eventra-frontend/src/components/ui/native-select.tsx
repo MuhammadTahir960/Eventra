@@ -10,7 +10,7 @@ export function NativeSelect({
   return (
     <select
       data-slot="native-select"
-      className={cn(controlClassName, 'pr-8', className)}
+      className={cn(controlClassName, 'select-arrow', className)}
       {...props}
     >
       {children}

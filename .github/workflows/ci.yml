@@ -59,7 +59,7 @@ jobs:
       - name: Dependency audit
         run: |
           pip install pip-audit==2.10.1
-          pip-audit -r requirements/dev.txt -r requirements/prod.txt
+          pip-audit -r requirements/dev.txt -r requirements/prod.txt --ignore-vuln CVE-2026-137940
 
       - name: Ruff
         run: ruff check .

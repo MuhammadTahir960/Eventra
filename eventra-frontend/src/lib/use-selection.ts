@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
-const WIDE = '(min-width: 1024px)'
+// Tailwind's lg, in its own unit, so both switch at the same width
+export const WIDE = '(min-width: 64rem)'
 
 export const SELECTED_ROW =
   'bg-flame-tint shadow-[inset_4px_0_0_var(--flame)] hover:bg-flame-tint'
 
-function isWide() {
+export function isWide() {
   return Boolean(window.matchMedia?.(WIDE).matches)
 }
 

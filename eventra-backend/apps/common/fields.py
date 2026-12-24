@@ -5,6 +5,9 @@ from django.core.files.base import ContentFile
 from django.db import models
 from PIL import Image, ImageOps
 
+from .constants import IMAGE_EXTENSION_VALIDATOR
+from .validators import validate_image_upload_size
+
 WEBP_QUALITY = 80
 
 
@@ -22,6 +25,9 @@ def shrink_image(file, max_side: int) -> ContentFile:
 class ShrunkImageField(models.ImageField):
     def __init__(self, *args, max_side: int = 1600, **kwargs):
         self.max_side = max_side
+        kwargs.setdefault(
+            "validators", [IMAGE_EXTENSION_VALIDATOR, validate_image_upload_size]
+        )
         super().__init__(*args, **kwargs)
 
     def deconstruct(self):

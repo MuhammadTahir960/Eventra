@@ -2,53 +2,59 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import { ErrorSummary, type ErrorItem } from '@/components/ErrorSummary'
 import { FormField } from '@/components/FormField'
+import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
-import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ApiError, errorMessage, firstFieldErrors } from '@/lib/api-client'
 import { authApi, type IssuedAccountNumber, type RegisterPayload } from '../api'
 import {
+  isLongEnough,
+  nameErrors,
+  payoutErrors,
+  TOO_SHORT,
+  type PayoutValues,
+} from '../account-fields'
+import {
+  GENDER_LABEL,
   PAYOUT_METHOD_LABEL,
-  PROVIDER_LABEL,
+  useAuth,
   type PayoutMethod,
 } from '../auth-store'
+import { NameFields, PayoutFields } from '../components/AccountFields'
 import { AuthLayout } from '../components/AuthLayout'
 import { PasswordField } from '../components/PasswordField'
 import { Turnstile } from '../components/Turnstile'
-import { useAuth } from '../auth-store'
 import { ROLE_HOME } from '../role-routes'
 import { usePageTitle } from '@/lib/use-page-title'
 
 type FieldName =
+  | 'role'
   | 'first_name'
   | 'last_name'
   | 'email'
   | 'password'
   | 'gender'
-  | 'role'
   | 'method'
   | 'provider'
   | 'holder_name'
   | 'account_number'
 
-interface PayoutDraft {
+interface PayoutDraft extends PayoutValues {
   method: PayoutMethod | ''
-  provider: string
-  holder_name: string
 }
 
 type Errors = Partial<Record<FieldName, string>>
 
 // DOM ids, so the error summary can focus the right control
 const FIELD_ID: Record<FieldName, string> = {
+  role: 'reg-role-attendee',
   first_name: 'reg-first-name',
   last_name: 'reg-last-name',
   email: 'reg-email',
   password: 'reg-password',
   gender: 'reg-gender',
-  role: 'reg-role-attendee',
   method: 'reg-payout-method',
   provider: 'reg-payout-provider',
   holder_name: 'reg-payout-holder',
@@ -70,21 +76,16 @@ function validate(
   payout: PayoutDraft,
   issued: IssuedAccountNumber | null,
 ): Errors {
-  const errors: Errors = {}
-  if (!values.first_name?.trim()) errors.first_name = 'Enter your first name.'
-  if (!values.last_name?.trim()) errors.last_name = 'Enter your last name.'
+  const errors: Errors = {
+    ...nameErrors(values),
+    ...(values.role === 'organizer' ? payoutErrors(payout) : {}),
+  }
   if (!values.email?.includes('@'))
     errors.email = 'Enter a valid email address.'
-  if (!values.password || values.password.length < 8) {
-    errors.password = 'Use at least 8 characters.'
-  }
+  if (!isLongEnough(values.password ?? '')) errors.password = TOO_SHORT
   if (!values.gender) errors.gender = 'Choose an option.'
-  if (!values.role) errors.role = 'Choose how you will use Eventra.'
   if (values.role === 'organizer') {
     if (!payout.method) errors.method = 'Choose how you want to be paid.'
-    if (!payout.provider.trim()) errors.provider = 'Enter the bank or wallet.'
-    if (!payout.holder_name.trim())
-      errors.holder_name = 'Enter the account holder’s name.'
     if (!issued) errors.account_number = 'Wait for your account number.'
   }
   return errors
@@ -93,14 +94,13 @@ function validate(
 const ROLE_OPTIONS = [
   {
     value: 'attendee',
-    label: 'Attendee',
-    description: 'Browse events and buy tickets.',
+    label: 'Going out',
+    description: 'Find events and buy tickets.',
   },
   {
     value: 'organizer',
-    label: 'Organizer',
-    description:
-      'Create events. An admin approves each one before it goes live.',
+    label: 'Organizing',
+    description: 'List events. An Eventra admin reviews each one.',
   },
 ] as const
 
@@ -109,9 +109,9 @@ export function RegisterPage() {
   const { user } = useAuth()
   // "Become an organizer" links preselect the organizer role
   const [params] = useSearchParams()
-  const [values, setValues] = useState<Partial<RegisterPayload>>(() =>
-    params.get('role') === 'organizer' ? { role: 'organizer' } : {},
-  )
+  const [values, setValues] = useState<Partial<RegisterPayload>>(() => ({
+    role: params.get('role') === 'organizer' ? 'organizer' : 'attendee',
+  }))
   const [errors, setErrors] = useState<Errors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState(0)
@@ -155,14 +155,14 @@ export function RegisterPage() {
   // Check-your-email screen: the account stays inactive until verified
   if (registeredEmail) {
     return (
-      <AuthLayout title="Check your email">
+      <AuthLayout title="Check your" turn="email.">
         <Notice tone="success">
           We sent an email to{' '}
           <strong className="break-all">{registeredEmail}</strong>. Follow it to
           finish signing up, then sign in. If you already have an account, the
           email says how to get back in.
         </Notice>
-        <ButtonLink variant="ink" size="lg" className="w-full" to="/login">
+        <ButtonLink variant="primary" size="lg" className="w-full" to="/login">
           Go to sign in
         </ButtonLink>
       </AuthLayout>
@@ -188,7 +188,7 @@ export function RegisterPage() {
     }
     setErrors({})
     if (!captchaToken) {
-      setFormError("Please confirm you're human first.")
+      setFormError('Please complete the security check.')
       return
     }
 
@@ -239,9 +239,7 @@ export function RegisterPage() {
         setFocusKey((key) => key + 1)
       } else {
         // 429 (5 sign-ups per hour) and server errors
-        setFormError(
-          errorMessage(caught, 'Something went wrong. Please try again.'),
-        )
+        setFormError(errorMessage(caught))
       }
     } finally {
       setPending(false)
@@ -259,14 +257,13 @@ export function RegisterPage() {
 
   return (
     <AuthLayout
-      title="Create your account"
+      title="Come"
+      turn="on in."
+      description="It’s free, whether you’re going or organizing."
       footer={
         <>
-          Already registered?{' '}
-          <Link
-            to="/login"
-            className="font-medium text-ember-deep underline-offset-4 hover:underline"
-          >
+          Already have an account?{' '}
+          <Link to="/login" className="link-block text-[15px]">
             Sign in
           </Link>
         </>
@@ -276,51 +273,66 @@ export function RegisterPage() {
         <ErrorSummary errors={summary} focusKey={focusKey} />
         {formError && <Notice tone="error">{formError}</Notice>}
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <FormField
-            id={FIELD_ID.first_name}
-            label="First name"
-            error={errors.first_name}
-          >
-            {(control) => (
-              <Input
-                {...control}
-                value={values.first_name ?? ''}
-                onChange={(event) => setField('first_name', event.target.value)}
-                autoComplete="given-name"
-                maxLength={50}
-              />
-            )}
-          </FormField>
-          <FormField
-            id={FIELD_ID.last_name}
-            label="Last name"
-            error={errors.last_name}
-          >
-            {(control) => (
-              <Input
-                {...control}
-                value={values.last_name ?? ''}
-                onChange={(event) => setField('last_name', event.target.value)}
-                autoComplete="family-name"
-                maxLength={50}
-              />
-            )}
-          </FormField>
+        {/* Admin can never be chosen here; the backend rejects it too */}
+        <fieldset aria-describedby={errors.role ? 'reg-role-error' : undefined}>
+          <legend className="mb-1.5 text-sm font-medium">
+            What brings you here?
+          </legend>
+          <div className="grid grid-cols-2 gap-3">
+            {ROLE_OPTIONS.map((option) => (
+              <label
+                key={option.value}
+                className="group cursor-pointer rounded-2xl border border-hairline-strong p-3.5 transition-colors has-checked:border-ink has-checked:bg-ink has-checked:text-sand has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring sm:p-4"
+              >
+                <input
+                  type="radio"
+                  id={`reg-role-${option.value}`}
+                  name="role"
+                  value={option.value}
+                  checked={values.role === option.value}
+                  onChange={() => setField('role', option.value)}
+                  className="sr-only"
+                />
+                <span className="block font-display text-lg leading-tight">
+                  {option.label}
+                </span>
+                <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground group-has-checked:text-ink-muted">
+                  {option.description}
+                </span>
+              </label>
+            ))}
+          </div>
+          {errors.role && (
+            <p id="reg-role-error" className="mt-1.5 text-sm text-danger">
+              {errors.role}
+            </p>
+          )}
+        </fieldset>
+
+        <div className="grid grid-cols-2 gap-4">
+          <NameFields
+            idPrefix="reg"
+            values={{
+              first_name: values.first_name ?? '',
+              last_name: values.last_name ?? '',
+            }}
+            errors={errors}
+            onChange={(change) =>
+              setValues((current) => ({ ...current, ...change }))
+            }
+          />
         </div>
 
-        <FormField id={FIELD_ID.email} label="Email" error={errors.email}>
-          {(control) => (
-            <Input
-              {...control}
-              type="email"
-              spellCheck={false}
-              value={values.email ?? ''}
-              onChange={(event) => setField('email', event.target.value)}
-              autoComplete="email"
-            />
-          )}
-        </FormField>
+        <TextField
+          id={FIELD_ID.email}
+          label="Email"
+          error={errors.email}
+          type="email"
+          spellCheck={false}
+          value={values.email ?? ''}
+          onChange={(event) => setField('email', event.target.value)}
+          autoComplete="email"
+        />
 
         <PasswordField
           id={FIELD_ID.password}
@@ -328,7 +340,7 @@ export function RegisterPage() {
           value={values.password ?? ''}
           onChange={(value) => setField('password', value)}
           autoComplete="new-password"
-          hint="At least 8 characters. Not too common, not all numbers."
+          rules
           error={errors.password}
         />
 
@@ -347,51 +359,14 @@ export function RegisterPage() {
               <option value="" disabled>
                 Select…
               </option>
-              <option value="male">Male</option>
-              <option value="female">Female</option>
-              <option value="other">Other</option>
+              {Object.entries(GENDER_LABEL).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </NativeSelect>
           )}
         </FormField>
-
-        {/* Admin can never be chosen here; the backend rejects it too */}
-        <fieldset aria-describedby={errors.role ? 'reg-role-error' : undefined}>
-          <legend className="mb-1.5 text-sm font-medium">
-            I want to use Eventra as
-          </legend>
-          <div className="grid gap-2">
-            {ROLE_OPTIONS.map((option) => (
-              <label
-                key={option.value}
-                htmlFor={`reg-role-${option.value}`}
-                className="flex cursor-pointer items-start gap-3 rounded-md border p-3 border-hairline-strong bg-card has-[:checked]:border-ink has-[:checked]:ring-1 has-[:checked]:ring-ink has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40"
-              >
-                <input
-                  type="radio"
-                  id={`reg-role-${option.value}`}
-                  name="role"
-                  value={option.value}
-                  checked={values.role === option.value}
-                  onChange={() => setField('role', option.value)}
-                  className="mt-1 accent-[var(--ink)]"
-                />
-                <span>
-                  <span className="block text-sm font-medium">
-                    {option.label}
-                  </span>
-                  <span className="block text-xs text-muted-foreground">
-                    {option.description}
-                  </span>
-                </span>
-              </label>
-            ))}
-          </div>
-          {errors.role && (
-            <p id="reg-role-error" className="mt-1.5 text-sm text-danger">
-              {errors.role}
-            </p>
-          )}
-        </fieldset>
 
         {isOrganizer && (
           <fieldset className="flex flex-col gap-4">
@@ -399,7 +374,7 @@ export function RegisterPage() {
               Payout details
             </legend>
             <p className="-mt-2 text-xs text-muted-foreground">
-              Where Eventra sends your ticket money after each event.
+              Where your payouts are sent after each event.
             </p>
             <FormField
               id={FIELD_ID.method}
@@ -429,59 +404,27 @@ export function RegisterPage() {
               )}
             </FormField>
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField
-                id={FIELD_ID.provider}
-                label={PROVIDER_LABEL[payout.method || 'bank']}
-                error={errors.provider}
-              >
-                {(control) => (
-                  <Input
-                    {...control}
-                    value={payout.provider}
-                    maxLength={100}
-                    onChange={(event) =>
-                      setPayout({ ...payout, provider: event.target.value })
-                    }
-                  />
-                )}
-              </FormField>
-              <FormField
-                id={FIELD_ID.holder_name}
-                label="Account holder"
-                error={errors.holder_name}
-              >
-                {(control) => (
-                  <Input
-                    {...control}
-                    value={payout.holder_name}
-                    maxLength={200}
-                    autoComplete="name"
-                    onChange={(event) =>
-                      setPayout({ ...payout, holder_name: event.target.value })
-                    }
-                  />
-                )}
-              </FormField>
+              <PayoutFields
+                idPrefix="reg"
+                method={payout.method || 'bank'}
+                values={payout}
+                errors={errors}
+                onChange={(change) => setPayout({ ...payout, ...change })}
+              />
             </div>
-            <FormField
+            <TextField
               id={FIELD_ID.account_number}
               label="Account number"
               hint="Assigned by Eventra. It can’t be changed."
               error={errors.account_number}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  readOnly
-                  value={
-                    issued
-                      ? issued.number.replace(/(\d{4})(?=\d)/g, '$1 ')
-                      : 'Getting your number…'
-                  }
-                  className="bg-muted font-mono tabular-nums"
-                />
-              )}
-            </FormField>
+              readOnly
+              value={
+                issued
+                  ? issued.number.replace(/(\d{4})(?=\d)/g, '$1 ')
+                  : 'Getting your number…'
+              }
+              className="bg-muted font-mono tabular-nums"
+            />
           </fieldset>
         )}
 
@@ -489,7 +432,7 @@ export function RegisterPage() {
 
         <Button
           type="submit"
-          variant="ink"
+          variant="primary"
           size="lg"
           className="w-full"
           disabled={pending}

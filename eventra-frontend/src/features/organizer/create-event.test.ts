@@ -195,6 +195,13 @@ describe('validateDraft', () => {
     expect(over.title).toBe('Use 100 characters or fewer.')
   })
 
+  it('refuses a photo over 5 MB', () => {
+    const photo = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.jpg')
+    expect(
+      validateDraft(makeDraft({ photo }), ['North', 'South'], USD, NOW).photo,
+    ).toBe('Use an image under 5 MB.')
+  })
+
   it('needs two different teams for a sports match', () => {
     const missing = validateDraft(
       makeDraft({ match: { leagueId: '', homeTeamId: '', awayTeamId: '' } }),
@@ -307,6 +314,17 @@ describe('submitEvent', () => {
       .filter((call) => call[0].endsWith('/ticket-tiers/'))
       .map((call) => (call[1]?.body as { price: string } | undefined)?.price)
     expect(tierBodies).toEqual(['120.00', '40.00'])
+  })
+
+  it('sends the photo with the event itself', async () => {
+    happyPath()
+    const photo = new File(['x'], 'night.jpg')
+    await submitEvent(
+      { venueId: 'v1', layoutId: 'l1', draft: makeDraft({ photo }) },
+      emptyProgress(),
+    )
+    expect(apiFetchMock.mock.calls[0][1]?.body).toMatchObject({ photo })
+    expect(apiFetchMock).toHaveBeenCalledTimes(4)
   })
 
   it('sends a match with its teams, and no league as null', async () => {

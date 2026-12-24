@@ -1,3 +1,4 @@
+import { plural } from '@/lib/format'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { eventMapPlaceholder } from '../map/placeholder'
 import { LazyVenueMap } from '../map/LazyVenueMap'
@@ -104,7 +105,7 @@ export function EventSeatMap({
         {data.layout.name} seat map.{' '}
         {closedSections.size === 0 && closedSeats.size === 0
           ? 'Nothing is closed.'
-          : `Closed for this event: ${[...closedSections].join(', ')}${closedSections.size && closedSeats.size ? ' and ' : ''}${closedSeats.size ? `${closedSeats.size} single ${closedSeats.size === 1 ? 'seat' : 'seats'}` : ''}.`}
+          : `Closed for this event: ${[...closedSections].join(', ')}${closedSections.size && closedSeats.size ? ' and ' : ''}${closedSeats.size ? plural(closedSeats.size, 'single seat') : ''}.`}
       </p>
     </div>
   )

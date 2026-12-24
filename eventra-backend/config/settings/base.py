@@ -204,6 +204,11 @@ WS_CONNECT_RATE_LIMIT_WINDOW_SECONDS = 60
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    "DEFAULT_PARSER_CLASSES": [
+        "apps.common.parsers.SafeJSONParser",
+        "rest_framework.parsers.FormParser",
+        "rest_framework.parsers.MultiPartParser",
+    ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
@@ -225,6 +230,7 @@ REST_FRAMEWORK = {
         "auth-password-reset": "5/hour",
         "auth-ws-tickets": "20/min",
         "auth-delete-account": "5/hour",
+        "auth-change-password": "10/hour",
         "ticket-pdf": "30/min",
         "ticket-check-in": "120/min",
         "venue-request": "10/hour",
@@ -232,6 +238,7 @@ REST_FRAMEWORK = {
         "seat-list": "30/min",
         "checkout": "20/min",
         "booking-cancel": "10/hour",
+        "event-create": "20/day",
         "event-postpone": "10/hour",
         "payout-account-number": "20/hour",
         "anon": "100/min",
@@ -249,6 +256,7 @@ SIMPLE_JWT = {
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
+    "CHECK_REVOKE_TOKEN": True,
     "SIGNING_KEY": env("JWT_SIGNING_KEY", default=SECRET_KEY),
 }
 

@@ -254,6 +254,21 @@ class TestSendBookingConfirmationEmail:
             in mail.outbox[0].body
         )
 
+    def test_rows_are_listed_in_the_order_people_count_them(self):
+        event = EventFactory(status="approved")
+        booking = BookingFactory()
+        for row in ("10", "2"):
+            seat = EventSeatFactory(
+                event=event, section="B", row_label=row, seat_number=1
+            )
+            TicketFactory(booking=booking, event_seat=seat, status=Ticket.Status.VALID)
+
+        send_booking_confirmation_email(booking)
+
+        assert (
+            "Section B, row 2, seat 1; Section B, row 10, seat 1" in mail.outbox[0].body
+        )
+
     def test_free_booking_says_free_and_how_to_hand_tickets_back(self):
         event = EventFactory(status="approved")
         booking = paid_booking(event, (TicketTierFactory(event=event), "0.00"))

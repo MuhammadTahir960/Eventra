@@ -1,22 +1,21 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import type { Scope } from '@/features/dashboards/api'
+import { usePayOut, useRefundPart, useRetryPayout } from '@/features/admin/api'
 import { useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { EmptyState } from '@/components/EmptyState'
-import { FormField } from '@/components/FormField'
-import { Notice } from '@/components/Notice'
+import { TextField } from '@/components/TextField'
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { errorMessage, firstFieldErrors } from '@/lib/api-client'
 import { formatDateTime, formatMoney } from '@/lib/format'
 import {
   PAYOUT_STATUS,
   describePaidTo,
   useAwaitingPayouts,
-  usePayOut,
-  useRefundPart,
   usePayouts,
   type AwaitingPayout,
   type Payout,
@@ -34,21 +33,8 @@ import { listParams, type Page } from '@/lib/pagination'
 import { cn } from '@/lib/utils'
 
 function RetryButton({ payout }: { payout: Payout }) {
-  const client = useQueryClient()
   const [open, setOpen] = useState(false)
-  const settle = useMutation({
-    mutationFn: () =>
-      apiFetch<Payout>(`/admin/payouts/${payout.id}/settle/`, {
-        method: 'POST',
-      }),
-    onSuccess: () => {
-      setOpen(false)
-      toast.success('Payout is being retried', {
-        description: 'Its status updates once it completes.',
-      })
-      void client.invalidateQueries({ queryKey: ['admin', 'payouts'] })
-    },
-  })
+  const settle = useRetryPayout()
 
   return (
     <ConfirmDialog
@@ -62,14 +48,21 @@ function RetryButton({ payout }: { payout: Payout }) {
       description={`Tries again to pay ${formatMoney(payout.net_amount, payout.currency)} for "${payout.event_title}" to ${describePaidTo(payout.paid_to)}.`}
       confirmLabel="Retry payout"
       pending={settle.isPending}
-      onConfirm={() => settle.mutate()}
-    >
-      {settle.isError && (
-        <Notice tone="error">
-          {errorMessage(settle.error, 'The payout could not be retried.')}
-        </Notice>
-      )}
-    </ConfirmDialog>
+      onConfirm={() =>
+        settle.mutate(payout.id, {
+          onSuccess: () => {
+            setOpen(false)
+            toast.success('Payout is being retried', {
+              description: 'Its status updates once it completes.',
+            })
+          },
+        })
+      }
+      error={
+        settle.isError &&
+        errorMessage(settle.error, 'The payout could not be retried.')
+      }
+    />
   )
 }
 
@@ -103,13 +96,11 @@ function PayOutButton({ row }: { row: AwaitingPayout }) {
           },
         })
       }
-    >
-      {payOut.isError && (
-        <Notice tone="error">
-          {errorMessage(payOut.error, 'The payout could not be made.')}
-        </Notice>
-      )}
-    </ConfirmDialog>
+      error={
+        payOut.isError &&
+        errorMessage(payOut.error, 'The payout could not be made.')
+      }
+    />
   )
 }
 
@@ -160,32 +151,26 @@ function RefundPartButton({ row }: { row: AwaitingPayout }) {
           },
         )
       }}
+      error={
+        refund.isError &&
+        !serverError &&
+        errorMessage(refund.error, 'The refund could not be started.')
+      }
     >
-      <FormField
+      <TextField
         id={`refund-part-${row.event_id}`}
         label="Percent to refund"
         error={
           touched && !valid ? 'Enter a whole number from 1 to 99.' : serverError
         }
-      >
-        {(control) => (
-          <Input
-            {...control}
-            type="number"
-            inputMode="numeric"
-            min={1}
-            max={99}
-            step={1}
-            value={percent}
-            onChange={(e) => setPercent(e.target.value)}
-          />
-        )}
-      </FormField>
-      {refund.isError && !serverError && (
-        <Notice tone="error" className="mt-3">
-          {errorMessage(refund.error, 'The refund could not be started.')}
-        </Notice>
-      )}
+        type="number"
+        inputMode="numeric"
+        min={1}
+        max={99}
+        step={1}
+        value={percent}
+        onChange={(e) => setPercent(e.target.value)}
+      />
     </ConfirmDialog>
   )
 }
@@ -200,6 +185,7 @@ const TAB_LABEL: Record<Tab, string> = {
   upcoming: 'Upcoming',
   paid: 'Paid out',
 }
+const TABS = Object.keys(TAB_LABEL) as Tab[]
 
 // One tab's rows: payouts made, or events awaiting a payout. Each API object
 // keeps one wrapper, so a row is the same object from render to render (the
@@ -235,7 +221,7 @@ function PayoutAmounts({
   money,
   when,
 }: {
-  scope: 'organizer' | 'admin'
+  scope: Scope
   money: Pick<
     Payout,
     'net_amount' | 'gross_revenue' | 'platform_fee' | 'currency' | 'paid_to'
@@ -281,13 +267,7 @@ function MoneyLines({ lines }: { lines: [string, string][] }) {
   )
 }
 
-function AwaitingPanel({
-  row,
-  scope,
-}: {
-  row: AwaitingPayout
-  scope: 'organizer' | 'admin'
-}) {
+function AwaitingPanel({ row, scope }: { row: AwaitingPayout; scope: Scope }) {
   const ready = row.eligible && Boolean(row.paid_to)
   return (
     <>
@@ -337,13 +317,7 @@ function AwaitingPanel({
   )
 }
 
-function PayoutPanel({
-  payout,
-  scope,
-}: {
-  payout: Payout
-  scope: 'organizer' | 'admin'
-}) {
+function PayoutPanel({ payout, scope }: { payout: Payout; scope: Scope }) {
   const status = PAYOUT_STATUS[payout.status]
   return (
     <>
@@ -373,7 +347,7 @@ function PayoutPanel({
   )
 }
 
-function itemLine(item: Item, scope: 'organizer' | 'admin'): ReactNode[] {
+function itemLine(item: Item, scope: Scope): ReactNode[] {
   if (item.tab === 'paid') {
     const { payout } = item
     return [
@@ -392,15 +366,14 @@ function itemLine(item: Item, scope: 'organizer' | 'admin'): ReactNode[] {
 
 // One page for both roles: organizers see their own payouts, admins see
 // everyone's, pay out events that are ready and retry failed payouts
-export function PayoutsPage({ scope }: { scope: 'organizer' | 'admin' }) {
+export function PayoutsPage({ scope }: { scope: Scope }) {
   usePageTitle('Payouts')
   const [params, setParams] = useSearchParams()
   // Each tab is its own list from the server, so its count is the real total.
   // The page in the URL belongs to the tab asked for; the others load their
   // first page only, for their counts.
   const asked = params.get('tab')
-  const askedTab =
-    asked === 'ready' || asked === 'upcoming' || asked === 'paid' ? asked : null
+  const askedTab = TABS.find((name) => name === asked) ?? null
   const page = pageParam(params.get('page'))
   const pageOf = (name: Tab) => (name === askedTab ? page : 1)
   const lists = {
@@ -409,10 +382,7 @@ export function PayoutsPage({ scope }: { scope: 'organizer' | 'admin' }) {
     paid: usePayouts(scope, pageOf('paid')),
   }
   const count = (tab: Tab) => lists[tab].data?.count ?? 0
-  const tab: Tab =
-    askedTab ??
-    (['ready', 'upcoming', 'paid'] as Tab[]).find((t) => count(t) > 0) ??
-    'ready'
+  const tab: Tab = askedTab ?? TABS.find((t) => count(t) > 0) ?? 'ready'
   const current = lists[tab]
   const shown = toItems(tab, current.data)
   const { selected, chosen, open, select, close } = useSelection(
@@ -425,7 +395,7 @@ export function PayoutsPage({ scope }: { scope: 'organizer' | 'admin' }) {
   }
   const all = Object.values(lists)
   const loading = all.some((list) => list.isPending)
-  const failed = all.find((list) => list.error)?.error
+  const failed = all.filter((list) => failedToLoad(list))
   const total = count('ready') + count('upcoming') + count('paid')
 
   return (
@@ -440,13 +410,21 @@ export function PayoutsPage({ scope }: { scope: 'organizer' | 'admin' }) {
         }
       />
 
-      {failed ? (
-        <Notice tone="error">{failed.message}</Notice>
+      {failed.length > 0 ? (
+        <LoadError
+          query={{
+            error: failed[0].error,
+            isPaused: failed[0].isPaused,
+            refetch: () => failed.forEach((list) => void list.refetch()),
+          }}
+        />
       ) : loading ? (
         <LoadingBlock label="Loading payouts" className="h-64" />
       ) : total === 0 ? (
         <EmptyState
-          title="No payouts yet"
+          outline="rows"
+          title="No payouts"
+          turn="yet."
           body="A payout appears here once an event with ticket sales has finished."
         />
       ) : (
@@ -470,7 +448,7 @@ export function PayoutsPage({ scope }: { scope: 'organizer' | 'admin' }) {
             <>
               <ViewTabs
                 label="Payouts"
-                tabs={(['ready', 'upcoming', 'paid'] as Tab[]).map((name) => ({
+                tabs={TABS.map((name) => ({
                   value: name,
                   label: TAB_LABEL[name],
                   count: count(name),
@@ -510,9 +488,7 @@ export function PayoutsPage({ scope }: { scope: 'organizer' | 'admin' }) {
               {current.data && (
                 <Pagination
                   page={pageOf(tab)}
-                  count={current.data.count}
-                  hasPrevious={Boolean(current.data.previous)}
-                  hasNext={Boolean(current.data.next)}
+                  data={current.data}
                   onPage={(next) => show(tab, next)}
                 />
               )}

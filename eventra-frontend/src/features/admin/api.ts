@@ -8,16 +8,18 @@ import { usePagedList } from '@/lib/pagination'
 import type { Venue } from '@/features/catalog/types'
 import type { SessionUser } from '@/features/auth/auth-store'
 import type { EventItem } from '@/features/events/types'
+import type { Payout, VenueRequest } from '@/features/organizer/api'
 
-// An admin action refreshes the admin lists and what else it `touches`
-function useAdminAction<TVars>(
+// An admin action refreshes the admin lists and what else it `touches`, also
+// when it's refused: what the admin sees may be out of date
+function useAdminAction<TVars, TResult>(
   touches: QueryKey,
-  request: (vars: TVars) => Promise<unknown>,
+  request: (vars: TVars) => Promise<TResult>,
 ) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: request,
-    onSuccess: () => {
+    onSettled: () => {
       void client.invalidateQueries({ queryKey: ['admin'] })
       void client.invalidateQueries({ queryKey: touches })
     },
@@ -27,8 +29,12 @@ function useAdminAction<TVars>(
 // ---------- reviewing events ----------
 
 export const useApproveEvent = () =>
-  useAdminAction(['events'], (id: string) =>
-    apiFetch<EventItem>(`/admin/events/${id}/approve/`, { method: 'POST' }),
+  useAdminAction(['events'], ({ id, updated_at }: EventItem) =>
+    // The version the admin saw: 412 if the event changed since
+    apiFetch<EventItem>(`/admin/events/${id}/approve/`, {
+      method: 'POST',
+      headers: { 'If-Match': `"${updated_at}"` },
+    }),
   )
 
 export const useRejectEvent = () =>
@@ -45,6 +51,44 @@ export const useRetryRefunds = () =>
     apiFetch<void>(`/admin/events/${id}/retry-refunds/`, { method: 'POST' }),
   )
 
+// ---------- payouts ----------
+
+// Creates the payout and starts settling it in one step
+export const usePayOut = () =>
+  useAdminAction(['sales'], (eventId: string) =>
+    apiFetch<Payout>(`/admin/events/${eventId}/payouts/`, { method: 'POST' }),
+  )
+
+export const useRetryPayout = () =>
+  useAdminAction(['sales'], (id: string) =>
+    apiFetch<Payout>(`/admin/payouts/${id}/settle/`, { method: 'POST' }),
+  )
+
+// Refunds every buyer a share of what they paid (an event that was cut
+// short). Allowed once per event, before the payout.
+export const useRefundPart = () =>
+  useAdminAction(
+    ['sales'],
+    ({ eventId, percent }: { eventId: string; percent: number }) =>
+      apiFetch<{ refunds: number; amount: string }>(
+        `/admin/events/${eventId}/partial-refunds/`,
+        { method: 'POST', body: { percent } },
+      ),
+  )
+
+// ---------- venue requests ----------
+
+// Fulfil means the admin has created the venue; reject takes a note saying why
+export const useReviewVenueRequest = (id: string) =>
+  useAdminAction(
+    ['venue-requests'],
+    ({ action, notes }: { action: 'fulfil' | 'reject'; notes: string }) =>
+      apiFetch<VenueRequest>(`/venue-requests/${id}/${action}/`, {
+        method: 'POST',
+        body: action === 'reject' ? { admin_notes: notes } : undefined,
+      }),
+  )
+
 // ---------- users ----------
 
 export interface AdminUserFilters {
@@ -53,7 +97,7 @@ export interface AdminUserFilters {
   page: number
 }
 
-export type AdminUser = SessionUser & { is_active: boolean; created_at: string }
+export type AdminUser = SessionUser & { is_active: boolean }
 
 export function useAdminUsers(filters: AdminUserFilters) {
   return usePagedList<AdminUser>(['admin', 'users', filters], '/admin/users/', {

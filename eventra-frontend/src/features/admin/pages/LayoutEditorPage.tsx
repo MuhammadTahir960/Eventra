@@ -1,9 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { LazyVenueMap, MapNotice } from '@/features/seating/map/LazyVenueMap'
+import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadError } from '@/components/LoadError'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -486,17 +487,17 @@ export function LayoutEditorPage() {
     }
   }
 
-  if (detail.isPending)
-    return <LoadingBlock label="Loading seat map" className="h-96" />
-  if (detail.isError)
+  if (failedToLoad(detail))
     return (
-      <Notice tone="error">
-        {detail.error.message}{' '}
+      <LoadError query={detail}>
+        {' '}
         <Link to={`/admin/venues/${venueId}?step=seats`} className="link">
           Back to seat maps
         </Link>
-      </Notice>
+      </LoadError>
     )
+  if (detail.isPending)
+    return <LoadingBlock label="Loading seat map" className="h-96" />
 
   const sections = sectionsOf(layout)
   const seated = placesOf(sections.filter((e) => e.kind !== 'standing'))
@@ -573,7 +574,7 @@ export function LayoutEditorPage() {
           look={look}
           editor={editor}
           fitKey={layoutId}
-          insetLeft={190}
+          inset={{ left: 190 }}
           className="absolute inset-0 rounded-none"
         />
         {message && <MapNotice tone={message.tone}>{message.text}</MapNotice>}

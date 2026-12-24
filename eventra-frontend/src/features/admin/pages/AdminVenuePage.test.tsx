@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/api-client'
 import { page, renderPage } from '@/test/render-page'
@@ -58,6 +58,28 @@ describe('AdminVenuePage', () => {
       }),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Seat map/ })).toBeDisabled()
+  })
+
+  it('saves the edited details, trimmed, leaving out an untouched photo', async () => {
+    serve(`/admin/venues/${VENUE.id}`)
+    fireEvent.change(await screen.findByDisplayValue('48 Quay Street'), {
+      target: { value: ' 50 Quay Street ' },
+    })
+    fireEvent.submit(document.querySelector('#venue-details')!)
+
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(`/venues/${VENUE.id}/`, {
+        method: 'PATCH',
+        body: {
+          name: 'The Lantern Theatre',
+          address: '50 Quay Street',
+          city: 'Riverside',
+          country: 'GB',
+          time_zone: 'Europe/London',
+          capacity: '2',
+        },
+      }),
+    )
   })
 
   it('says a venue without a seat map can’t hold events, and offers one', async () => {
