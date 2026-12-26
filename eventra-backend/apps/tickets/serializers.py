@@ -1,10 +1,8 @@
-import re
-
 from rest_framework import serializers
 
 from apps.common.serializers import RejectUnknownFieldsMixin
 
-from .models import TICKET_CODE_ALPHABET, Ticket, format_ticket_code
+from .models import Ticket, parse_ticket_code
 
 _NOT_A_CODE = "That isn't a ticket code."
 
@@ -18,10 +16,10 @@ class TicketCodeSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     )
 
     def validate_code(self, value):
-        raw = re.sub(r"[\s-]", "", value).upper()
-        if len(raw) != 12 or any(char not in TICKET_CODE_ALPHABET for char in raw):
+        code = parse_ticket_code(value)
+        if not code:
             raise serializers.ValidationError(_NOT_A_CODE)
-        return format_ticket_code(raw)
+        return code
 
 
 class TicketSerializer(serializers.ModelSerializer):

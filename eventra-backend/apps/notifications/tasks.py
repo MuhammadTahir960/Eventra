@@ -29,7 +29,7 @@ def send_refund_email(refund_id):
 
 
 def _tell_buyer(event_id, user_id, notice) -> None:
-    user = User.objects.filter(id=user_id, is_active=True).first()
+    user = User.objects.find_active(user_id)
     if user is not None:
         notice(Event.all_objects.select_related("venue").get(id=event_id), user)
 

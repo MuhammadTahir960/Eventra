@@ -1,25 +1,62 @@
-<html>
+<!doctype html>
+<html lang="en">
   <head>
+    <meta charset="utf-8">
+    <title>Ticket for {{ event.title }}</title>
     <style>
-      body { font-family: sans-serif; padding: 32px; }
-      .ticket { border: 2px solid #333; border-radius: 8px; padding: 24px; max-width: 480px; }
-      h1 { font-size: 20px; margin: 0 0 4px 0; }
-      .meta { color: #555; margin: 2px 0; }
-      .code { font-family: monospace; font-size: 15px; letter-spacing: 1px; margin: 4px 0 0; }
-      .code-label { color: #555; font-size: 11px; margin: 12px 0 0; }
-      img { margin-top: 16px; }
+      @font-face { font-family: Bricolage; font-weight: 200 800; src: url(bricolage-grotesque-latin-wght-normal.woff2); }
+      @font-face { font-family: Bricolage Ext; font-weight: 200 800; src: url(bricolage-grotesque-latin-ext-wght-normal.woff2); }
+      @font-face { font-family: Inter; font-weight: 100 900; src: url(inter-latin-wght-normal.woff2); }
+      @font-face { font-family: Inter Ext; font-weight: 100 900; src: url(inter-latin-ext-wght-normal.woff2); }
+      @page { size: 390px 844px; margin: 0; background: #111; }
+      body { margin: 0; color: #f3eee3; font: 15px/1.35 Inter, Inter Ext, sans-serif; overflow-wrap: anywhere; }
+      h1, p { margin: 0; }
+      h1, .display { font-family: Bricolage, Bricolage Ext, sans-serif; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
+      .picture, .shade { position: absolute; top: 0; left: 0; width: 390px; height: 595px; }
+      .picture { object-fit: cover; }
+      .shade { background: linear-gradient(rgba(17, 17, 17, .55) 0%, rgba(17, 17, 17, .55) 55%, #111 100%); }
+      .logo { position: absolute; top: 24px; left: 24px; height: 18px; }
+      h1 { position: absolute; top: 62px; left: 24px; width: 342px; font-size: 24px; line-clamp: 5; }
+      h1.short { font-size: 50px; line-clamp: 2; }
+      h1.medium { font-size: 36px; line-clamp: 3; }
+      h1.long { font-size: 30px; line-clamp: 4; }
+      .when { position: absolute; top: 186px; left: 24px; width: 342px; }
+      .when p { line-clamp: 2; }
+      .when .starts { font-size: 16px; font-weight: 600; }
+      .place { position: absolute; bottom: 365px; left: 24px; width: 342px; }
+      .section { font-size: 22px; line-clamp: 1; }
+      .section.standing { font-size: 46px; line-clamp: 3; }
+      .cell { display: inline-block; white-space: nowrap; margin: 8px 36px 0 0; font-size: 13px; }
+      .cell .display { font-size: 84px; }
+      .cell.small { margin-right: 24px; }
+      .cell.small .display { font-size: 30px; }
+      .qr { position: absolute; top: 499px; left: 56px; width: 218px; height: 218px; padding: 30px; border-radius: 24px; background: #fff; }
+      .holder { position: absolute; top: 789px; left: 24px; width: 342px; text-align: center; }
+      .holder p { line-clamp: 1; }
+      .code { font-size: 16px; font-weight: 600; letter-spacing: .06em; }
     </style>
   </head>
   <body>
-    <div class="ticket">
-      <h1>{{ event.title }}</h1>
-      <p class="meta">{{ starts }}</p>
-      <p class="meta">{{ seat.label }}</p>
-      {% if ticket.attendee_name %}<p class="meta">Attendee: {{ ticket.attendee_name }}</p>{% endif %}
-      <p class="meta">Status: {{ ticket.get_status_display }}</p>
-      <img src="{{ qr_data_uri }}" width="160" height="160" alt="QR code" />
-      <p class="code-label">Ticket code</p>
+    {% if picture %}<img class="picture" src="{{ picture }}" alt="">{% endif %}
+    <div class="shade"></div>
+    <img class="logo" src="{{ logo }}" alt="Eventra">
+    <h1 class="{{ title_size }}">{{ event.title }}</h1>
+    <div class="when">
+      <p class="starts">{{ starts }}</p>
+      <p>{{ event.venue.name }}</p>
+      <p>{{ event.venue.address }}, {{ event.venue.city }}</p>
+    </div>
+    <div class="place">
+      <p class="display section{% if seat.standing %} standing{% endif %}">{{ seat.section }}</p>
+      {% if not seat.standing %}
+      {% if seat.row_label %}<div class="cell{% if small_seat %} small{% endif %}">Row<p class="display">{{ seat.row_label }}</p></div>{% endif %}
+      <div class="cell{% if small_seat %} small{% endif %}">Seat<p class="display">{{ seat.seat_number }}</p></div>
+      {% endif %}
+    </div>
+    <img class="qr" src="{{ qr }}" alt="QR code">
+    <div class="holder">
       <p class="code">{{ ticket.ticket_code }}</p>
+      {% if ticket.attendee_name %}<p>{{ ticket.attendee_name }}</p>{% endif %}
     </div>
   </body>
 </html>

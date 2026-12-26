@@ -1,3 +1,4 @@
+import re
 import secrets
 
 from django.db import models
@@ -10,6 +11,13 @@ TICKET_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
 def format_ticket_code(raw: str) -> str:
     return f"{raw[:4]}-{raw[4:8]}-{raw[8:]}"
+
+
+def parse_ticket_code(text: str) -> str:
+    raw = re.sub(r"[\s-]", "", text).upper()
+    if len(raw) != 12 or any(char not in TICKET_CODE_ALPHABET for char in raw):
+        return ""
+    return format_ticket_code(raw)
 
 
 def _generate_ticket_code() -> str:

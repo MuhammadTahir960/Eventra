@@ -5,12 +5,15 @@ import pytest
 from django.utils import timezone
 
 from apps.bookings.factories import BookingFactory
+from apps.categories.factories import CategoryFactory
 from apps.events.factories import EventFactory
+from apps.events.services import cancel_event
 from apps.seating.factories import EventSeatFactory
 from apps.tickets.factories import TicketFactory
 from apps.venues.factories import VenueFactory
-from tests.helpers import door_open_event, race
+from tests.helpers import door_open_event, png_upload, race, sell_ticket
 
+from .. import services
 from ..models import Ticket
 from ..services import (
     CheckInClosedError,
@@ -67,6 +70,7 @@ class TestValidateTicket:
         [
             (5, "approved", "opens on"),
             (-1, "completed", "has ended"),
+            (-3, "approved", "has ended"),
         ],
     )
     def test_the_door_is_closed_too_early_and_after_the_event(
@@ -135,23 +139,88 @@ class TestValidateTicket:
 
 
 class TestRenderTicketPdf:
-    def test_returns_bytes_and_embeds_ticket_code(self, monkeypatch):
-        event = door_open_event()
-        seat = EventSeatFactory(event=event)
-        ticket = TicketFactory(booking=BookingFactory(), event_seat=seat)
-
-        captured_html = {}
+    @pytest.fixture
+    def html(self, monkeypatch):
+        made = {}
 
         class _FakeHTML:
-            def __init__(self, string):
-                captured_html["value"] = string
+            def __init__(self, string, base_url):
+                made["html"] = string
 
             def write_pdf(self):
                 return b"%PDF-fake-bytes"
 
-        monkeypatch.setattr("apps.tickets.services.weasyprint.HTML", _FakeHTML)
+        def render(**event):
+            monkeypatch.setattr("apps.tickets.services.weasyprint.HTML", _FakeHTML)
+            assert render_ticket_pdf(self._ticket(**event)) == b"%PDF-fake-bytes"
+            return made["html"]
 
-        result = render_ticket_pdf(ticket)
+        return render
 
-        assert result == b"%PDF-fake-bytes"
-        assert ticket.ticket_code in captured_html["value"]
+    def _ticket(self, **event):
+        seat = EventSeatFactory(event=door_open_event(**event))
+        return TicketFactory(booking=BookingFactory(), event_seat=seat)
+
+    def test_makes_a_pdf(self):
+        category = CategoryFactory(ticket_picture=png_upload())
+        pdf = render_ticket_pdf(self._ticket(category=category))
+        assert pdf.startswith(b"%PDF")
+
+    def test_shows_the_code_and_the_place_but_no_status(self, html):
+        venue = VenueFactory(name="Harbour Hall", address="12 Quay Street")
+        page = html(venue=venue)
+        ticket = Ticket.objects.get()
+        assert ticket.ticket_code in page
+        assert "Harbour Hall" in page
+        assert f"12 Quay Street, {venue.city}" in page
+        assert ticket.get_status_display() not in page
+
+    def test_text_from_people_is_escaped(self, html):
+        assert "<b>Loud</b>" not in html(title="<b>Loud</b>")
+
+    def test_shows_the_picture_of_the_category(self, html):
+        category = CategoryFactory(ticket_picture=png_upload())
+        assert services._load_picture(category.ticket_picture.name) in html(
+            category=category
+        )
+
+    @pytest.mark.parametrize("has_category", [True, False])
+    def test_without_a_category_picture_shows_the_fallback_not_the_event_photo(
+        self, html, monkeypatch, has_category
+    ):
+        monkeypatch.setattr(services, "_load_picture", lambda name: name)
+        category = CategoryFactory() if has_category else None
+        page = html(category=category, photo=png_upload())
+        assert f'class="picture" src="{services.FALLBACK_PICTURE}"' in page
+
+    def test_a_picture_that_cannot_be_read_still_gives_a_ticket(self, html):
+        page = html(
+            category=CategoryFactory(ticket_picture="ticket_pictures/gone.webp")
+        )
+        assert 'class="picture"' not in page
+        assert Ticket.objects.get().ticket_code in page
+
+    @pytest.mark.parametrize(
+        ("title", "size"),
+        [
+            ("Finals Weekend", "short"),
+            ("An Evening of Qawwali", "medium"),
+            ("Philharmonic Nights", "medium"),
+            ("x " * 30, "long"),
+            ("x " * 50, ""),
+            ("Donaudampfschifffahrt", ""),
+        ],
+    )
+    def test_long_titles_and_words_are_set_smaller(self, title, size):
+        assert services._title_size(title) == size
+
+
+def test_the_door_refuses_a_cancelled_event_before_its_refunds_are_made():
+    event = door_open_event()
+    ticket = sell_ticket(event).tickets.get()
+    cancel_event(event, actor=event.organizer)
+
+    with pytest.raises(TicketNotValidError, match="event was cancelled"):
+        validate_ticket(ticket=ticket)
+    ticket.refresh_from_db()
+    assert ticket.status == Ticket.Status.VALID

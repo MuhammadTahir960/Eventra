@@ -1,3 +1,4 @@
+import smtplib
 from datetime import timedelta
 from unittest.mock import MagicMock
 
@@ -8,6 +9,7 @@ from django.utils import timezone
 from apps.bookings.factories import BookingFactory
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.events.models import Event
+from apps.events.services import postpone_event
 from apps.payments.models import Refund
 from apps.payouts.account_numbers import decrypt, masked
 from apps.payouts.factories import OrganizerPayoutFactory
@@ -250,23 +252,23 @@ class TestSendBookingConfirmationEmail:
         send_booking_confirmation_email(booking)
 
         assert (
-            "Seats: Section B, row 4, seats 11 and 12; Section C, row 1, seat 3"
-            in mail.outbox[0].body
+            "Seats: B, row 4, seats 11 and 12; C, row 1, seat 3" in mail.outbox[0].body
         )
 
-    def test_rows_are_listed_in_the_order_people_count_them(self):
+    def test_sections_and_rows_are_listed_in_the_order_people_count_them(self):
         event = EventFactory(status="approved")
         booking = BookingFactory()
-        for row in ("10", "2"):
+        for section, row in (("S10", "1"), ("S2", "10"), ("S2", "2")):
             seat = EventSeatFactory(
-                event=event, section="B", row_label=row, seat_number=1
+                event=event, section=section, row_label=row, seat_number=1
             )
             TicketFactory(booking=booking, event_seat=seat, status=Ticket.Status.VALID)
 
         send_booking_confirmation_email(booking)
 
         assert (
-            "Section B, row 2, seat 1; Section B, row 10, seat 1" in mail.outbox[0].body
+            "S2, row 2, seat 1; S2, row 10, seat 1; S10, row 1, seat 1"
+            in mail.outbox[0].body
         )
 
     def test_free_booking_says_free_and_how_to_hand_tickets_back(self):
@@ -360,6 +362,7 @@ class TestSendPayoutSettledEmail:
         sent = mail.outbox[0]
         assert sent.to == [event.organizer.email]
         assert sent.subject == f"Your payout for {event.title} has been sent"
+        assert "Sales after refunds: " in sent.body
         assert "(10%, card fees included)" in sent.body
         account = event.organizer.payout_account
         assert f"Paid to: Test Bank {masked(account.account_number)}" in sent.body
@@ -427,6 +430,24 @@ def test_reminder_is_not_repeated_on_the_next_hourly_run():
     )
 
 
+def test_a_postponed_event_is_reminded_again_for_its_new_date():
+    event = _event_starting_in(10)
+    _ticket_for(event)
+    assert send_event_reminders_batch() == 1
+
+    start = event.start_datetime + timedelta(days=7)
+    postpone_event(event, start, start + timedelta(hours=2), actor=event.organizer)
+    assert send_event_reminders_batch() == 0
+
+    Notification.objects.update(created_at=timezone.now() - timedelta(days=7))
+    soon = timezone.now() + timedelta(hours=10)
+    Event.objects.filter(id=event.id).update(
+        start_datetime=soon, end_datetime=soon + timedelta(hours=2)
+    )
+    assert send_event_reminders_batch() == 1
+    assert send_event_reminders_batch() == 0
+
+
 def test_two_tickets_in_one_booking_still_mean_one_email():
     event = _event_starting_in(10)
     booking = BookingFactory(status="confirmed")
@@ -451,13 +472,50 @@ def test_far_future_past_cancelled_and_used_ticket_events_are_skipped():
 def test_a_failed_send_is_retried_on_the_next_run(monkeypatch):
     _ticket_for(_event_starting_in(10))
     monkeypatch.setattr(
-        "apps.notifications.emails.EmailMultiAlternatives.send",
+        "django.core.mail.backends.locmem.EmailBackend.send_messages",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("smtp down")),
     )
     assert send_event_reminders_batch() == 0
 
     monkeypatch.undo()
     assert send_event_reminders_batch() == 1
+
+
+def test_reminders_share_one_connection_and_replace_a_dropped_one(
+    monkeypatch, settings
+):
+    settings.MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {"host": "mail.test"},
+        }
+    }
+    event = _event_starting_in(10)
+    for _ in range(4):
+        _ticket_for(event)
+    connections = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs):
+            self.emails = 0
+            self.closed = False
+            connections.append(self)
+
+        def sendmail(self, *args):
+            if len(connections) == 1 and self.emails == 2:
+                raise smtplib.SMTPServerDisconnected("dropped")
+            self.emails += 1
+
+        def quit(self):
+            self.closed = True
+
+    monkeypatch.setattr(
+        "django.core.mail.backends.smtp.EmailBackend.connection_class", FakeSMTP
+    )
+
+    assert send_event_reminders_batch() == 3
+    assert [smtp.emails for smtp in connections] == [2, 1]
+    assert all(smtp.closed for smtp in connections)
 
 
 def _pending_claim(event, minutes_old):
@@ -517,7 +575,9 @@ def test_reminder_gives_up_after_max_failed_attempts(monkeypatch):
         calls.append(1)
         raise RuntimeError("bad address")
 
-    monkeypatch.setattr("apps.notifications.emails.EmailMultiAlternatives.send", boom)
+    monkeypatch.setattr(
+        "django.core.mail.backends.locmem.EmailBackend.send_messages", boom
+    )
 
     for _ in range(REMINDER_MAX_ATTEMPTS + 3):
         assert send_event_reminders_batch() == 0
