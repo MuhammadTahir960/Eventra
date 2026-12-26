@@ -22,7 +22,7 @@ from tests.helpers import paid_booking, race, standing_event, unpaid_booking
 from ..factories import BookingFactory
 from ..models import Booking
 from ..services import (
-    BOOKING_EXPIRY_MINUTES,
+    BOOKING_EXPIRY,
     BookingExpiredError,
     BookingNotPendingError,
     EventClosedError,
@@ -264,7 +264,7 @@ class TestCheckoutBooking:
         )
         booking = BookingFactory(status=Booking.Status.PENDING)
         Booking.objects.filter(pk=booking.pk).update(
-            created_at=timezone.now() - timedelta(minutes=BOOKING_EXPIRY_MINUTES + 1)
+            created_at=timezone.now() - BOOKING_EXPIRY - timedelta(minutes=1)
         )
         booking.refresh_from_db()
 

@@ -23,9 +23,10 @@ from tests.helpers import (
     standing_event,
 )
 
+from .. import services
 from ..factories import EventSeatFactory
 from ..models import EventSeat
-from ..services import MAX_SEATS_PER_HOLD
+from ..services import MAX_SEATS_PER_HOLD, seats_changed
 from ..views import EventSeatHoldDetailView, EventSeatHoldView, EventSeatListView
 
 pytestmark = pytest.mark.django_db
@@ -153,6 +154,49 @@ class TestGetSeats:
         event.ticket_tiers.update(name="Renamed")
         seats = client.get(f"/events/{event.id}/seats/").json()["seats"]
         assert {s["tier_name"] for s in seats} == {"Renamed"}
+
+    def test_after_a_change_only_the_changed_seats_are_read_again(self, attendee_user):
+        event = EventFactory(status=Event.Status.APPROVED)
+        tier = TicketTierFactory(event=event)
+        first, second, third = (
+            EventSeatFactory(event=event, ticket_tier=tier) for _ in range(3)
+        )
+        client = auth_client(attendee_user)
+        before = client.get(f"/events/{event.id}/seats/").json()
+
+        EventSeat.objects.update(status=EventSeat.Status.BOOKED)
+        seats_changed(event.id, [first.id])
+        seats_changed(event.id, [second.id])
+        after = client.get(f"/events/{event.id}/seats/").json()
+
+        assert [s["id"] for s in after["seats"]] == [s["id"] for s in before["seats"]]
+        assert {s["id"]: s["status"] for s in after["seats"]} == {
+            str(first.id): "booked",
+            str(second.id): "booked",
+            str(third.id): "available",
+        }
+        assert after["layout"] == before["layout"]
+
+    def test_a_seat_sold_while_the_list_is_read_is_read_again(
+        self, attendee_user, monkeypatch
+    ):
+        event = EventFactory(status=Event.Status.APPROVED)
+        seat = EventSeatFactory(event=event)
+        read_seats = services._seat_rows
+
+        def read_then_sell(event, **filters):
+            rows = read_seats(event, **filters)
+            monkeypatch.setattr(services, "_seat_rows", read_seats)
+            EventSeat.objects.update(status=EventSeat.Status.BOOKED)
+            seats_changed(event.id, [seat.id])
+            return rows
+
+        monkeypatch.setattr(services, "_seat_rows", read_then_sell)
+        client = auth_client(attendee_user)
+        client.get(f"/events/{event.id}/seats/")
+
+        seats = client.get(f"/events/{event.id}/seats/").json()["seats"]
+        assert [s["status"] for s in seats] == ["booked"]
 
 
 # ==================================================
@@ -297,7 +341,7 @@ class TestHoldSeats:
         )
         assert response.status_code == status.HTTP_201_CREATED
         assert "hold_id" in response.data
-        assert "expires_at" in response.data
+        assert 290 <= response.data["expires_in"] <= 300
         assert len(response.data["seats"]) == len(seat_ids)
         assert all(s["status"] == "held" for s in response.data["seats"])
 

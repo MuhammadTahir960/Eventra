@@ -1,6 +1,7 @@
 from urllib.parse import parse_qs
 
 from asgiref.sync import sync_to_async
+from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.conf import settings
 from django.http import Http404
@@ -42,13 +43,13 @@ class SeatConsumer(AsyncJsonWebsocketConsumer):
             await self._refuse(CLOSE_RATE_LIMITED)
             return
 
-        user = await sync_to_async(self._get_active_user)(user_id)
+        user = await database_sync_to_async(self._get_active_user)(user_id)
         if user is None:
             await self._refuse(CLOSE_INVALID_TICKET)
             return
 
         event_slug = self.scope["url_route"]["kwargs"]["event_slug"]
-        event = await sync_to_async(self._get_visible_event)(user, event_slug)
+        event = await database_sync_to_async(self._get_visible_event)(user, event_slug)
         if event is None:
             await self._refuse(CLOSE_EVENT_NOT_VISIBLE)
             return
@@ -103,7 +104,7 @@ class SeatConsumer(AsyncJsonWebsocketConsumer):
         return parse_qs(raw_query).get("ticket", [None])[0]
 
     def _get_active_user(self, user_id):
-        return User.objects.filter(pk=user_id, is_active=True).first()
+        return User.objects.find_active(user_id)
 
     def _get_visible_event(self, user, event_slug):
         try:

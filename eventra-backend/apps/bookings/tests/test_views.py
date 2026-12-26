@@ -49,6 +49,26 @@ class TestBookingCreateEndpoint:
         assert first.status_code == 201
         assert second.status_code == 200
         assert first.data["id"] == second.data["id"]
+        assert 290 <= first.data["expires_in"] <= 300
+
+        Booking.objects.update(created_at=timezone.now() - timedelta(minutes=6))
+        url = f"/bookings/{first.data['id']}/"
+        assert client.get(url).data["expires_in"] < 0
+        Booking.objects.update(status=Booking.Status.CONFIRMED)
+        assert client.get(url).data["expires_in"] is None
+
+    def test_the_answer_reads_the_bookings_tickets_once(self):
+        booking = unpaid_booking("15.00")
+
+        with CaptureQueriesContext(connection) as queries:
+            response = auth_client(booking.user).post(
+                "/bookings/",
+                {"hold_id": str(booking.source_hold_group_id)},
+                format="json",
+            )
+
+        assert response.data["total_amount"] == "15.00"
+        assert sum('FROM "tickets_ticket"' in q["sql"] for q in queries) == 1
 
     def test_unknown_hold_id_returns_404(self):
         client = auth_client(UserFactory())
@@ -229,7 +249,9 @@ class TestBookingCheckoutEndpoint:
         response = client.post(f"/bookings/{booking.id}/checkout/")
 
         assert response.status_code == 502
-        assert "could not connect to Stripe" not in str(response.data)
+        assert response.data == {
+            "detail": "Unable to reach the payment provider. Please try again."
+        }
 
 
 class TestBookingCancelEndpoint:
@@ -249,7 +271,7 @@ class TestBookingCancelEndpoint:
     def test_owner_gets_a_full_refund_for_a_postponed_event(self, monkeypatch):
         monkeypatch.setattr(
             "apps.payments.services.stripe.Refund.create",
-            MagicMock(return_value=MagicMock(id="re_test")),
+            MagicMock(return_value=MagicMock(id="re_test", status="succeeded")),
         )
         booking = self._booking()
 
