@@ -1,14 +1,16 @@
-import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { useConfirm } from '@/lib/use-dialog-open'
 import { Button } from '@/components/ui/button'
-import { errorMessage } from '@/lib/api-client'
 import { useCancelBooking } from '../api'
 import { isFree, type Order } from '../orders'
 
 export function CancelBookingButton({ order }: { order: Order }) {
-  const [open, setOpen] = useState(false)
   const request = useCancelBooking()
+  const { dialog, close } = useConfirm(
+    request,
+    'The refund could not be requested.',
+  )
   const free = isFree(order)
   const which =
     order.tickets.length === 1
@@ -17,11 +19,7 @@ export function CancelBookingButton({ order }: { order: Order }) {
 
   return (
     <ConfirmDialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) request.reset()
-      }}
+      {...dialog}
       trigger={
         <Button variant="ghost" className="h-11 underline underline-offset-4">
           {free ? 'Can’t go? Return tickets' : 'Request a refund'}
@@ -35,11 +33,10 @@ export function CancelBookingButton({ order }: { order: Order }) {
       }
       confirmLabel={free ? 'Return my tickets' : 'Refund my tickets'}
       destructive
-      pending={request.isPending}
       onConfirm={() =>
         request.mutate(order.booking, {
           onSuccess: () => {
-            setOpen(false)
+            close()
             if (free) toast.success('Tickets returned')
             else
               toast.success('Refund on its way', {
@@ -47,10 +44,6 @@ export function CancelBookingButton({ order }: { order: Order }) {
               })
           },
         })
-      }
-      error={
-        request.isError &&
-        errorMessage(request.error, 'The refund could not be requested.')
       }
     />
   )
