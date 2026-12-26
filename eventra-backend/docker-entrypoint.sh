@@ -20,7 +20,9 @@ while True:
             sys.exit(1)
         time.sleep(1)
 "
+flock /app/staticfiles sh -ec "
 python manage.py migrate --noinput
 python manage.py collectstatic --noinput
+"
 
 exec "$@"

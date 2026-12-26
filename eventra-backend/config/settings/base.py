@@ -82,6 +82,12 @@ ASGI_APPLICATION = "config.asgi.application"
 
 
 DATABASES = {"default": env.db("DATABASE_URL")}
+DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
+    "min_size": 0,
+    "max_size": 20,
+    "timeout": 10,
+}
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -131,6 +137,7 @@ MAILERS = {
             "username": env("EMAIL_HOST_USER", default=""),
             "password": env("EMAIL_HOST_PASSWORD", default=""),
             "use_tls": env.bool("EMAIL_USE_TLS", default=True),
+            "timeout": 10,
         },
     },
 }
@@ -157,6 +164,15 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_ACKS_LATE = True
 CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_TASK_ROUTES = {
+    "apps.payments.tasks.*": {"priority": 9},
+    "apps.notifications.tasks.send_event_*": {"priority": 9},
+    "apps.notifications.tasks.send_refund_email": {"priority": 9},
+}
+CELERY_BROKER_TRANSPORT_OPTIONS = {"queue_order_strategy": "priority"}
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_TASK_SOFT_TIME_LIMIT = 5 * 60
+CELERY_TASK_TIME_LIMIT = 6 * 60
 
 CELERY_BEAT_SCHEDULE = {
     "complete-past-events": {
@@ -173,6 +189,10 @@ CELERY_BEAT_SCHEDULE = {
     },
     "sweep-unrefunded-cancelled-events": {
         "task": "apps.payments.tasks.sweep_unrefunded_cancelled_events",
+        "schedule": 300.0,
+    },
+    "requeue-stuck-payouts": {
+        "task": "apps.payouts.tasks.requeue_stuck_payouts",
         "schedule": 300.0,
     },
     "send-event-reminders": {
@@ -192,6 +212,8 @@ CACHES = {
         "KEY_PREFIX": "eventra",
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CONNECTION_POOL_CLASS": "redis.BlockingConnectionPool",
+            "CONNECTION_POOL_KWARGS": {"max_connections": 50, "timeout": 10},
         },
     }
 }

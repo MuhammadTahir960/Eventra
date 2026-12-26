@@ -2,6 +2,7 @@ import base64
 from email.utils import parseaddr
 from urllib.parse import urlparse
 
+from botocore.config import Config
 from django.core.exceptions import ImproperlyConfigured
 
 from .base import *
@@ -41,6 +42,11 @@ if not TURNSTILE_SECRET_KEY or TURNSTILE_SECRET_KEY.startswith(
     ("1x0000", "2x0000", "3x0000")
 ):
     raise ImproperlyConfigured("TURNSTILE_SECRET_KEY must be a real key in production.")
+
+if STRIPE_WEBHOOK_SECRET in ("", "whsec_replace_me"):
+    raise ImproperlyConfigured(
+        "STRIPE_WEBHOOK_SECRET must be the webhook's own secret in production."
+    )
 
 _frontend_url = urlparse(FRONTEND_URL)
 if _frontend_url.scheme != "https" or not _frontend_url.hostname:
@@ -138,7 +144,13 @@ AWS_S3_REGION_NAME = "auto"
 AWS_DEFAULT_ACL = None
 AWS_QUERYSTRING_AUTH = False
 AWS_S3_FILE_OVERWRITE = False
-AWS_S3_ADDRESSING_STYLE = "path"
+AWS_S3_OBJECT_PARAMETERS = {"CacheControl": "public, max-age=31536000, immutable"}
+AWS_S3_CLIENT_CONFIG = Config(
+    s3={"addressing_style": "path"},
+    connect_timeout=5,
+    read_timeout=5,
+    retries={"total_max_attempts": 2},
+)
 
 STORAGES = {
     "default": {"BACKEND": "storages.backends.s3boto3.S3Boto3Storage"},
