@@ -4,6 +4,7 @@ from apps.common.serializers import (
     AllowedTextMixin,
     IntegrityErrorHandlingMixin,
     RejectUnknownFieldsMixin,
+    current_value,
     ensure_unique,
 )
 
@@ -26,13 +27,13 @@ class CategorySerializer(
         read_only_fields = ["id", "slug"]
 
     def validate(self, attrs):
-        name = attrs.get("name", getattr(self.instance, "name", None))
+        name = current_value(self, attrs, "name")
         if name:
             ensure_unique(
                 self,
                 Category.all_objects.filter(same_name(name)),
                 "name",
-                "A category with this name or slug already exists.",
+                self.integrity_error_message,
                 "A category with this name or slug already exists (inactive). "
                 "Please restore the existing category.",
             )

@@ -3,9 +3,9 @@ from django.contrib.admin.sites import AdminSite
 
 from apps.events.factories import EventFactory
 
-from ..admin import VenueAdmin
+from ..admin import VenueAdmin, VenueRequestAdmin
 from ..factories import VenueFactory
-from ..models import Venue
+from ..models import Venue, VenueRequest
 
 pytestmark = pytest.mark.django_db
 
@@ -46,6 +46,15 @@ def test_django_admin_keeps_the_zone_in_the_country_and_freezes_both_with_events
     assert "time_zone" in admin.get_form(request)(data=place).errors
 
     venue = VenueFactory()
-    assert admin.get_readonly_fields(request, venue) == ()
+    assert admin.get_readonly_fields(request, venue) == ("is_active",)
     EventFactory(venue=venue, is_active=False)
-    assert admin.get_readonly_fields(request, venue) == ("country", "time_zone")
+    assert admin.get_readonly_fields(request, venue) == (
+        "is_active",
+        "country",
+        "time_zone",
+    )
+
+
+def test_a_venue_requests_status_is_read_only_in_django_admin(rf):
+    admin = VenueRequestAdmin(VenueRequest, AdminSite())
+    assert "status" in admin.get_readonly_fields(rf.get("/"))

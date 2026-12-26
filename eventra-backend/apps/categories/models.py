@@ -1,6 +1,7 @@
 from django.db import models
 from django.utils.text import slugify
 
+from apps.common.fields import ShrunkImageField
 from apps.common.models import SoftDeleteModel
 
 
@@ -23,8 +24,13 @@ class Category(SoftDeleteModel):
         TICKET = "ticket", "Ticket"
 
     name = models.CharField(max_length=100)
-    slug = models.SlugField(max_length=100, blank=True)
+    slug = models.SlugField(max_length=100, blank=True, db_index=False)
     icon = models.CharField(max_length=20, choices=Icon.choices, default=Icon.TICKET)
+    ticket_picture = ShrunkImageField(
+        upload_to="ticket_pictures/",
+        blank=True,
+        help_text="Behind the text on this category's tickets. Upright, 1114 × 1600 px.",
+    )
     sort_order = models.PositiveIntegerField(default=0)
     admin_only = models.BooleanField(default=False)
 

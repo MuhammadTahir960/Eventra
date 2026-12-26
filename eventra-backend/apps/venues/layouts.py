@@ -82,7 +82,7 @@ def _element(element) -> None:
     if not isinstance(element, dict):
         raise ValidationError("Each element must be an object.")
     kind, name = element.get("kind"), element.get("name")
-    if kind not in _BASE_KEYS:
+    if not isinstance(kind, str) or kind not in _BASE_KEYS:
         raise ValidationError(f"Unknown element kind: {str(kind)[:20]}.")
     if not isinstance(name, str) or not 1 <= len(name) <= 50:
         raise ValidationError("Every element needs a name of 1 to 50 characters.")
@@ -97,7 +97,7 @@ def _element(element) -> None:
         _fail(where, "id must be 1 to 24 letters, digits, - or _")
 
     shape = element.get("shape") if kind == "rows" else None
-    if (kind, shape) not in LAYOUT_GEOMETRY:
+    if not isinstance(shape, str | None) or (kind, shape) not in LAYOUT_GEOMETRY:
         _fail(where, "shape must be arc, grid or fill")
     geometry = LAYOUT_GEOMETRY[(kind, shape)]
     allowed = _BASE_KEYS[kind] | _OPTIONAL_KEYS.get(kind, set()) | geometry
@@ -125,7 +125,8 @@ def _element(element) -> None:
         _points(where, element["points"])
     else:
         _points(where, element["points"])
-        if element["style"] not in LAYOUT_DECOR_STYLES:
+        style = element["style"]
+        if not isinstance(style, str) or style not in LAYOUT_DECOR_STYLES:
             _fail(where, "style must be stage, pitch or other")
         if not isinstance(element.get("label", True), bool):
             _fail(where, "label must be true or false")
