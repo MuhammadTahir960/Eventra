@@ -99,11 +99,8 @@ class ActiveUserTokenObtainPairSerializer(
 
         if user is None:
             User().set_password(password)
-            raise AuthenticationFailed(
-                "No active account found with the given credentials"
-            )
 
-        if not user.check_password(password):
+        if user is None or not user.check_password(password):
             raise AuthenticationFailed(
                 "No active account found with the given credentials"
             )

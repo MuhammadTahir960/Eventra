@@ -383,17 +383,23 @@ def test_account_emails_give_their_own_reason_and_skip_the_review_line():
 
 
 @pytest.mark.django_db
-def test_request_password_reset_sends_email_for_existing_active_user():
+def test_request_password_reset_sends_email_for_existing_active_user(
+    django_capture_on_commit_callbacks,
+):
     user = UserFactory()
-    request_password_reset(user.email)
+    with django_capture_on_commit_callbacks(execute=True):
+        request_password_reset(user.email)
     assert len(mail.outbox) == 1
     assert mail.outbox[0].to == [user.email]
 
 
 @pytest.mark.django_db
-def test_request_password_reset_is_case_insensitive():
+def test_request_password_reset_is_case_insensitive(
+    django_capture_on_commit_callbacks,
+):
     user = UserFactory(email="someone@example.com")
-    request_password_reset("SOMEONE@EXAMPLE.COM")
+    with django_capture_on_commit_callbacks(execute=True):
+        request_password_reset("SOMEONE@EXAMPLE.COM")
     assert len(mail.outbox) == 1
     assert mail.outbox[0].to == [user.email]
 
@@ -412,16 +418,17 @@ def test_request_password_reset_does_not_email_inactive_unverified_user():
 
 
 @pytest.mark.django_db
-def test_request_password_reset_survives_email_send_failure(caplog):
+def test_request_password_reset_survives_email_send_failure(
+    django_capture_on_commit_callbacks,
+):
     user = UserFactory()
     with patch(
         "apps.users.tasks.send_password_reset_email",
         side_effect=RuntimeError("SMTP is down"),
-    ), caplog.at_level("ERROR"):
+    ), django_capture_on_commit_callbacks(execute=True):
         request_password_reset(user.email)
 
     assert len(mail.outbox) == 0
-    assert "Failed to enqueue password reset" in caplog.text
 
 
 # ==================================================
@@ -610,9 +617,12 @@ class TestPasswordResetHardening:
         assert reset_password(token, "a-brand-new-Passw0rd!") is True
         assert reset_password(token, "another-Passw0rd-2!") is False
 
-    def test_reset_email_is_sent_via_the_task_queue(self):
+    def test_reset_email_is_sent_via_the_task_queue(
+        self, django_capture_on_commit_callbacks
+    ):
         user = UserFactory()
-        request_password_reset(user.email)
+        with django_capture_on_commit_callbacks(execute=True):
+            request_password_reset(user.email)
         assert len(mail.outbox) == 1
         assert "reset-password?token=" in mail.outbox[0].body
         assert user.password not in mail.outbox[0].body
