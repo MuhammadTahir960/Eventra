@@ -19,7 +19,16 @@ class EventAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
         "is_active",
     )
     list_filter = ("status", "event_type", "is_active")
-    readonly_fields = ("layout_snapshot",)
+    readonly_fields = (
+        "is_active",
+        "layout_snapshot",
+        "status",
+        "start_datetime",
+        "end_datetime",
+        "postponed_from",
+        "completed_at",
+        "completed_in_review",
+    )
     search_fields = ("title", "slug")
     list_select_related = ("organizer", "venue", "category")
 

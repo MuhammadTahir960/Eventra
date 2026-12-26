@@ -2,7 +2,6 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework import generics, permissions, status, views, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotAuthenticated, PermissionDenied
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
@@ -23,6 +22,7 @@ from apps.payments.tasks import refund_event_bookings_task, retry_event_refunds_
 
 from .constants import EVENT_RELATED
 from .filters import EventFilterSet
+from .locks import lock_event
 from .models import Event, TicketTier
 from .serializers import (
     EventSerializer,
@@ -32,7 +32,6 @@ from .serializers import (
     TicketTierSerializer,
 )
 from .services import (
-    InvalidEventEndError,
     approve_event,
     cancel_event,
     ensure_can_restore_event,
@@ -42,7 +41,6 @@ from .services import (
     ensure_tiers_open,
     event_locations,
     extend_event_end,
-    lock_event,
     postpone_event,
     reject_event,
     visible_events_for_ticket_holder,
@@ -113,7 +111,9 @@ class EventViewSet(
             return [permissions.AllowAny()]
         if self.action == "create":
             return [permissions.IsAuthenticated(), (IsOrganizer | IsAdmin)()]
-        if self.action in ("update", "partial_update"):
+        if self.action in ("update", "partial_update") or (
+            self.action == "ticket_tiers" and self.request.method == "POST"
+        ):
             return [permissions.IsAuthenticated(), IsEventOwnerStrict()]
         if self.action in (
             "destroy",
@@ -193,6 +193,7 @@ class EventViewSet(
             event,
             serializer.validated_data["start_datetime"],
             serializer.validated_data["end_datetime"],
+            actor=request.user,
         )
         return Response(self.get_serializer(event).data, status=status.HTTP_201_CREATED)
 
@@ -202,13 +203,9 @@ class EventViewSet(
         serializer = RunningLateSerializer(data=request.data, context={"event": event})
         serializer.is_valid(raise_exception=True)
 
-        try:
-            extend_event_end(event, serializer.validated_data["end_datetime"])
-        except InvalidEventEndError as exc:
-            return Response(
-                {"end_datetime": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST
-            )
-
+        extend_event_end(
+            event, serializer.validated_data["end_datetime"], actor=request.user
+        )
         return Response(self.get_serializer(event).data)
 
     @action(
@@ -224,10 +221,6 @@ class EventViewSet(
             tiers = event.ticket_tiers.all()
             return Response(TicketTierSerializer(tiers, many=True).data)
 
-        if not (request.user and request.user.is_authenticated):
-            raise NotAuthenticated()
-        if not IsEventOwnerStrict().has_object_permission(request, self, event):
-            raise PermissionDenied("Only the event's owner may add ticket tiers.")
         serializer = TicketTierSerializer(
             data=request.data, context={"event": event, "request": request}
         )

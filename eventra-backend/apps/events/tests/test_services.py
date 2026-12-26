@@ -6,12 +6,13 @@ from zoneinfo import ZoneInfo
 import pytest
 from django.db import IntegrityError
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
-from apps.categories.factories import CategoryFactory
+from apps.audit.models import AuditEntry
 from apps.common.constants import Roles
 from apps.payouts.factories import OrganizerPayoutFactory
 from apps.users.factories import UserFactory
-from tests.helpers import confirmed_booking_with_ticket, paid_booking, sell_ticket
+from tests.helpers import paid_booking, sell_ticket, with_a_seat
 
 from ..constants import MAX_EVENT_LENGTH_DAYS, RUNNING_LATE_OPENS_HOURS
 from ..factories import EventFactory, TicketTierFactory
@@ -22,6 +23,7 @@ from ..services import (
     EventNotCancellableError,
     EventNotDeletableError,
     EventNotPostponableError,
+    EventStartPassedError,
     InvalidEventEndError,
     approve_event,
     cancel_event,
@@ -29,7 +31,6 @@ from ..services import (
     ensure_can_restore_event,
     ensure_event_deletable,
     extend_event_end,
-    find_blocking_upcoming_event,
     postpone_event,
     reject_event,
     resolve_create_status,
@@ -66,7 +67,7 @@ def test_ensure_event_deletable_blocks_non_terminal_statuses(status):
 @pytest.mark.parametrize("price, deletable", [("0.00", True), ("10.00", False)])
 def test_a_completed_event_waits_for_its_payout_only_if_it_took_money(price, deletable):
     event = EventFactory(status=Event.Status.COMPLETED)
-    confirmed_booking_with_ticket(event, Decimal(price))
+    sell_ticket(event, Decimal(price))
     if deletable:
         ensure_event_deletable(event)
     else:
@@ -160,47 +161,6 @@ def test_ensure_can_restore_event_blocks_active_slug_collision():
 
     with pytest.raises(DuplicateEventSlugError):
         ensure_can_restore_event(inactive)
-
-
-# ==================================================
-# find_blocking_upcoming_event
-# ==================================================
-
-
-def test_find_blocking_upcoming_event_true_for_upcoming_approved_event():
-    category = CategoryFactory()
-    EventFactory(
-        category=category,
-        status=Event.Status.APPROVED,
-        start_datetime=timezone.now() + timedelta(days=1),
-    )
-    assert find_blocking_upcoming_event(category_id=category.id) is True
-    assert find_blocking_upcoming_event(category_id=CategoryFactory().id) is False
-
-
-@pytest.mark.parametrize(
-    "status",
-    [Event.Status.PENDING_APPROVAL, Event.Status.REJECTED, Event.Status.CANCELLED],
-)
-def test_find_blocking_upcoming_event_false_for_non_blocking_statuses(status):
-    category = CategoryFactory()
-    EventFactory(
-        category=category,
-        status=status,
-        start_datetime=timezone.now() + timedelta(days=1),
-    )
-    assert find_blocking_upcoming_event(category_id=category.id) is False
-
-
-def test_find_blocking_upcoming_event_false_for_past_event():
-    category = CategoryFactory()
-    EventFactory(
-        category=category,
-        status=Event.Status.COMPLETED,
-        start_datetime=timezone.now() - timedelta(days=10),
-        end_datetime=timezone.now() - timedelta(days=9),
-    )
-    assert find_blocking_upcoming_event(category_id=category.id) is False
 
 
 # ---- complete_past_events ----
@@ -413,7 +373,7 @@ def _running(**kwargs):
 def test_running_late_moves_the_end_without_review():
     event = _running(status=Event.Status.APPROVED)
     new_end = event.end_datetime + timedelta(hours=2)
-    extend_event_end(event, new_end)
+    extend_event_end(event, new_end, actor=event.organizer)
     event.refresh_from_db()
     assert event.end_datetime == new_end
     assert event.status == Event.Status.APPROVED
@@ -426,7 +386,7 @@ def test_running_late_moves_the_end_without_review():
 def test_running_late_rejects_earlier_or_too_far(shift):
     event = _running(status=Event.Status.APPROVED)
     with pytest.raises(InvalidEventEndError):
-        extend_event_end(event, event.end_datetime + shift)
+        extend_event_end(event, event.end_datetime + shift, actor=event.organizer)
 
 
 @pytest.mark.parametrize(
@@ -435,7 +395,9 @@ def test_running_late_rejects_earlier_or_too_far(shift):
 def test_running_late_refused_for_finished_events(status):
     event = _running(status=status)
     with pytest.raises(EventEndNotExtendableError):
-        extend_event_end(event, event.end_datetime + timedelta(hours=1))
+        extend_event_end(
+            event, event.end_datetime + timedelta(hours=1), actor=event.organizer
+        )
 
 
 def test_running_late_emails_holders_only_when_the_day_changes(
@@ -456,11 +418,11 @@ def test_running_late_emails_holders_only_when_the_day_changes(
     booking = sell_ticket(event)
 
     with django_capture_on_commit_callbacks(execute=True):
-        extend_event_end(event, midnight - timedelta(minutes=30))
+        extend_event_end(event, midnight - timedelta(minutes=30), actor=event.organizer)
     task.delay.assert_not_called()
 
     with django_capture_on_commit_callbacks(execute=True):
-        extend_event_end(event, midnight + timedelta(hours=3))
+        extend_event_end(event, midnight + timedelta(hours=3), actor=event.organizer)
     task.delay.assert_called_once_with(str(event.id), str(booking.user_id))
 
 
@@ -472,7 +434,9 @@ def test_running_late_is_closed_until_a_day_before_the_start():
         end_datetime=start + timedelta(hours=2),
     )
     with pytest.raises(EventEndNotExtendableError, match="opens"):
-        extend_event_end(event, event.end_datetime + timedelta(hours=1))
+        extend_event_end(
+            event, event.end_datetime + timedelta(hours=1), actor=event.organizer
+        )
     event.refresh_from_db()
     assert event.end_datetime == start + timedelta(hours=2)
 
@@ -484,9 +448,9 @@ def test_a_long_festival_can_run_late_up_to_the_length_limit():
         start_datetime=now + timedelta(hours=1),
         end_datetime=now + timedelta(days=10),
     )
-    extend_event_end(event, now + timedelta(days=10, hours=2))
+    extend_event_end(event, now + timedelta(days=10, hours=2), actor=event.organizer)
     with pytest.raises(InvalidEventEndError, match="14 days"):
-        extend_event_end(event, now + timedelta(days=15))
+        extend_event_end(event, now + timedelta(days=15), actor=event.organizer)
 
 
 def test_postponing_keeps_the_original_date_and_emails_ticket_holders(
@@ -503,9 +467,13 @@ def test_postponing_keeps_the_original_date_and_emails_ticket_holders(
             event,
             first_start + timedelta(days=7),
             first_start + timedelta(days=7, hours=2),
+            actor=UserFactory(),
         )
     postpone_event(
-        event, first_start + timedelta(days=9), first_start + timedelta(days=9, hours=2)
+        event,
+        first_start + timedelta(days=9),
+        first_start + timedelta(days=9, hours=2),
+        actor=UserFactory(),
     )
 
     event.refresh_from_db()
@@ -518,7 +486,12 @@ def test_postponing_only_moves_an_upcoming_event_later():
     event = EventFactory(status=Event.Status.APPROVED)
     start = event.start_datetime
     with pytest.raises(EventNotPostponableError, match="just been moved"):
-        postpone_event(event, start - timedelta(hours=1), start + timedelta(hours=1))
+        postpone_event(
+            event,
+            start - timedelta(hours=1),
+            start + timedelta(hours=1),
+            actor=UserFactory(),
+        )
     with pytest.raises(EventNotPostponableError, match="started"):
         postpone_event(
             EventFactory(
@@ -528,17 +501,19 @@ def test_postponing_only_moves_an_upcoming_event_later():
             ),
             start + timedelta(days=1),
             start + timedelta(days=1, hours=2),
+            actor=UserFactory(),
         )
     with pytest.raises(EventNotPostponableError, match="on sale or in review"):
         postpone_event(
             EventFactory(status=Event.Status.CANCELLED),
             start + timedelta(days=1),
             start + timedelta(days=1, hours=2),
+            actor=UserFactory(),
         )
 
 
 def test_approving_a_price_drop_refunds_the_difference(monkeypatch):
-    create = MagicMock(return_value=MagicMock(id="re_test"))
+    create = MagicMock(return_value=MagicMock(id="re_test", status="succeeded"))
     monkeypatch.setattr("apps.payments.services.stripe.Refund.create", create)
     event = EventFactory(status=Event.Status.PENDING_APPROVAL)
     tier = TicketTierFactory(event=event, price="50.00")
@@ -549,3 +524,61 @@ def test_approving_a_price_drop_refunds_the_difference(monkeypatch):
     approve_event(event, actor=event.organizer)
 
     assert booking.refunds.get().items.get().amount == 15
+
+
+# ==================================================
+# Events that are over, or have just moved
+# ==================================================
+
+
+def _hours_ago(start, end):
+    now = timezone.now()
+    return {
+        "start_datetime": now - timedelta(hours=start),
+        "end_datetime": now - timedelta(hours=end),
+    }
+
+
+@pytest.mark.parametrize("status", [Event.Status.APPROVED, Event.Status.REJECTED])
+def test_only_an_admin_cancels_an_ended_event_that_has_buyers(status):
+    event = EventFactory(status=status, **_hours_ago(4, 1))
+    sell_ticket(event)
+
+    with pytest.raises(EventNotCancellableError, match="Only an admin"):
+        cancel_event(event, actor=event.organizer)
+    assert (
+        cancel_event(event, actor=UserFactory(), allow_completed=True).status
+        == Event.Status.CANCELLED
+    )
+
+
+def test_an_organizer_can_still_cancel_an_ended_event_nobody_bought():
+    event = EventFactory(status=Event.Status.REJECTED, **_hours_ago(4, 1))
+    assert cancel_event(event, actor=event.organizer).status == Event.Status.CANCELLED
+
+
+def test_an_event_whose_start_has_passed_is_approved_only_for_its_buyers():
+    event = EventFactory(status=Event.Status.PENDING_APPROVAL, **_hours_ago(2, -1))
+    with_a_seat(event)
+    with pytest.raises(EventStartPassedError):
+        approve_event(event, actor=UserFactory())
+
+    sell_ticket(event)
+    assert approve_event(event, actor=UserFactory()).status == Event.Status.APPROVED
+
+
+def test_moving_an_event_is_in_the_audit_log():
+    actor = UserFactory()
+    event = EventFactory(status=Event.Status.APPROVED)
+    first, moved = event.start_datetime, event.start_datetime + timedelta(days=7)
+    postpone_event(event, moved, moved + timedelta(hours=2), actor=actor)
+
+    entry = AuditEntry.objects.get(action=AuditEntry.Action.POSTPONED_EVENT)
+    assert (entry.actor, entry.target_id) == (actor, event.pk)
+    assert parse_datetime(entry.details["old"]) - first < timedelta(seconds=1)
+    assert entry.details["time_zone"] == event.time_zone
+
+    late = EventFactory(status=Event.Status.APPROVED, **_hours_ago(1, -1))
+    extend_event_end(late, late.end_datetime + timedelta(hours=1), actor=actor)
+    entry = AuditEntry.objects.get(action=AuditEntry.Action.EXTENDED_EVENT)
+    assert (entry.actor, entry.target_id) == (actor, late.pk)
