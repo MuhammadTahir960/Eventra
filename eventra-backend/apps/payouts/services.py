@@ -1,11 +1,10 @@
 import logging
+from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
 
 from django.core import signing
 from django.db import IntegrityError, models, transaction
-from django.db.models import OuterRef, Subquery
-from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from apps.audit.models import AuditEntry
@@ -13,25 +12,34 @@ from apps.audit.services import record
 from apps.bookings.models import Booking
 from apps.common.constants import ZERO, Roles
 from apps.common.exceptions import ConflictError
+from apps.common.queries import subtotal
+from apps.events.locks import has_payout, lock_event
 from apps.events.models import Event, TicketTier
-from apps.payments.constants import UNFINISHED_REFUND_STATUSES
-from apps.payments.models import Refund, RefundItem
+from apps.payments.models import RefundItem
 from apps.payments.services import (
     event_failed_refunds,
     refunded_so_far,
     round_money,
+    unfinished_refunds,
 )
 from apps.seating.models import EventSeat
-from apps.tickets.models import Ticket
+from apps.tickets.models import Ticket, parse_ticket_code
 from apps.users.models import full_name_of
 
 from . import account_numbers
+from .constants import (
+    PAYEE_RELATED,
+    PAYOUT_STUCK_AFTER_MINUTES,
+    PAYOUT_WAIT_HOURS,
+    PLATFORM_FEE_PERCENTAGE,
+    SALES_RELATED,
+)
 from .models import OrganizerPayout, PayoutAccount
 
-PLATFORM_FEE_PERCENTAGE = Decimal("0.10")
-PAYOUT_WAIT_HOURS = 24
-
 logger = logging.getLogger(__name__)
+
+SEAT_EVENT = "event_seat__event"
+TICKET_EVENT = "ticket__event_seat__event"
 
 
 class PayoutNotSettleableError(ConflictError):
@@ -54,9 +62,6 @@ class AccountNumberTakenError(Exception):
         super().__init__(
             "This account number is already in use. Get a new one and try again."
         )
-
-
-PAYEE_RELATED = ("organizer__payout_account", "payee_partner__payout_account")
 
 
 def encrypted_number(number_token) -> bytes:
@@ -89,7 +94,7 @@ def create_payout_account(*, number_token, organizer=None, partner=None, **field
 def _payee(event):
     if event.payee_partner_id:
         return event.payee_partner
-    return None if event.organizer.role == Roles.ADMIN else event.organizer
+    return None if event.listed_by_admin else event.organizer
 
 
 def event_payout_account(event) -> PayoutAccount | None:
@@ -116,9 +121,11 @@ def compute_payout_amounts(event: Event) -> tuple[Decimal, Decimal, Decimal]:
 
 
 def split_gross_revenue(gross_revenue: Decimal) -> tuple[Decimal, Decimal, Decimal]:
-    platform_fee = round_money(gross_revenue * PLATFORM_FEE_PERCENTAGE)
-    net_amount = gross_revenue - platform_fee
-    return gross_revenue, platform_fee, net_amount
+    payout = OrganizerPayout(
+        gross_revenue=gross_revenue,
+        platform_fee=round_money(gross_revenue * PLATFORM_FEE_PERCENTAGE),
+    )
+    return gross_revenue, payout.platform_fee, payout.net_amount
 
 
 def event_payout(event: Event) -> OrganizerPayout | None:
@@ -130,6 +137,16 @@ def event_payout(event: Event) -> OrganizerPayout | None:
 
 def eventra_keeps_all(event: Event) -> bool:
     return _payee(event) is None
+
+
+def event_fee_and_share(event: Event) -> tuple[Decimal, Decimal]:
+    payout = event_payout(event)
+    if payout is not None:
+        return payout.platform_fee, payout.net_amount
+    if eventra_keeps_all(event):
+        return event.kept_amount, ZERO
+    _, fee, share = split_gross_revenue(event.kept_amount)
+    return fee, share
 
 
 def payout_window_open(event: Event, now) -> bool:
@@ -149,55 +166,41 @@ def payout_state(event: Event, now) -> str:
     return "ready" if payout_window_open(event, now) else "waiting"
 
 
-def _subtotal(queryset, path: str, aggregate, empty):
-    return Coalesce(
-        Subquery(
-            queryset.filter(**{path: OuterRef("pk")})
-            .order_by()
-            .values(path)
-            .annotate(total=aggregate)
-            .values("total")
-        ),
-        empty,
+def _kept_sums():
+    return (
+        (Ticket.objects.kept(), SEAT_EVENT, models.Sum("price"), ZERO),
+        (_partial_refund_lines(), TICKET_EVENT, models.Sum("amount"), ZERO),
     )
 
 
 def _kept_amount():
-    return _subtotal(
-        Ticket.objects.kept(),
-        "event_seat__event",
-        models.Sum("price"),
-        models.Value(ZERO),
-    ) - _subtotal(
-        _partial_refund_lines(),
-        "ticket__event_seat__event",
-        models.Sum("amount"),
-        models.Value(ZERO),
-    )
+    kept, given_back = (subtotal(*figure) for figure in _kept_sums())
+    return kept - given_back
+
+
+def _sales_sums():
+    paid = Ticket.objects.paid()
+    refunds = RefundItem.objects.all()
+    return {
+        "gross": (paid, SEAT_EVENT, models.Sum("price"), ZERO),
+        "sold": (paid, SEAT_EVENT, models.Count("id"), 0),
+        "refunded": (refunds, TICKET_EVENT, models.Sum("amount"), ZERO),
+    }
 
 
 def with_sales(events: models.QuerySet) -> models.QuerySet:
     count = models.Value(0, output_field=models.IntegerField())
-    paid = Ticket.objects.paid()
     kept = Ticket.objects.kept()
-    seat_event = "event_seat__event"
     return events.annotate(
-        gross=_subtotal(paid, seat_event, models.Sum("price"), models.Value(ZERO)),
-        sold=_subtotal(paid, seat_event, models.Count("id"), count),
-        kept=_subtotal(kept, seat_event, models.Count("id"), count),
-        attended=_subtotal(
+        **{name: subtotal(*figure) for name, figure in _sales_sums().items()},
+        kept=subtotal(kept, SEAT_EVENT, models.Count("id"), count),
+        attended=subtotal(
             kept.filter(status=Ticket.Status.USED),
-            seat_event,
+            SEAT_EVENT,
             models.Count("id"),
             count,
         ),
-        refunded=_subtotal(
-            RefundItem.objects.all(),
-            "ticket__event_seat__event",
-            models.Sum("amount"),
-            models.Value(ZERO),
-        ),
-        capacity=_subtotal(
+        capacity=subtotal(
             EventSeat.objects.exclude(status=EventSeat.Status.CLOSED),
             "event",
             models.Count("id"),
@@ -207,6 +210,23 @@ def with_sales(events: models.QuerySet) -> models.QuerySet:
     )
 
 
+def load_event_money(events: models.QuerySet) -> list[Event]:
+    def by_event(rows, path, aggregate, empty):
+        rows = rows.filter(**{f"{path}__in": events}).order_by()
+        return defaultdict(
+            lambda: empty, rows.values_list(path).annotate(total=aggregate)
+        )
+
+    figures = {name: by_event(*figure) for name, figure in _sales_sums().items()}
+    kept, given_back = (by_event(*figure) for figure in _kept_sums())
+    loaded = list(events)
+    for event in loaded:
+        for name, totals in figures.items():
+            setattr(event, name, totals[event.pk])
+        event.kept_amount = kept[event.pk] - given_back[event.pk]
+    return loaded
+
+
 def get_event_sales(event: Event) -> dict:
     count = models.Value(0, output_field=models.IntegerField())
     paid = Ticket.objects.paid()
@@ -214,14 +234,15 @@ def get_event_sales(event: Event) -> dict:
     tiers = list(
         TicketTier.objects.filter(event=event)
         .annotate(
-            capacity=_subtotal(
+            capacity=subtotal(
                 EventSeat.objects.exclude(status=EventSeat.Status.CLOSED),
                 "ticket_tier",
                 models.Count("id"),
                 count,
             ),
-            sold=_subtotal(paid, seat_tier, models.Count("id"), count),
-            gross_revenue=_subtotal(
+            sold=subtotal(paid, seat_tier, models.Count("id"), count),
+            kept=subtotal(Ticket.objects.kept(), seat_tier, models.Count("id"), count),
+            gross_revenue=subtotal(
                 paid, seat_tier, models.Sum("price"), models.Value(ZERO)
             ),
         )
@@ -229,11 +250,10 @@ def get_event_sales(event: Event) -> dict:
     )
     event = (
         with_sales(Event.all_objects.filter(pk=event.pk))
-        .select_related("venue", "organizer", "payee_partner", "payout")
+        .select_related(*SALES_RELATED)
         .get()
     )
-    payout = event_payout(event)
-    share = payout.net_amount if payout else split_gross_revenue(event.kept_amount)[2]
+    _, share = event_fee_and_share(event)
     return {
         "currency": event.currency,
         "capacity": event.capacity,
@@ -262,7 +282,8 @@ def event_tickets(event: Event) -> models.QuerySet:
 
 def search_tickets(tickets: models.QuerySet, search: str) -> models.QuerySet:
     return tickets.annotate(buyer_name=full_name_of("booking__user")).filter(
-        models.Q(buyer_name__icontains=search) | models.Q(ticket_code__iexact=search)
+        models.Q(buyer_name__icontains=search)
+        | models.Q(ticket_code=parse_ticket_code(search))
     )
 
 
@@ -339,8 +360,6 @@ def _start_settling(payout: OrganizerPayout) -> None:
 
 
 def pay_out_event(event: Event, *, actor) -> OrganizerPayout:
-    from apps.events.services import has_payout, lock_event
-
     with transaction.atomic():
         lock_event(event)
         if event.status != Event.Status.COMPLETED:
@@ -351,14 +370,11 @@ def pay_out_event(event: Event, *, actor) -> OrganizerPayout:
             raise PayoutNotAvailableError(
                 "No tickets were sold, so there is nothing to pay out."
             )
-        if Refund.objects.filter(
-            items__ticket__event_seat__event=event,
-            status__in=UNFINISHED_REFUND_STATUSES,
-        ).exists():
+        if unfinished_refunds([event]).exists():
             raise PayoutNotAvailableError(
                 "Refunds for this event are still being processed."
             )
-        if timezone.now() < payout_available_at(event):
+        if not payout_window_open(event, timezone.now()):
             raise PayoutNotAvailableError("This payout isn't available yet.")
         if payee_account(event) is None:
             raise PayoutNotAvailableError(
@@ -416,6 +432,18 @@ def settle_payout(payout_id) -> None:
             transaction.on_commit(
                 lambda: _enqueue_payout_settled_notification(payout.id), robust=True
             )
+
+
+def requeue_stuck_payouts() -> int:
+    stale = timezone.now() - timedelta(minutes=PAYOUT_STUCK_AFTER_MINUTES)
+    ids = list(
+        OrganizerPayout.objects.filter(
+            status=OrganizerPayout.Status.PROCESSING, updated_at__lt=stale
+        ).values_list("id", flat=True)
+    )
+    for payout_id in ids:
+        _enqueue_settle_payout(payout_id)
+    return len(ids)
 
 
 def _enqueue_payout_settled_notification(payout_id) -> None:

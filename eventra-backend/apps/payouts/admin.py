@@ -1,7 +1,8 @@
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.core import signing
 from django.db import transaction
+from django.shortcuts import redirect
 
 from apps.common.admin import ReadOnlyRecordsMixin
 from apps.common.constants import Roles
@@ -13,9 +14,10 @@ from .services import (
     AccountNumberTakenError,
     InvalidAccountNumberError,
     create_payout_account,
-    encrypted_number,
     ensure_account_number_free,
 )
+
+ACCOUNT_FIELDS = ("number_token", "method", "provider", "holder_name")
 
 
 @admin.register(OrganizerPayout)
@@ -33,6 +35,28 @@ class OrganizerPayoutAdmin(ReadOnlyRecordsMixin, admin.ModelAdmin):
     search_fields = ("event__title",)
     readonly_fields = ("created_at", "updated_at")
     ordering = ("-created_at",)
+
+
+class PayoutAccountHolderMixin:
+    add_form = None
+
+    def get_readonly_fields(self, request, obj=None):
+        return self.readonly_fields if obj else ()
+
+    def get_form(self, request, obj=None, **kwargs):
+        if obj is None:
+            kwargs["form"] = self.add_form
+        return super().get_form(request, obj, **kwargs)
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def changeform_view(self, request, *args, **kwargs):
+        try:
+            return super().changeform_view(request, *args, **kwargs)
+        except AccountNumberTakenError as exc:
+            self.message_user(request, str(exc), messages.ERROR)
+            return redirect(request.path)
 
 
 class IssuedNumberForm(forms.Form):
@@ -77,7 +101,8 @@ class NewPartnerForm(IssuedNumberForm, forms.ModelForm):
 
 
 @admin.register(Partner)
-class PartnerAdmin(admin.ModelAdmin):
+class PartnerAdmin(PayoutAccountHolderMixin, admin.ModelAdmin):
+    add_form = NewPartnerForm
     list_display = ("name", "is_active", "created_at")
     list_filter = ("is_active",)
     search_fields = ("name",)
@@ -96,14 +121,6 @@ class PartnerAdmin(admin.ModelAdmin):
             "number_token",
         )
 
-    def get_readonly_fields(self, request, obj=None):
-        return self.readonly_fields if obj else ()
-
-    def get_form(self, request, obj=None, **kwargs):
-        if obj is None:
-            kwargs["form"] = NewPartnerForm
-        return super().get_form(request, obj, **kwargs)
-
     def save_model(self, request, obj, form, change):
         if change:
             return super().save_model(request, obj, form, change)
@@ -111,10 +128,7 @@ class PartnerAdmin(admin.ModelAdmin):
             super().save_model(request, obj, form, change)
             create_payout_account(
                 partner=obj,
-                **{
-                    field: form.cleaned_data[field]
-                    for field in ("number_token", "method", "provider", "holder_name")
-                },
+                **{field: form.cleaned_data[field] for field in ACCOUNT_FIELDS},
             )
 
     @admin.display(description="Payout details")
@@ -127,9 +141,6 @@ class PartnerAdmin(admin.ModelAdmin):
             f"{account.holder_name}, {account_numbers.masked(account.account_number)}"
             " (edit the provider and holder under Payout accounts)"
         )
-
-    def has_delete_permission(self, request, obj=None):
-        return False
 
 
 class NewPayoutAccountForm(IssuedNumberForm, forms.ModelForm):
@@ -146,15 +157,13 @@ class NewPayoutAccountForm(IssuedNumberForm, forms.ModelForm):
 
 
 @admin.register(PayoutAccount)
-class PayoutAccountAdmin(admin.ModelAdmin):
+class PayoutAccountAdmin(PayoutAccountHolderMixin, admin.ModelAdmin):
+    add_form = NewPayoutAccountForm
     list_display = ("holder_name", "organizer", "partner", "method", "masked_number")
     list_select_related = ("organizer", "partner")
     list_filter = ("method",)
     search_fields = ("holder_name", "provider", "partner__name", "organizer__email")
     readonly_fields = ("organizer", "partner", "method", "masked_number")
-
-    def get_readonly_fields(self, request, obj=None):
-        return self.readonly_fields if obj else ()
 
     def get_fields(self, request, obj=None):
         if obj:
@@ -168,18 +177,14 @@ class PayoutAccountAdmin(admin.ModelAdmin):
             "number_token",
         )
 
-    def get_form(self, request, obj=None, **kwargs):
-        if obj is None:
-            kwargs["form"] = NewPayoutAccountForm
-        return super().get_form(request, obj, **kwargs)
-
     def save_model(self, request, obj, form, change):
-        if not change:
-            obj.account_number = encrypted_number(form.cleaned_data["number_token"])
-        super().save_model(request, obj, form, change)
-
-    def has_delete_permission(self, request, obj=None):
-        return False  # accounts are locked
+        if change:
+            return super().save_model(request, obj, form, change)
+        create_payout_account(
+            id=obj.pk,
+            organizer=obj.organizer,
+            **{field: form.cleaned_data[field] for field in ACCOUNT_FIELDS},
+        )
 
     @admin.display(description="Account number")
     def masked_number(self, obj):

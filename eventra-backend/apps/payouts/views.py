@@ -6,6 +6,7 @@ from apps.common.permissions import IsAdmin, IsOrganizer, IsOwnerOrAdmin
 from apps.events.models import Event
 
 from . import account_numbers
+from .constants import PAYEE_RELATED
 from .filters import AwaitingPayoutFilterSet, SoldTicketFilterSet
 from .models import OrganizerPayout, Partner
 from .serializers import (
@@ -16,7 +17,6 @@ from .serializers import (
     TicketSaleSerializer,
 )
 from .services import (
-    PAYEE_RELATED,
     awaiting_payout,
     event_tickets,
     get_event_sales,

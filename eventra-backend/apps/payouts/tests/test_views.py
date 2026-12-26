@@ -19,7 +19,7 @@ from apps.seating.factories import EventSeatFactory
 from apps.seating.models import EventSeat
 from apps.tickets.factories import TicketFactory
 from apps.users.factories import UserFactory
-from tests.helpers import auth_client, confirmed_booking_with_ticket, paid_booking
+from tests.helpers import auth_client, paid_booking, sell_ticket
 
 from .. import account_numbers
 from ..factories import OrganizerPayoutFactory, PartnerFactory
@@ -56,7 +56,7 @@ class TestEventSalesView:
     def test_owning_organizer_sees_sales(self):
         organizer = UserFactory(role=Roles.ORGANIZER)
         event = EventFactory(organizer=organizer, status=Event.Status.COMPLETED)
-        confirmed_booking_with_ticket(event, Decimal("40.00"))
+        sell_ticket(event, "40.00")
 
         response = auth_client(organizer).get(f"/events/{event.id}/sales/")
 
@@ -69,7 +69,7 @@ class TestEventSalesView:
     def test_refunded_ticket_is_reflected_over_http(self):
         organizer = UserFactory(role=Roles.ORGANIZER)
         event = EventFactory(organizer=organizer, status=Event.Status.COMPLETED)
-        booking = confirmed_booking_with_ticket(event, Decimal("60.00"))
+        booking = sell_ticket(event, "60.00")
         booking.status = Booking.Status.REFUNDED
         booking.save(update_fields=["status"])
 
@@ -98,7 +98,7 @@ class TestEventSalesView:
         event = EventFactory(
             organizer=organizer, status=Event.Status.COMPLETED, is_active=False
         )
-        confirmed_booking_with_ticket(event, Decimal("20.00"))
+        sell_ticket(event, "20.00")
 
         response = auth_client(organizer).get(f"/events/{event.id}/sales/")
 
@@ -300,7 +300,7 @@ def _completed_with_sale(organizer=None, hours_ago=25):
         completed_at=timezone.now() - timedelta(hours=hours_ago),
         **kwargs,
     )
-    confirmed_booking_with_ticket(event, Decimal("50.00"))
+    sell_ticket(event, "50.00")
     return event
 
 
@@ -362,6 +362,7 @@ class TestAwaitingPayoutLists:
         assert response.status_code == status.HTTP_200_OK
         assert [row["event_id"] for row in response.data["results"]] == [str(own.id)]
         assert response.data["results"][0]["payout_available_at"]
+        assert response.data["results"][0]["time_zone"] == own.time_zone
 
     def test_attendee_cannot_see_the_upcoming_list(self, attendee_user):
         response = auth_client(attendee_user).get("/organizer/payouts/upcoming/")

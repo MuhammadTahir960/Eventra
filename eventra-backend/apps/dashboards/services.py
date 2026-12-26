@@ -5,9 +5,7 @@ from decimal import Decimal
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.db.models import (
     Count,
-    Exists,
     Max,
-    OuterRef,
     Q,
     QuerySet,
     Sum,
@@ -20,14 +18,17 @@ from apps.bookings.models import Booking
 from apps.common.constants import ZERO, Roles
 from apps.events.constants import SCHEDULABLE_STATUSES
 from apps.events.models import Event
-from apps.events.services import event_locations, pending_events
+from apps.events.services import event_locations, pending_events, with_sale_facts
 from apps.payments.models import Refund
 from apps.payments.services import exhausted_refunds
+from apps.payouts.constants import SALES_RELATED
 from apps.payouts.models import OrganizerPayout
 from apps.payouts.services import (
     awaiting_payout,
+    event_fee_and_share,
     event_payout,
     eventra_keeps_all,
+    load_event_money,
     payout_state,
     split_gross_revenue,
     with_payout_window,
@@ -55,34 +56,20 @@ def money(value: Decimal) -> str:
 
 def event_money(event: Event, now) -> dict:
     state = payout_state(event, now)
-    kept = event.kept_amount
-    payout = event_payout(event)
-    if payout is not None:
-        settled = state == OrganizerPayout.Status.SETTLED
-        return {
-            "fee": payout.platform_fee,
-            "share": payout.net_amount,
-            "fee_final": True,
-            "bucket": "paid_out" if settled else "ready",
-        }
-    if state == "eventra":
-        return {
-            "fee": kept,
-            "share": ZERO,
-            "fee_final": event.status == Event.Status.COMPLETED,
-            "bucket": None,
-        }
-    _, fee, share = split_gross_revenue(kept)
-    return {
-        "fee": fee,
-        "share": share,
-        "fee_final": False,
-        "bucket": "ready" if state == "ready" else "held",
-    }
+    fee, share = event_fee_and_share(event)
+    if event_payout(event) is not None:
+        fee_final = True
+        bucket = "paid_out" if state == OrganizerPayout.Status.SETTLED else "ready"
+    elif state == "eventra":
+        fee_final = event.status == Event.Status.COMPLETED
+        bucket = None
+    else:
+        fee_final = False
+        bucket = "ready" if state == "ready" else "held"
+    return {"fee": fee, "share": share, "fee_final": fee_final, "bucket": bucket}
 
 
 def money_by_currency(events: QuerySet, *, eventra_cut: bool) -> list[dict]:
-    sold = Ticket.objects.paid().filter(event_seat__event=OuterRef("pk"))
     rows = defaultdict(
         lambda: {
             "gross": ZERO,
@@ -97,10 +84,10 @@ def money_by_currency(events: QuerySet, *, eventra_cut: bool) -> list[dict]:
         }
     )
     now = timezone.now()
-    events = with_sales(events.filter(Exists(sold))).select_related(
-        "venue", "organizer", "payee_partner", "payout"
-    )
-    for event in events:
+    events = events.select_related(*SALES_RELATED)
+    for event in load_event_money(events):
+        if not event.sold:
+            continue
         row = rows[event.currency]
         state = event_money(event, now)
         row["gross"] += event.gross
@@ -174,9 +161,11 @@ def _event_brief(event) -> dict:
 
 def upcoming_events(events: QuerySet) -> list[dict]:
     upcoming = (
-        with_sales(
-            events.filter(
-                status__in=SCHEDULABLE_STATUSES, start_datetime__gt=timezone.now()
+        with_sale_facts(
+            with_sales(
+                events.filter(
+                    status__in=SCHEDULABLE_STATUSES, start_datetime__gt=timezone.now()
+                )
             )
         )
         .select_related("venue", "payee_partner", "league")
@@ -190,7 +179,7 @@ def upcoming_events(events: QuerySet) -> list[dict]:
             "door_opens_at": door_opens_at(event),
             "league": event.league.name if event.league_id else "",
             "payee": event.payee_partner.name if event.payee_partner_id else "",
-            "is_free": event.sold > 0 and event.gross == 0,
+            "is_free": event.highest_price == 0,
         }
         for event in upcoming
     ]
@@ -234,7 +223,7 @@ def payee_name(event: Event) -> str:
 def completed_events(events: QuerySet) -> QuerySet:
     return (
         with_sales(events.filter(status=Event.Status.COMPLETED))
-        .select_related("venue", "organizer", "payee_partner", "payout")
+        .select_related(*SALES_RELATED)
         .order_by("-completed_at", "-id")
     )
 
