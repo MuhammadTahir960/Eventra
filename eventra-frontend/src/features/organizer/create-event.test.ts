@@ -195,6 +195,15 @@ describe('validateDraft', () => {
     expect(over.title).toBe('Use 100 characters or fewer.')
   })
 
+  it('refuses characters in the title that the backend refuses', () => {
+    const { title } = validateDraft(
+      makeDraft({ title: 'Jazz 🎷' }),
+      [],
+      undefined,
+    )
+    expect(title).toMatch(/basic punctuation/)
+  })
+
   it('refuses a photo over 5 MB', () => {
     const photo = new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.jpg')
     expect(

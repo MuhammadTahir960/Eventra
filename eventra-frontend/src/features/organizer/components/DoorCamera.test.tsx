@@ -1,13 +1,15 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import jsQR from 'jsqr'
 import { DoorCamera } from './DoorCamera'
 
-vi.mock('jsqr', () => ({ default: vi.fn(() => ({ data: 'K7QM-4XPD-9TRB' })) }))
+vi.mock('jsqr', () => ({ default: vi.fn() }))
+const CODE = { data: 'K7QM-4XPD-9TRB' } as ReturnType<typeof jsQR>
 
 const stop = vi.fn()
 
 beforeEach(() => {
+  vi.mocked(jsQR).mockReturnValue(CODE)
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
@@ -29,13 +31,14 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.mocked(jsQR).mockClear()
 })
 
 describe('DoorCamera', () => {
   it('sends a code held up to the lens once, and frees the camera when stopped', async () => {
-    const onCode = vi.fn()
+    const onCode = vi.fn(() => true)
     render(<DoorCamera onCode={onCode} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Scan with camera' }))
@@ -47,6 +50,32 @@ describe('DoorCamera', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Stop camera' }))
     expect(stop).toHaveBeenCalled()
+  })
+
+  it('sends a ticket again only after it has left the view', async () => {
+    vi.useFakeTimers()
+    const onCode = vi.fn(() => true)
+    render(<DoorCamera onCode={onCode} autoStart />)
+    // The scanner loads in real time, so the clock moves only after its first read
+    await vi.waitFor(() => expect(onCode).toHaveBeenCalledTimes(1))
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    expect(onCode).toHaveBeenCalledTimes(1)
+
+    vi.mocked(jsQR).mockReturnValue(null)
+    await act(() => vi.advanceTimersByTimeAsync(4000))
+    vi.mocked(jsQR).mockReturnValue(CODE)
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    expect(onCode).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers a code again while the page is too busy to take it', async () => {
+    vi.useFakeTimers()
+    const onCode = vi.fn(() => true).mockReturnValueOnce(false)
+    render(<DoorCamera onCode={onCode} autoStart />)
+    // The scanner loads in real time, so the clock moves only after its first read
+    await vi.waitFor(() => expect(onCode).toHaveBeenCalledTimes(1))
+    await act(() => vi.advanceTimersByTimeAsync(2000))
+    expect(onCode).toHaveBeenCalledTimes(2)
   })
 
   it('says how to carry on when the camera is refused', async () => {

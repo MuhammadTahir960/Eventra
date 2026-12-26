@@ -3,6 +3,9 @@ export const PRICE_PATTERN = /^\d{1,10}(\.\d{1,2})?$/
 // Most tickets one account can buy for an event (the organizer picks)
 export const MAX_TICKETS_PER_BUYER = 50
 export const DEFAULT_TICKETS_PER_BUYER = 10
+// A note to or from an organizer, and an event's description
+export const MAX_NOTE_LENGTH = 2000
+export const MAX_DESCRIPTION_LENGTH = 5000
 export const MAX_LENGTH_DAYS = 14
 export const MAX_LEAD_DAYS = 730
 // Organizers list at least this long ahead so an admin can review in time
@@ -50,7 +53,8 @@ export const DETAILS_STEP_FIELDS = new Set([
   'away_team',
 ])
 
-// One ticket held up to the lens is read many times a second; it's sent once
+// One ticket held up to the lens is read many times a second; it's sent once,
+// and again only after it has been out of view this long
 export const CAMERA_REPEAT_MS = 3000
 
 // Frames are scaled down before decoding: plenty for a QR code, far less work
