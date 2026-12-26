@@ -7,7 +7,7 @@ export function AccountShell() {
   return (
     <>
       <OfflineBanner />
-      <main id="main" className="min-h-dvh">
+      <main id="main" className="min-h-(--app-height)">
         <Outlet />
       </main>
     </>

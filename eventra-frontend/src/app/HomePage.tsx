@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
 import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadingBlock } from '@/components/LoadingBlock'
 import { LoadError } from '@/components/LoadError'
 import {
   ReceiptPaper,
@@ -9,7 +10,7 @@ import {
 } from '@/components/ReceiptPaper'
 import { ButtonLink } from '@/components/ui/button-link'
 import { useAuth } from '@/features/auth/auth-store'
-import { categoryLink } from '@/features/catalog/category-link'
+import { categoryLink, openCategories } from '@/features/catalog/category-link'
 import { CategoryIcon } from '@/features/catalog/CategoryIcon'
 import { useCategories } from '@/features/catalog/hooks'
 import type { Category } from '@/features/catalog/types'
@@ -23,7 +24,8 @@ import { DEFAULT_FILTERS } from '@/features/events/constants'
 import { useEvents, useEventLink } from '@/features/events/hooks'
 import { eventPhoto } from '@/features/events/photo'
 import type { EventItem } from '@/features/events/types'
-import { formatDateTime } from '@/lib/format'
+import { EVENTRA_FEE_PERCENT, ORGANIZER_SHARE_PERCENT } from '@/lib/constants'
+import { formatDateTime, formatMoney } from '@/lib/format'
 import { scrollProgress } from '@/lib/scroll-progress'
 import { usePageTitle } from '@/lib/use-page-title'
 import { cn } from '@/lib/utils'
@@ -43,6 +45,11 @@ const SECTION_TITLE = 'font-display text-[clamp(2.25rem,4vw,3rem)] leading-none'
 const PROMISE = ['Be', 'there.', 'Remember', 'it.']
 // The last two are the serif turn
 const PROMISE_TURN = 2
+
+// The example payout, in dollars
+const EXAMPLE_SALES = 3000
+const exampleCut = (percent: number) =>
+  formatMoney((EXAMPLE_SALES * percent) / 100, 'usd')
 
 const REASONS = [
   {
@@ -123,13 +130,13 @@ function LeadEvent({ event }: { event: EventItem }) {
   const link = useEventLink(event.id)
   return (
     <div ref={wipe} className="col-span-2 row-span-2">
-      <article className="group relative flex h-full min-h-[400px] overflow-hidden rounded-[32px] [clip-path:inset(calc((1-var(--p,1))*70%)_0_0_0_round_32px)] md:min-h-[640px]">
+      <article className="group relative flex h-full min-h-[400px] overflow-hidden rounded-4xl [clip-path:inset(calc((1-var(--p,1))*70%)_0_0_0_round_32px)] md:min-h-[640px]">
         <EventMedia
           event={event}
           eager
           className="absolute inset-0 size-full scale-[calc(1+(1-var(--p,1))*0.35)] rounded-none"
         />
-        <div className="relative m-3 mt-auto flex w-full flex-col gap-1.5 rounded-[18px] border border-white/55 bg-sand/80 p-4 backdrop-blur-lg md:m-5 md:mt-auto md:rounded-3xl md:p-5">
+        <div className="relative m-3 mt-auto flex w-full flex-col gap-1.5 rounded-card-sm border border-white/55 bg-sand/80 p-4 backdrop-blur-lg md:m-5 md:mt-auto md:rounded-3xl md:p-5">
           <time
             dateTime={event.start_datetime}
             className="tabular text-sm font-semibold"
@@ -147,7 +154,7 @@ function LeadEvent({ event }: { event: EventItem }) {
             </Link>
           </h3>
           {event.venue && (
-            <p className="text-[15px]">
+            <p className="text-body">
               {event.venue.name}, {event.venue.city}
             </p>
           )}
@@ -164,9 +171,7 @@ export function HomePage() {
   const matches = useEvents({ ...DEFAULT_FILTERS, type: 'sports_match' })
   const categories = useCategories()
   // Matches, the admins' category, have their own section and page
-  const browsable = (categories.data?.list ?? []).filter(
-    (category) => !category.admin_only,
-  )
+  const browsable = openCategories(categories.data?.list)
 
   // The API pages them soonest first. No "featured" flag in the API: lead with
   // the soonest event that shows a photo, falling back to the soonest of all
@@ -242,10 +247,9 @@ export function HomePage() {
               </>
             ) : (
               <>
-                <div
-                  role="status"
-                  aria-label="Loading events"
-                  className="col-span-2 row-span-2 min-h-[400px] animate-pulse rounded-[32px] bg-muted md:min-h-[640px]"
+                <LoadingBlock
+                  label="Loading events"
+                  className="col-span-2 row-span-2 min-h-[400px] rounded-4xl md:min-h-[640px]"
                 />
                 {Array.from({ length: 4 }, (_, index) => (
                   <EventCardSkeleton key={index} />
@@ -311,7 +315,7 @@ export function HomePage() {
         >
           {REASONS.map((reason) => (
             <li key={reason.title} className="border-t-2 border-ink pt-5">
-              <h3 className="text-[22px] leading-tight font-semibold">
+              <h3 className="text-title leading-tight font-semibold">
                 {reason.title}
               </h3>
               <p className="mt-2.5">{reason.body}</p>
@@ -325,11 +329,11 @@ export function HomePage() {
           aria-labelledby="organizers"
           className={cn(WRAP, 'pt-4 pb-16 md:py-7')}
         >
-          <div className="ink-panel grid items-center gap-10 rounded-[28px] px-6 py-10 md:grid-cols-[1.2fr_1fr] md:gap-18 md:rounded-[36px] md:px-16 md:py-11">
+          <div className="ink-panel grid items-center gap-10 rounded-card-lg px-6 py-10 md:grid-cols-[1.2fr_1fr] md:gap-18 md:rounded-[36px] md:px-16 md:py-11">
             <div className="flex flex-col items-start gap-5">
               {/* The header and footer link here: the margin shows the whole block */}
               <h2 id="organizers" className={cn(SECTION_TITLE, 'scroll-mt-28')}>
-                10% of ticket revenue.{' '}
+                {EVENTRA_FEE_PERCENT}% of ticket revenue.{' '}
                 <span className="font-turn">Nothing else.</span>
               </h2>
               <p className="max-w-[32em]">
@@ -345,13 +349,16 @@ export function HomePage() {
               <ReceiptPaper className="px-5 py-12 text-sm md:px-8 md:pt-20 md:pb-24">
                 <p className="text-center font-semibold">Example payout</p>
                 <ReceiptRule className="my-6" />
-                <ReceiptRow label="Ticket sales" value="$3,000.00" />
-                <ReceiptRow label="Eventra’s fee, 10%" value="−$300.00" />
+                <ReceiptRow label="Ticket sales" value={exampleCut(100)} />
+                <ReceiptRow
+                  label={`Eventra’s fee, ${EVENTRA_FEE_PERCENT}%`}
+                  value={`−${exampleCut(EVENTRA_FEE_PERCENT)}`}
+                />
                 <ReceiptRule className="my-6" />
                 <p className="flex items-baseline justify-between gap-4 font-semibold">
                   You receive
                   <span className="font-display text-[34px] leading-none text-flame-text md:text-[44px]">
-                    $2,700.00
+                    {exampleCut(ORGANIZER_SHARE_PERCENT)}
                   </span>
                 </p>
               </ReceiptPaper>
