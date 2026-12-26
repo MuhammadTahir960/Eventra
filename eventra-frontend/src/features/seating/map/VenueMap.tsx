@@ -506,7 +506,8 @@ export default function VenueMap(props: Props) {
       refresh.current = null
       m.off('zoomend', fitLabels)
       m.off('click')
-      void import('./geoman').then(({ stopDrawing }) => stopDrawing(m))
+      if (editor)
+        void import('./geoman').then(({ stopDrawing }) => stopDrawing(m))
       for (const layer of added) layer.remove()
     }
     // Colours are read through `latest`; the effect below redraws them
@@ -553,7 +554,7 @@ export default function VenueMap(props: Props) {
         <p
           role="status"
           style={{ marginTop: props.inset?.top }}
-          className="pointer-events-none absolute top-3 left-3 z-[500] m-0 rounded-full bg-card px-3 py-1.5 text-[13px] font-semibold shadow-(--card-shadow)"
+          className="pointer-events-none absolute top-3 left-3 z-[500] m-0 rounded-full bg-card px-3 py-1.5 text-caption font-semibold shadow-(--card-shadow)"
         >
           {hover}
         </p>
