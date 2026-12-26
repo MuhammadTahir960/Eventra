@@ -1,10 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
+import { sessionUser } from '@/test/render-page'
 import { authApi } from './api'
 import { authStore } from './auth-store'
-import { refreshTokens } from './session'
+import { refreshTokens, retryRestore } from './session'
 
-vi.mock('./api', () => ({ authApi: { refresh: vi.fn() } }))
+vi.mock('./api', () => ({
+  authApi: { refresh: vi.fn(), me: vi.fn() },
+}))
 
 describe('refreshTokens', () => {
   beforeEach(() => authStore.clear())
@@ -50,5 +53,85 @@ describe('refreshTokens', () => {
       refreshToken: null,
       expired: true,
     })
+  })
+})
+
+describe('restoring a session', () => {
+  beforeEach(() => {
+    authStore.clear()
+    authStore.setTokens('old-access', 'old-refresh')
+    vi.mocked(authApi.refresh).mockResolvedValue({
+      access: 'new-access',
+      refresh: 'new-refresh',
+    } as never)
+  })
+
+  it('keeps the session while the server is unreachable, then restores it', async () => {
+    vi.mocked(authApi.refresh).mockRejectedValueOnce(new ApiError(503, 'Down'))
+    await retryRestore()
+    expect(authStore.getState()).toMatchObject({
+      status: 'unreachable',
+      refreshToken: 'old-refresh',
+    })
+
+    vi.mocked(authApi.me).mockRejectedValueOnce(new ApiError(0, 'Offline'))
+    await retryRestore()
+    expect(authStore.getState()).toMatchObject({
+      status: 'unreachable',
+      refreshToken: 'new-refresh',
+    })
+
+    vi.mocked(authApi.me).mockResolvedValueOnce(sessionUser())
+    await retryRestore()
+    expect(authStore.getState()).toMatchObject({
+      status: 'ready',
+      user: { id: 'u1' },
+    })
+  })
+
+  it('signs out when the server refuses the session', async () => {
+    vi.mocked(authApi.refresh).mockRejectedValueOnce(new ApiError(401, 'Old'))
+    await retryRestore()
+    expect(authStore.getState()).toMatchObject({
+      status: 'ready',
+      refreshToken: null,
+      expired: true,
+    })
+  })
+})
+
+describe('a duplicated tab', () => {
+  // The copy, as this tab hears it
+  const copy = new BroadcastChannel('eventra-session')
+  afterAll(() => copy.close())
+  const renewed = { access: 'new-access', refresh: 'new-refresh' }
+
+  beforeEach(() => {
+    authStore.clear()
+    authStore.setTokens('old-access', 'old-refresh')
+  })
+
+  it('is handed the new pair when this tab renews the shared token', async () => {
+    vi.mocked(authApi.refresh).mockResolvedValue(renewed as never)
+    const heard = new Promise((resolve) => {
+      copy.onmessage = ({ data }) => resolve(data)
+    })
+    await refreshTokens()
+    expect(await heard).toEqual({ used: 'old-refresh', ...renewed })
+  })
+
+  it('hands this tab the new pair, but never another session’s', async () => {
+    copy.postMessage({ used: 'someone-else', access: 'x', refresh: 'x' })
+    copy.postMessage({ used: 'old-refresh', ...renewed })
+    await vi.waitFor(() =>
+      expect(authStore.getState()).toMatchObject({
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+      }),
+    )
+    authStore.clear()
+    copy.postMessage({ used: 'new-refresh', access: 'y', refresh: 'y' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(authStore.getState().refreshToken).toBeNull()
   })
 })

@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '@/lib/api-client'
 import { authStore, type SessionUser } from '../auth-store'
+import { renderPage } from '@/test/render-page'
 import { ProfilePage } from './ProfilePage'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
@@ -30,11 +30,7 @@ describe('ProfilePage', () => {
   it('shows edits on the pass at once and saves the gender', async () => {
     authStore.setUser(user)
     vi.mocked(apiFetch).mockResolvedValue({ ...user, gender: 'other' })
-    render(
-      <MemoryRouter>
-        <ProfilePage />
-      </MemoryRouter>,
-    )
+    renderPage(<ProfilePage />)
     const save = screen.getByRole('button', { name: 'Save changes' })
     expect(save).toBeDisabled()
 
@@ -63,11 +59,7 @@ describe('ProfilePage', () => {
         }),
       )
       .mockResolvedValueOnce({ access: 'new-access', refresh: 'new-refresh' })
-    render(
-      <MemoryRouter>
-        <ProfilePage />
-      </MemoryRouter>,
-    )
+    renderPage(<ProfilePage />)
     expect(screen.getByText('Member since 2026')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
     fireEvent.change(screen.getByLabelText('Current password'), {

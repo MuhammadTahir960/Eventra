@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Navigate, useSearchParams } from 'react-router-dom'
+import { toast } from 'sonner'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
@@ -52,6 +53,7 @@ export function ResetPasswordPage() {
       await authApi.confirmPasswordReset(token ?? '', password)
       // The backend signs the account out everywhere after a reset
       authStore.clear()
+      toast.success('Password updated')
       setDone(true)
     } catch (caught) {
       const strength = firstFieldErrors(caught).new_password
@@ -88,16 +90,7 @@ export function ResetPasswordPage() {
     )
   }
 
-  if (done) {
-    return (
-      <AuthLayout title="Password" turn="updated.">
-        <Notice tone="success">Sign in with your new password.</Notice>
-        <ButtonLink variant="primary" size="lg" className="w-full" to="/login">
-          Sign in
-        </ButtonLink>
-      </AuthLayout>
-    )
-  }
+  if (done) return <Navigate to="/login" replace />
 
   return (
     <AuthLayout title="Choose a new" turn="password.">

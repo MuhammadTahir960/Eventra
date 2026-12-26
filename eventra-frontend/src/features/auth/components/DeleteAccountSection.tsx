@@ -1,3 +1,4 @@
+import { useMutation } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -5,69 +6,46 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
-import {
-  ApiError,
-  apiFetch,
-  errorMessage,
-  firstFieldErrors,
-} from '@/lib/api-client'
+import { ApiError, apiFetch, firstFieldErrors } from '@/lib/api-client'
+import { useConfirm } from '@/lib/use-dialog-open'
 import { authStore } from '../auth-store'
 
 // Wipes the user's personal details; payment records stay. The server refuses
 // (409, with reasons) while tickets, events or money are still in flight.
 export function DeleteAccountSection() {
   const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
   const [password, setPassword] = useState('')
-  const [pending, setPending] = useState(false)
-  const [passwordError, setPasswordError] = useState<string>()
-  const [blocked, setBlocked] = useState<string[]>([])
-  const [error, setError] = useState<string>()
-
-  function clearMessages() {
-    setPasswordError(undefined)
-    setBlocked([])
-    setError(undefined)
-  }
-
-  async function confirm() {
-    clearMessages()
-    if (!password) {
-      setPasswordError('Enter your password.')
-      return
-    }
-    setPending(true)
-    try {
-      await apiFetch('/auth/me/deletion/', {
-        method: 'POST',
-        body: { password },
-      })
+  const [missing, setMissing] = useState(false)
+  const request = useMutation({
+    mutationFn: () =>
+      apiFetch('/auth/me/deletion/', { method: 'POST', body: { password } }),
+    onSuccess: () => {
       // The server has already signed this account out everywhere
       authStore.clear()
       toast.success('Your account has been deleted')
       // Signing out makes this page's guard head for /login; going home on the
       // next tick overrides it (navigating first loses the race to the guard)
       setTimeout(() => void navigate('/', { replace: true }), 0)
-    } catch (caught) {
-      const fromServer = firstFieldErrors(caught).password
-      if (caught instanceof ApiError && caught.status === 409)
-        setBlocked(caught.fieldErrors.reasons ?? [caught.message])
-      else if (fromServer) setPasswordError(fromServer)
-      else setError(errorMessage(caught, 'Your account could not be deleted.'))
-    } finally {
-      setPending(false)
-    }
-  }
+    },
+  })
+  const { dialog } = useConfirm(request, 'Your account could not be deleted.')
+  const { error } = request
+  const blocked =
+    error instanceof ApiError && error.status === 409
+      ? (error.fieldErrors.reasons ?? [error.message])
+      : []
+  const passwordError = missing
+    ? 'Enter your password.'
+    : firstFieldErrors(error).password
 
   return (
     <ConfirmDialog
-      open={open}
+      {...dialog}
+      error={blocked.length === 0 && !passwordError && dialog.error}
       onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) {
-          setPassword('')
-          clearMessages()
-        }
+        dialog.onOpenChange(next)
+        if (!next) setPassword('')
+        setMissing(false)
       }}
       trigger={
         <Button variant="destructive" aria-label="Delete account">
@@ -78,9 +56,7 @@ export function DeleteAccountSection() {
       description="Your name and email are removed and you’re signed out on every device. Records of past payments are kept. This can’t be undone."
       confirmLabel="Delete account"
       destructive
-      pending={pending}
-      onConfirm={() => void confirm()}
-      error={error}
+      onConfirm={() => (password ? request.mutate() : setMissing(true))}
       hold="Deleting…"
     >
       <TextField
@@ -92,7 +68,8 @@ export function DeleteAccountSection() {
         value={password}
         onChange={(e) => {
           setPassword(e.target.value)
-          setPasswordError(undefined)
+          setMissing(false)
+          if (passwordError) request.reset()
         }}
       />
       {blocked.length > 0 && (

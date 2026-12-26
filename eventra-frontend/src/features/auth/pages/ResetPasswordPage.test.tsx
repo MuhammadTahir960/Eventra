@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Toaster } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '@/lib/api-client'
+import { LoginPage } from './LoginPage'
 import { ResetPasswordPage } from './ResetPasswordPage'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
@@ -14,7 +16,11 @@ afterEach(() => vi.mocked(apiFetch).mockReset())
 function submit(password: string, confirm = password) {
   render(
     <MemoryRouter initialEntries={['/reset-password?token=t']}>
-      <ResetPasswordPage />
+      <Routes>
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/login" element={<LoginPage />} />
+      </Routes>
+      <Toaster />
     </MemoryRouter>,
   )
   const type = (label: string, value: string) =>
@@ -23,6 +29,13 @@ function submit(password: string, confirm = password) {
   type('Confirm new password', confirm)
   fireEvent.click(screen.getByRole('button', { name: 'Save new password' }))
 }
+
+it('opens the sign-in page once the password is updated', async () => {
+  vi.mocked(apiFetch).mockResolvedValue({ detail: 'ok' })
+  submit('lantern-harbour-42')
+  await screen.findByText('Password updated')
+  await screen.findByRole('button', { name: 'Sign in' })
+})
 
 it('moves to the field that needs fixing', () => {
   submit('lantern-harbour-42', 'other')

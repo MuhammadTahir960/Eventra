@@ -60,8 +60,9 @@ interface AuthState {
   // Trade-off: readable by any script on the page, so XSS could steal it.
   // It is dropped when the tab closes, and the backend rotates it on use.
   refreshToken: string | null
-  // 'restoring' while a saved session is being re-validated after a reload
-  status: 'restoring' | 'ready'
+  // 'restoring' while a saved session is being re-validated after a reload;
+  // 'unreachable' when the server didn't answer, so it's still unknown
+  status: 'restoring' | 'ready' | 'unreachable'
   // The server ended the session, so the sign-in page says why it's there
   expired: boolean
 }
@@ -125,8 +126,8 @@ export const authStore = {
   setUser(user: SessionUser) {
     update({ ...state, user })
   },
-  markReady() {
-    update({ ...state, status: 'ready' })
+  setStatus(status: AuthState['status']) {
+    update({ ...state, status })
   },
   clear(expired = false) {
     saveRefreshToken(null)
