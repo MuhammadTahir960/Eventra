@@ -2,13 +2,14 @@ import { useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
 import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadingBlock } from '@/components/LoadingBlock'
 import { LoadError } from '@/components/LoadError'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { Button } from '@/components/ui/button'
 import { FaceOff } from '../components/FaceOff'
 import { MatchRow } from '../components/MatchRow'
-import { SearchBox } from '../components/SearchBox'
+import { SearchForm } from '@/components/SearchForm'
 import { DEFAULT_FILTERS } from '../constants'
 import { groupByDay, yearIfOther } from '../days'
 import { parseFilters, toSearchParams } from '../filters'
@@ -52,7 +53,8 @@ export function SportsPage() {
           </>
         }
         actions={
-          <SearchBox
+          <SearchForm
+            large
             id="match-search"
             label="Search matches"
             placeholder="Search teams, leagues or cities"
@@ -66,7 +68,7 @@ export function SportsPage() {
       {search && !matches.isError && (
         <div
           className={cn(
-            'flex min-h-6 flex-wrap items-center gap-x-4 text-[15px]',
+            'flex min-h-6 flex-wrap items-center gap-x-4 text-body',
             // The empty state below says it on screen
             results?.length === 0 && 'sr-only',
           )}
@@ -97,16 +99,12 @@ export function SportsPage() {
       {failedToLoad(matches) ? (
         <LoadError query={matches} fallback="Matches could not be loaded." />
       ) : matches.isPending || (stale && results?.length === 0) ? (
-        <div
-          aria-busy="true"
-          aria-label="Loading matches"
-          className="flex flex-col gap-10"
-        >
+        <LoadingBlock label="Loading matches" className="flex flex-col gap-10">
           {!search && (
-            <div className="h-110 animate-pulse rounded-[1.75rem] bg-muted lg:h-140" />
+            <div className="h-110 animate-pulse rounded-card-lg bg-muted lg:h-140" />
           )}
           <div className="h-92 animate-pulse rounded-3xl bg-muted" />
-        </div>
+        </LoadingBlock>
       ) : results?.length === 0 ? (
         search ? (
           <EmptyState

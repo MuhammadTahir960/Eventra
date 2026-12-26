@@ -3,13 +3,13 @@ import type { Team } from '@/features/catalog/types'
 import { initial } from '@/lib/initial'
 import { cn } from '@/lib/utils'
 
-// A team's logo on a light disc, because many logos are dark, else its first
+// A team's or league's logo on a light disc, because many logos are dark, else its first
 // letter. `className` sets the size; the letter follows it
 export function TeamBadge({
   team,
   className,
 }: {
-  team: Team | null
+  team: Pick<Team, 'name' | 'logo'> | null
   className?: string
 }) {
   const letter = (

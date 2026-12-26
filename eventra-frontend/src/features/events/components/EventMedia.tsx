@@ -29,7 +29,8 @@ export function EventMedia({
   const { home_team: home, away_team: away } = event
   const base = cn('relative overflow-hidden rounded-3xl', className)
 
-  const src = eventPhoto(event)
+  // The large pictures are the eager ones; lists and cards take the small copy
+  const src = eventPhoto(event, !eager)
 
   // The marks size themselves to the cover (cqw), from a list row to a banner
   const plain = (

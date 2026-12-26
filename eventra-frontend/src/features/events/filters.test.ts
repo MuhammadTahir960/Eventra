@@ -1,9 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { parseFilters, presetEnd, toApiQuery, toSearchParams } from './filters'
+import {
+  parseFilters,
+  placeValue,
+  presetEnd,
+  readPlace,
+  toApiQuery,
+  toSearchParams,
+} from './filters'
 import { DEFAULT_FILTERS } from './constants'
 import { DAY_MS } from '@/lib/constants'
 
 const UUID = '3f0c1a2e-8b7d-4c6e-9a10-5d2b7c9e4f11'
+
+describe('placeValue and readPlace', () => {
+  it.each([
+    ['', ''],
+    ['PK', ''],
+    ['PK', 'Karachi'],
+  ])('read back %s %s', (country, city) => {
+    expect(readPlace(placeValue(country, city))).toEqual({ country, city })
+  })
+})
 
 describe('parseFilters', () => {
   it('uses defaults for an empty URL', () => {

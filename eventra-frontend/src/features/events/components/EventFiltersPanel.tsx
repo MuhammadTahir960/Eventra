@@ -13,7 +13,7 @@ import type { Category } from '@/features/catalog/types'
 import { plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { DATE_OPTIONS } from '../constants'
-import { readPlace, type EventFilters } from '../filters'
+import { placeValue, readPlace, type EventFilters } from '../filters'
 import type { EventLocation } from '../types'
 import { PlaceOptions } from './PlaceOptions'
 
@@ -42,7 +42,7 @@ function CategoryButton({
       aria-pressed={selected}
       onClick={onClick}
       className={cn(
-        'flex min-h-11 w-full items-center gap-3 rounded-lg px-2.5 text-left text-[15px] transition-colors lg:min-h-10 [&_svg]:shrink-0',
+        'flex min-h-11 w-full items-center gap-3 rounded-lg px-2.5 text-left text-body transition-colors lg:min-h-10 [&_svg]:shrink-0',
         selected
           ? 'bg-ink font-semibold text-sand [&_svg]:text-flame'
           : 'hover:bg-muted [&_svg]:text-flame-text',
@@ -76,7 +76,7 @@ export function EventFiltersPanel({
               aria-pressed={filters.dates === option.value}
               onClick={() => onChange({ dates: option.value })}
               className={cn(
-                'min-h-11 rounded-full border text-sm whitespace-nowrap transition-colors lg:min-h-10 lg:text-[13px]',
+                'min-h-11 rounded-full border text-sm whitespace-nowrap transition-colors lg:min-h-10 lg:text-caption',
                 filters.dates === option.value
                   ? 'border-flame bg-flame font-semibold text-ink'
                   : 'border-hairline-strong font-medium hover:bg-muted',
@@ -94,13 +94,9 @@ export function EventFiltersPanel({
         </label>
         <NativeSelect
           id={`${id}-city`}
-          value={
-            filters.city
-              ? `${filters.country}:${filters.city}`
-              : filters.country
-          }
+          value={placeValue(filters.country, filters.city)}
           onChange={(event) => onChange(readPlace(event.target.value))}
-          className="mt-2.5 border-hairline-strong"
+          className="mt-2.5"
         >
           <PlaceOptions locations={locations} />
         </NativeSelect>

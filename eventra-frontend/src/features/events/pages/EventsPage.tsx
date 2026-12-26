@@ -3,12 +3,11 @@ import { useSearchParams } from 'react-router-dom'
 import { EmptyState } from '@/components/EmptyState'
 import { Button } from '@/components/ui/button'
 import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadingBlock } from '@/components/LoadingBlock'
 import { LoadError } from '@/components/LoadError'
-import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { ButtonLink } from '@/components/ui/button-link'
-import { isNotFound } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
 import { formatDate, plural } from '@/lib/format'
 import {
@@ -16,12 +15,13 @@ import {
   EventFiltersSheet,
 } from '../components/EventFiltersPanel'
 import { EventRow, EventRowSkeleton } from '../components/EventRow'
-import { SearchBox } from '../components/SearchBox'
+import { SearchForm } from '@/components/SearchForm'
 import { DEFAULT_FILTERS } from '../constants'
 import { groupByDay, yearIfOther } from '../days'
 import { parseFilters, toSearchParams, type EventFilters } from '../filters'
 import { useEventLocations, useEvents } from '../hooks'
 import type { EventItem } from '../types'
+import { openCategories } from '@/features/catalog/category-link'
 import { useCategories } from '@/features/catalog/hooks'
 import { usePageTitle } from '@/lib/use-page-title'
 
@@ -39,7 +39,7 @@ function DayHeading({
   const part = (options: Intl.DateTimeFormatOptions) =>
     formatDate(event.start_datetime, options, event.time_zone)
   return (
-    <h2 id={id} className="flex items-center gap-3 text-[15px]">
+    <h2 id={id} className="flex items-center gap-3 text-body">
       <span
         className={cn(
           'font-display text-5xl leading-none sm:text-[56px]',
@@ -86,14 +86,10 @@ export function EventsPage() {
   const panel = {
     filters,
     // Only matches use the admins' Sports category, and they have their own page
-    categories: (categories.data?.list ?? []).filter(
-      (category) => !category.admin_only,
-    ),
+    categories: openCategories(categories.data?.list),
     locations: locations.data ?? [],
     onChange: updateFilters,
   }
-
-  const pageOutOfRange = isNotFound(events.error) && filters.page > 1
 
   return (
     <div className="gutter mx-auto flex max-w-[1264px] flex-col gap-6 pt-10 sm:pt-14 lg:gap-8">
@@ -110,26 +106,26 @@ export function EventsPage() {
         {/* Taller than a small laptop's window, so it scrolls on its own there */}
         <aside
           aria-label="Filters"
-          className="panel sticky top-22 hidden max-h-[calc(100dvh-7rem)] overflow-y-auto overscroll-contain p-5.5 [scrollbar-width:thin] lg:block"
+          className="panel sticky top-[calc(5.5rem+var(--demo-banner))] hidden max-h-[calc(var(--app-height)-7rem)] overflow-y-auto overscroll-contain p-5.5 [scrollbar-width:thin] lg:block"
         >
           <EventFiltersPanel {...panel} />
         </aside>
 
         <div className="flex min-w-0 flex-col">
           <div className="flex gap-2.5">
-            <SearchBox
+            <SearchForm
+              large
               id="event-search"
               label="Search events"
               placeholder="Search events, venues, cities"
               value={filters.search}
               onSearch={(search) => updateFilters({ search })}
-              autoFocus={params.get('focus') === 'search'}
               className="min-w-0 flex-1"
             />
             <EventFiltersSheet {...panel} count={events.data?.count} />
           </div>
 
-          <div className="mt-4 flex min-h-6 flex-wrap items-center gap-x-4 text-[15px]">
+          <div className="mt-4 flex min-h-6 flex-wrap items-center gap-x-4 text-body">
             <p role="status" className="tabular text-muted-foreground">
               {events.data &&
                 plural(events.data.count, 'event') +
@@ -139,33 +135,23 @@ export function EventsPage() {
             {results?.length !== 0 && clearFilters}
           </div>
 
-          {pageOutOfRange ? (
-            <Notice className="mt-6">
-              That page doesn’t exist.{' '}
-              <button
-                type="button"
-                className="font-medium underline"
-                onClick={() => updateFilters({ page: 1 })}
-              >
-                Go to the first page
-              </button>
-            </Notice>
-          ) : failedToLoad(events) ? (
+          {failedToLoad(events) ? (
             <LoadError
               query={events}
               fallback="Events could not be loaded."
               className="mt-6"
             />
           ) : events.isPending ? (
-            <ul
-              aria-busy="true"
-              aria-label="Loading events"
+            <LoadingBlock
+              label="Loading events"
               className="panel mt-6 overflow-clip"
             >
-              {Array.from({ length: 6 }, (_, index) => (
-                <EventRowSkeleton key={index} />
-              ))}
-            </ul>
+              <ul>
+                {Array.from({ length: 6 }, (_, index) => (
+                  <EventRowSkeleton key={index} />
+                ))}
+              </ul>
+            </LoadingBlock>
           ) : days.length === 0 ? (
             <EmptyState
               className="mt-6"
