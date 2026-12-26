@@ -88,7 +88,7 @@ class TestEveryActionIsRecorded:
     def test_a_partial_refund_records_its_amount(self, admin_user, monkeypatch):
         monkeypatch.setattr(
             "apps.payments.services.stripe.Refund.create",
-            MagicMock(return_value=MagicMock(id="re_test")),
+            MagicMock(return_value=MagicMock(id="re_test", status="succeeded")),
         )
         event = EventFactory(status=Event.Status.COMPLETED)
         paid_booking(event, (TicketTierFactory(event=event), "40.00"))

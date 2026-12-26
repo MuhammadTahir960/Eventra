@@ -7,8 +7,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 import stripe
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import F, OuterRef, Q, QuerySet, Subquery, Sum
-from django.db.models.functions import Coalesce
+from django.db.models import F, Q, QuerySet, Sum
 from django.utils import timezone
 
 from apps.audit.models import AuditEntry
@@ -16,23 +15,27 @@ from apps.audit.services import record
 from apps.bookings.models import Booking
 from apps.common.constants import CENT, ZERO
 from apps.common.exceptions import ConflictError
+from apps.common.queries import subtotal
+from apps.events.locks import has_payout, lock_event, locked_event
 from apps.events.models import Event
 from apps.seating.models import EventSeat
 from apps.seating.services import broadcast_seat_update, release_seats
 from apps.tickets.models import Ticket
-from apps.tickets.tasks import generate_ticket_pdf
 
 from .constants import (
+    DEAD_STRIPE_REFUND_STATUSES,
     ORPHANED_PAYMENT_GRACE_MINUTES,
     REFUND_MAX_ATTEMPTS,
     REFUND_REQUEST_CUTOFF_HOURS,
     REFUND_RETRY_AFTER_MINUTES,
+    STRIPE_TIMEOUT_SECONDS,
     UNFINISHED_REFUND_STATUSES,
     UNFULFILLABLE_EVENT_STATUSES,
 )
 from .models import Payment, Refund, RefundItem
 
 stripe.api_key = settings.STRIPE_SECRET_KEY
+stripe.default_http_client = stripe.RequestsClient(timeout=STRIPE_TIMEOUT_SECONDS)
 
 
 logger = logging.getLogger(__name__)
@@ -67,7 +70,7 @@ def create_or_refresh_payment_intent(booking):
             metadata={"booking_id": str(booking.id)},
             idempotency_key=f"payment-intent-{booking.id}",
         )
-    except stripe.error.StripeError as exc:
+    except stripe.StripeError as exc:
         raise PaymentGatewayError(
             "Unable to reach the payment provider. Please try again."
         ) from exc
@@ -108,7 +111,7 @@ def verify_stripe_webhook_signature(payload: bytes, sig_header: str):
         return stripe.Webhook.construct_event(
             payload, sig_header, settings.STRIPE_WEBHOOK_SECRET
         )
-    except (ValueError, stripe.error.SignatureVerificationError) as exc:
+    except (ValueError, stripe.SignatureVerificationError) as exc:
         raise WebhookSignatureError("Invalid webhook signature or payload") from exc
 
 
@@ -127,9 +130,6 @@ def fulfil_booking(booking: Booking, seats: list) -> None:
         lambda: broadcast_seat_update(event=event, seats=seats), robust=True
     )
     transaction.on_commit(
-        lambda: generate_ticket_pdf.delay(str(booking.id)), robust=True
-    )
-    transaction.on_commit(
         lambda: _enqueue_confirmation_email(str(booking.id)), robust=True
     )
 
@@ -137,8 +137,6 @@ def fulfil_booking(booking: Booking, seats: list) -> None:
 def confirm_payment_from_webhook(
     payment_intent_id: str, *, amount_received: int, currency: str
 ) -> Booking:
-    from apps.events.services import locked_event
-
     payment = Payment.objects.filter(stripe_payment_intent_id=payment_intent_id).first()
     if payment is None:
         raise PaymentNotFoundError(
@@ -205,10 +203,10 @@ def cancel_payment_intent_if_unpaid(booking: Booking) -> bool:
 
     try:
         stripe.PaymentIntent.cancel(payment.stripe_payment_intent_id)
-    except stripe.error.InvalidRequestError:
+    except stripe.InvalidRequestError:
         try:
             intent = stripe.PaymentIntent.retrieve(payment.stripe_payment_intent_id)
-        except stripe.error.StripeError:
+        except stripe.StripeError:
             return False
         if intent.status == "succeeded":
             try:
@@ -222,7 +220,7 @@ def cancel_payment_intent_if_unpaid(booking: Booking) -> bool:
             return False
         if intent.status != "canceled":
             return False
-    except stripe.error.StripeError:
+    except stripe.StripeError:
         logger.exception("Could not cancel PaymentIntent for booking %s", booking.id)
         return False
 
@@ -313,6 +311,13 @@ def refund_orphaned_payments() -> int:
     return refunded
 
 
+def unfinished_refunds(events) -> QuerySet:
+    return Refund.objects.filter(
+        items__ticket__event_seat__event__in=events,
+        status__in=UNFINISHED_REFUND_STATUSES,
+    )
+
+
 def event_failed_refunds(event_id) -> QuerySet:
     return Refund.objects.filter(
         items__ticket__event_seat__event_id=event_id, status=Refund.Status.FAILED
@@ -324,7 +329,7 @@ def retry_event_refunds(event_id) -> None:
     Refund.objects.filter(id__in=ids).update(attempts=0, updated_at=timezone.now())
     refund_event_bookings(event_id)
     for refund_id in ids:
-        process_refund(refund_id)
+        _enqueue_process_refund(refund_id)
 
 
 class RefundNotAllowedError(ConflictError):
@@ -332,14 +337,7 @@ class RefundNotAllowedError(ConflictError):
 
 
 def refunded_so_far():
-    per_seat = (
-        RefundItem.objects.filter(ticket=OuterRef("pk"))
-        .order_by()
-        .values("ticket")
-        .annotate(total=Sum("amount"))
-        .values("total")
-    )
-    return Coalesce(Subquery(per_seat), ZERO)
+    return subtotal(RefundItem.objects.all(), "ticket", Sum("amount"), ZERO)
 
 
 def _refundable_items(**filters):
@@ -373,8 +371,6 @@ def _create_refunds(reason, amounts) -> list:
 
 
 def refund_part_of_event(event: Event, percent: int, *, actor) -> tuple[list, Decimal]:
-    from apps.events.services import has_payout, lock_event
-
     with transaction.atomic():
         lock_event(event)
         if event.status != Event.Status.COMPLETED:
@@ -410,6 +406,10 @@ def refund_part_of_event(event: Event, percent: int, *, actor) -> tuple[list, De
 
 def refund_price_drops(event: Event, *, actor, booking: Booking | None = None) -> list:
     narrow = {"booking": booking} if booking else {}
+    paid = Booking.objects.confirmed_for(event).order_by("pk")
+    if booking:
+        paid = paid.filter(pk=booking.pk)
+    list(paid.select_for_update(of=("self",)).values_list("pk"))
     amounts = {
         item: item.price - item.refunded - item.event_seat.ticket_tier.price
         for item in _refundable_items(event_seat__event=event, **narrow)
@@ -434,34 +434,75 @@ def process_refund(refund_id) -> None:
         .annotate(total=Sum("items__amount"))
         .get(id=refund_id)
     )
-    if refund.status == Refund.Status.SUCCEEDED:
+    if refund.status not in UNFINISHED_REFUND_STATUSES:
         return
     try:
-        stripe_refund = stripe.Refund.create(
+        made = _refund_at_stripe(refund) or stripe.Refund.create(
             payment_intent=refund.booking.payment.stripe_payment_intent_id,
             amount=_to_cents(refund.total),
+            metadata={"refund_id": str(refund.id)},
             idempotency_key=refund.key,
         )
-    except stripe.error.StripeError:
+    except stripe.StripeError as exc:
         logger.exception("Refund %s failed", refund.id)
-        Refund.objects.filter(
-            id=refund.id, status__in=UNFINISHED_REFUND_STATUSES
-        ).update(
-            status=Refund.Status.FAILED,
-            attempts=F("attempts") + 1,
-            updated_at=timezone.now(),
+        _fail_refund(
+            Refund.objects.filter(id=refund.id, status__in=UNFINISHED_REFUND_STATUSES),
+            new_key=exc.http_status not in (None, 409),
+        )
+        return
+    _record_stripe_status(refund, made.id, made.status)
+
+
+def _refund_at_stripe(refund: Refund):
+    refunds = stripe.Refund.list(
+        payment_intent=refund.booking.payment.stripe_payment_intent_id, limit=100
+    )
+    for made in refunds.auto_paging_iter():
+        if getattr(made.metadata, "refund_id", None) == str(refund.id) and (
+            made.id == refund.stripe_refund_id
+            or made.status not in DEAD_STRIPE_REFUND_STATUSES
+        ):
+            return made
+    return None
+
+
+def _fail_refund(refund: QuerySet, *, new_key: bool) -> None:
+    changes = {"key": f"retry-{uuid.uuid4().hex}"} if new_key else {}
+    refund.update(
+        status=Refund.Status.FAILED,
+        attempts=F("attempts") + 1,
+        stripe_refund_id="",
+        updated_at=timezone.now(),
+        **changes,
+    )
+
+
+def _record_stripe_status(refund: Refund, stripe_id: str, stripe_status: str) -> None:
+    unfinished = Q(status__in=UNFINISHED_REFUND_STATUSES)
+    if stripe_status in DEAD_STRIPE_REFUND_STATUSES:
+        logger.error("Stripe could not complete refund %s", refund.id)
+        _fail_refund(
+            Refund.objects.filter(
+                unfinished | Q(stripe_refund_id=stripe_id), id=refund.id
+            ),
+            new_key=True,
         )
         return
 
-    succeeded = Refund.objects.filter(
-        id=refund.id, status__in=UNFINISHED_REFUND_STATUSES
-    ).update(
-        status=Refund.Status.SUCCEEDED,
-        stripe_refund_id=stripe_refund.id,
+    succeeded = stripe_status == "succeeded"
+    updated = Refund.objects.filter(unfinished, id=refund.id).update(
+        status=Refund.Status.SUCCEEDED if succeeded else Refund.Status.PENDING,
+        stripe_refund_id=stripe_id,
         updated_at=timezone.now(),
     )
-    if succeeded:
+    if updated and succeeded:
         transaction.on_commit(lambda: _enqueue_refund_email(refund.id), robust=True)
+
+
+def update_refund_from_webhook(stripe_id: str, stripe_status: str) -> None:
+    refund = Refund.objects.filter(stripe_refund_id=stripe_id).first()
+    if refund is not None:
+        _record_stripe_status(refund, stripe_id, stripe_status)
 
 
 def retry_unfinished_refunds() -> int:
@@ -474,7 +515,7 @@ def retry_unfinished_refunds() -> int:
         ).values_list("id", flat=True)
     )
     for refund_id in ids:
-        process_refund(refund_id)
+        _enqueue_process_refund(refund_id)
     return len(ids)
 
 
@@ -482,6 +523,29 @@ def exhausted_refunds():
     return Refund.objects.filter(
         status=Refund.Status.FAILED, attempts__gte=REFUND_MAX_ATTEMPTS
     )
+
+
+def mark_refunds_paid_by_hand(refund_ids, *, actor) -> int:
+    with transaction.atomic():
+        refunds = list(
+            exhausted_refunds()
+            .filter(id__in=refund_ids)
+            .select_for_update(of=("self",))
+            .select_related("booking__user")
+        )
+        for refund in refunds:
+            refund.status = Refund.Status.PAID_BY_HAND
+            refund.save(update_fields=["status", "updated_at"])
+            event = refund.booking.event
+            record(
+                actor=actor,
+                action=AuditEntry.Action.REFUND_PAID_BY_HAND,
+                target=event,
+                person=refund.booking.user,
+                amount=refund.items.aggregate(total=Sum("amount"))["total"],
+                currency=event.currency,
+            )
+    return len(refunds)
 
 
 def _enqueue_process_refund(refund_id) -> None:
@@ -500,6 +564,10 @@ class BookingNotCancellableError(ConflictError):
     pass
 
 
+def refund_requests_close_at(event):
+    return event.start_datetime - timedelta(hours=REFUND_REQUEST_CUTOFF_HOURS)
+
+
 def cancel_booking(booking: Booking) -> Booking:
     if booking.status != Booking.Status.CONFIRMED:
         raise BookingNotCancellableError("Only a confirmed booking can be cancelled.")
@@ -513,15 +581,14 @@ def cancel_booking(booking: Booking) -> Booking:
         raise BookingNotCancellableError(
             "Paid tickets can only be cancelled when the event is postponed."
         )
-    elif timezone.now() >= event.start_datetime - timedelta(
-        hours=REFUND_REQUEST_CUTOFF_HOURS
-    ):
+    elif timezone.now() >= refund_requests_close_at(event):
         raise BookingNotCancellableError(
             f"Cancellations closed {REFUND_REQUEST_CUTOFF_HOURS} hours "
             "before the new start."
         )
 
     with transaction.atomic():
+        Booking.objects.select_for_update().get(pk=booking.pk)
         tickets = Ticket.objects.select_for_update().filter(booking=booking)
         if any(ticket.status == Ticket.Status.USED for ticket in tickets):
             raise BookingNotCancellableError(
