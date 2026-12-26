@@ -8,6 +8,10 @@ from .validators import (
 )
 
 
+def current_value(serializer, attrs, field):
+    return attrs.get(field, getattr(serializer.instance, field, None))
+
+
 def ensure_unique(serializer, taken, field, message, inactive_message=None):
     if serializer.instance is not None:
         taken = taken.exclude(pk=serializer.instance.pk)

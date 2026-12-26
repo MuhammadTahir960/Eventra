@@ -33,6 +33,23 @@ class TestShrunkImageField:
         assert image.format == "WEBP"
         assert image.size == (1600, 1200)
 
+    def test_a_photo_also_gets_a_small_copy_and_a_new_photo_a_new_one(self):
+        venue = VenueFactory(photo=upload("hall.jpg", (4000, 3000)))
+        first = venue.photo_small.name
+
+        assert stored(venue.photo).size == (1600, 1200)
+        assert stored(venue.photo_small).size == (640, 480)
+
+        venue.name = "Renamed Hall"
+        venue.save()
+        assert venue.photo_small.name == first
+
+        venue.photo = upload("hall.jpg", (3000, 3000))
+        venue.save()
+        venue.refresh_from_db()
+        assert venue.photo_small.name != first
+        assert stored(venue.photo_small).size == (640, 640)
+
     def test_the_cameras_turn_is_applied_and_its_metadata_dropped(self):
         exif = Image.Exif()
         exif[0x0112] = 6

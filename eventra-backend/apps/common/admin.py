@@ -1,3 +1,18 @@
+from .exceptions import ConflictError
+
+
+class GuardedDeleteMixin:
+    delete_guard = None
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None:
+            try:
+                self.delete_guard(obj)
+            except ConflictError:
+                return False
+        return super().has_delete_permission(request, obj)
+
+
 class SoftDeleteAdminMixin:
     def get_queryset(self, request):
         return self.model.all_objects.all()

@@ -14,7 +14,11 @@ class Roles(models.TextChoices):
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 
+MONEY = {"max_digits": 18, "decimal_places": 2, "read_only": True}
+
 RETRY_EMAIL = {"autoretry_for": (Exception,), "retry_backoff": True, "max_retries": 3}
+
+SMALL_PHOTO_SIDE = 640
 
 IMAGE_EXTENSION_VALIDATOR = FileExtensionValidator(["jpg", "jpeg", "png", "webp"])
 
