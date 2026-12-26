@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -20,7 +19,9 @@ import {
   type Layout,
 } from '@/features/seating/map/core'
 import { TEMPLATES } from '@/features/seating/map/templates'
-import { errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { formErrors } from '@/lib/api-client'
+import { useConfirm } from '@/lib/use-dialog-open'
+import { useCreateLayout, useDeleteLayout } from '../api'
 
 // A layout needs one section to save, so "blank" is one small block to
 // reshape (10 seats, so it fits small rooms too)
@@ -51,42 +52,39 @@ const TEMPLATE_PLACES = Object.fromEntries(
 
 // A venue's seat maps: one per kind of event it holds ("Concert", "Qawwali")
 export function VenueLayouts({ venue }: { venue: Venue }) {
-  const client = useQueryClient()
   const navigate = useNavigate()
   const layouts = useVenueLayouts(venue.id)
   const [name, setName] = useState('')
   const [from, setFrom] = useState('blank')
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState('')
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(
     null,
   )
+  const adding = useCreateLayout(venue.id)
+  const busy = adding.isPending
+  // A field's error shows under that field, so only the rest go up here
+  const failure =
+    adding.isError &&
+    formErrors(adding.error, 'The seat map could not be created.').message
+  const remove = useDeleteLayout(venue.id)
+  const { dialog, close } = useConfirm(
+    remove,
+    'The seat map could not be deleted.',
+    {
+      open: deleting !== null,
+      onOpenChange: (open) => !open && setDeleting(null),
+    },
+  )
 
   const editorUrl = (id: string) => `/admin/venues/${venue.id}/layouts/${id}`
-  const refresh = () =>
-    client.invalidateQueries({ queryKey: ['venues', venue.id, 'layouts'] })
-
-  async function create(layoutName: string, layout: Layout) {
-    setBusy(true)
-    setFailure('')
-    try {
-      const created = await seatingApi.createLayout(
-        venue.id,
-        layoutName,
-        layout,
-      )
-      await refresh()
-      navigate(editorUrl(created.id))
-    } catch (caught) {
-      const fields = firstFieldErrors(caught)
-      setErrors(fields)
-      // A field's error shows under that field, so only the rest go up here
-      if (Object.keys(fields).length === 0)
-        setFailure(errorMessage(caught, 'The seat map could not be created.'))
-    } finally {
-      setBusy(false)
-    }
+  function create(layoutName: string, layout: Layout | Promise<Layout>) {
+    adding.mutate(
+      { name: layoutName, layout },
+      {
+        onSuccess: (created) => navigate(editorUrl(created.id)),
+        onError: (caught) => setErrors(formErrors(caught).fields),
+      },
+    )
   }
 
   function handleCreate(event: FormEvent) {
@@ -94,27 +92,14 @@ export function VenueLayouts({ venue }: { venue: Venue }) {
     if (name.trim().length < 2)
       return setErrors({ name: 'Give the seat map a name.' })
     setErrors({})
-    void create(name.trim(), from === 'blank' ? BLANK : TEMPLATES[from].build())
+    create(name.trim(), from === 'blank' ? BLANK : TEMPLATES[from].build())
   }
 
-  async function copy(id: string, original: string) {
-    const detail = await seatingApi.getLayout(venue.id, id)
-    void create(`${original} (copy)`.slice(0, 100), detail.layout)
-  }
-
-  async function remove() {
-    if (!deleting) return
-    setBusy(true)
-    try {
-      await seatingApi.deleteLayout(venue.id, deleting.id)
-      setDeleting(null)
-      await refresh()
-    } catch (caught) {
-      setFailure(errorMessage(caught, 'The seat map could not be deleted.'))
-      setDeleting(null)
-    } finally {
-      setBusy(false)
-    }
+  function copy(id: string, original: string) {
+    create(
+      `${original} (copy)`.slice(0, 100),
+      seatingApi.getLayout(venue.id, id).then((detail) => detail.layout),
+    )
   }
 
   return (
@@ -140,7 +125,7 @@ export function VenueLayouts({ venue }: { venue: Venue }) {
             >
               <span className="min-w-0 flex-1">
                 <span className="block font-semibold">{layout.name}</span>
-                <span className="tabular block text-[13px] text-muted-foreground">
+                <span className="tabular block text-caption text-muted-foreground">
                   {layout.seat_total.toLocaleString()} places
                 </span>
               </span>
@@ -151,7 +136,7 @@ export function VenueLayouts({ venue }: { venue: Venue }) {
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => void copy(layout.id, layout.name)}
+                onClick={() => copy(layout.id, layout.name)}
               >
                 Copy
               </Button>
@@ -225,14 +210,14 @@ export function VenueLayouts({ venue }: { venue: Venue }) {
       </form>
 
       <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && setDeleting(null)}
+        {...dialog}
         title={`Delete ${deleting?.name ?? 'this seat map'}?`}
         description="Events already created from it keep their own copy. New events can't use it."
         confirmLabel="Delete seat map"
         destructive
-        pending={busy}
-        onConfirm={() => void remove()}
+        onConfirm={() =>
+          deleting && remove.mutate(deleting.id, { onSuccess: close })
+        }
       />
     </div>
   )

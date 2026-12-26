@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch } from '@/lib/api-client'
+import { ApiError, apiFetch } from '@/lib/api-client'
 import { page, renderPage } from '@/test/render-page'
 import { AdminSportsPage } from './AdminSportsPage'
 
@@ -25,7 +25,7 @@ function serve() {
       return page([club('t1', 'Riverside FC'), club('t2', 'Northgate United')])
     return {}
   })
-  renderPage(<AdminSportsPage />)
+  return renderPage(<AdminSportsPage />)
 }
 
 describe('AdminSportsPage', () => {
@@ -40,8 +40,23 @@ describe('AdminSportsPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('says when the teams could not be loaded, not that there are none', async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path) => {
+      if (path === '/teams/') throw new ApiError(500, 'Server error.')
+      return page(path === '/sports/' ? [FOOTBALL] : [])
+    })
+    renderPage(<AdminSportsPage />)
+
+    expect(
+      await screen.findByRole('button', { name: 'Try again' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/0 teams/)).not.toBeInTheDocument()
+  })
+
   it('adds a team to the open sport, but not without a name', async () => {
-    serve()
+    const { client } = serve()
+    const actions = ['admin', 'dashboard']
+    client.setQueryData(actions, {})
     fireEvent.click(
       await screen.findByRole('button', {
         name: /Football.*1 league · 2 teams/,
@@ -62,5 +77,24 @@ describe('AdminSportsPage', () => {
         body: { name: 'Harbour Town', sport: FOOTBALL.id },
       }),
     )
+    // The dashboard's recent actions load again
+    await waitFor(() =>
+      expect(client.getQueryState(actions)?.isInvalidated).toBe(true),
+    )
+  })
+
+  it('empties the logo picker after a team is added', async () => {
+    serve()
+    fireEvent.click(await screen.findByRole('button', { name: /Football/ }))
+    const picker = screen.getByLabelText<HTMLInputElement>(
+      'Team logo (optional)',
+    )
+    const reset = vi.spyOn(picker.form!, 'reset')
+    fireEvent.change(screen.getByLabelText('Team name'), {
+      target: { value: 'Harbour Town' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add team' }))
+    await waitFor(() => expect(reset).toHaveBeenCalled())
+    expect(screen.getByLabelText('Team name')).toHaveValue('')
   })
 })

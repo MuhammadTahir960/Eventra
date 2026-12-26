@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch } from '@/lib/api-client'
+import { ApiError, apiFetch } from '@/lib/api-client'
 import { page, renderPage } from '@/test/render-page'
 import { AdminVenuePage } from './AdminVenuePage'
 
@@ -111,11 +111,33 @@ describe('AdminVenuePage', () => {
     )
   })
 
+  it('offers to try again when the venues could not be loaded', async () => {
+    vi.mocked(apiFetch).mockRejectedValue(new ApiError(500, 'Server error.'))
+    renderPage(<AdminVenuePage />, {
+      url: `/admin/venues/${VENUE.id}`,
+      path: '/admin/venues/:id',
+    })
+
+    expect(
+      await screen.findByRole('button', { name: 'Try again' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/No such/)).not.toBeInTheDocument()
+  })
+
+  it('says why a seat map could not be copied', async () => {
+    serve(`/admin/venues/${VENUE.id}?step=seats`, LAYOUTS)
+    const copy = await screen.findByRole('button', { name: 'Copy' })
+    vi.mocked(apiFetch).mockRejectedValue(new ApiError(500, 'Server error.'))
+    fireEvent.click(copy)
+
+    expect(await screen.findByText('Server error.')).toBeInTheDocument()
+  })
+
   it('says when the venue does not exist', async () => {
     serve('/admin/venues/12345678-1234-4123-8123-123456789012')
 
     expect(
-      await screen.findByText(/This venue could not be found/),
+      await screen.findByRole('heading', { name: 'No such venue.' }),
     ).toBeInTheDocument()
   })
 })
