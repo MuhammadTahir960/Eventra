@@ -5,6 +5,7 @@ import {
   configureApiAuth,
   errorMessage,
   firstFieldErrors,
+  formErrors,
 } from './api-client'
 
 const json = (body: unknown, status = 200) =>
@@ -149,5 +150,16 @@ describe('errorMessage and firstFieldErrors', () => {
   it('fall back for anything else (a bug or a network failure)', () => {
     expect(errorMessage(new TypeError('x'), 'Fallback')).toBe('Fallback')
     expect(firstFieldErrors(new TypeError('x'))).toEqual({})
+  })
+
+  it('formErrors has a message for the form only when no field has one', () => {
+    expect(formErrors(invalid, 'Fallback')).toEqual({
+      fields: { email: 'Enter a valid email.' },
+      message: null,
+    })
+    expect(formErrors(new TypeError('x'), 'Fallback')).toEqual({
+      fields: {},
+      message: 'Fallback',
+    })
   })
 })

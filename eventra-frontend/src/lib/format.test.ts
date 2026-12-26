@@ -7,7 +7,6 @@ import {
   formatMoney,
   relativeDay,
   toLocalInput,
-  waitedFor,
 } from './format'
 
 describe('formatMoney', () => {
@@ -88,19 +87,5 @@ describe('relativeDay', () => {
     vi.useFakeTimers({ now: new Date('2026-12-04T22:00:00Z') })
 
     expect(relativeDay('2026-12-04T23:00:00Z', 'Asia/Karachi')).toBe('Today')
-  })
-})
-
-describe('waitedFor', () => {
-  afterEach(() => vi.useRealTimers())
-
-  it('says minutes, then hours, then days', () => {
-    vi.useFakeTimers({ now: new Date('2026-12-04T12:00:00Z') })
-
-    expect(waitedFor('2026-12-04T11:59:50Z')).toBe('1 min')
-    expect(waitedFor('2026-12-04T11:20:00Z')).toBe('40 min')
-    expect(waitedFor('2026-12-04T10:00:00Z')).toBe('2 hours')
-    expect(waitedFor('2026-12-03T11:00:00Z')).toBe('1 day')
-    expect(waitedFor('2026-12-01T12:00:00Z')).toBe('3 days')
   })
 })

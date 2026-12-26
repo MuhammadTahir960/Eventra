@@ -1,19 +1,27 @@
+import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
-// Placeholder while content loads; screen readers announce `label`
+// Placeholder while content loads; screen readers announce `label`. One grey
+// block, or the shapes given as children
 export function LoadingBlock({
   label,
   className,
-}: {
-  label: string
-  className?: string
-}) {
+  children,
+  ...props
+}: { label: string } & ComponentProps<'div'>) {
   return (
     <div
       role="status"
       aria-busy="true"
       aria-label={label}
-      className={cn('animate-pulse rounded-lg bg-muted', className)}
-    />
+      className={
+        children
+          ? className
+          : cn('animate-pulse rounded-lg bg-muted', className)
+      }
+      {...props}
+    >
+      {children}
+    </div>
   )
 }

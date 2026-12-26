@@ -37,7 +37,7 @@ export function PageHeader({
           {title}
         </h1>
         {description && (
-          <p className="tabular text-[15px] text-muted-foreground">
+          <p className="tabular text-body text-muted-foreground">
             {description}
           </p>
         )}

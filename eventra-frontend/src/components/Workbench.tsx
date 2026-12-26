@@ -1,8 +1,10 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { CARD_GAP_PX, DEMO_BANNER_PX } from '@/lib/constants'
 import { SELECTED_ROW, WIDE } from '@/lib/use-selection'
 import { cn } from '@/lib/utils'
 
-const GAP = 24
+// The panel's highest resting place: under the demo strip
+const TOP = DEMO_BANNER_PX + CARD_GAP_PX
 
 // Keeps a sticky panel taller than the window fully reachable without a
 // scrollbar of its own: it scrolls with the page until its bottom is in view,
@@ -13,7 +15,7 @@ function useStickyBothWays(panelKey: string | null | undefined) {
     const panel = ref.current
     if (!panel) return
     const wide = window.matchMedia?.(WIDE)
-    let top = GAP
+    let top = TOP
     let lastY = window.scrollY
     // Read only when the panel resizes: reading it on every scroll would force
     // a layout right after the last `top` change
@@ -21,8 +23,8 @@ function useStickyBothWays(panelKey: string | null | undefined) {
     function place() {
       if (!panel) return
       const y = window.scrollY
-      const lowest = Math.min(GAP, window.innerHeight - height - GAP)
-      top = Math.min(GAP, Math.max(lowest, top - (y - lastY)))
+      const lowest = Math.min(TOP, window.innerHeight - height - CARD_GAP_PX)
+      top = Math.min(TOP, Math.max(lowest, top - (y - lastY)))
       lastY = y
       panel.style.top = wide?.matches ? `${top}px` : ''
     }
@@ -84,7 +86,7 @@ export function Workbench({
           ref={panelRef}
           aria-label={label}
           className={cn(
-            'flex min-w-0 flex-col gap-4 panel p-6 lg:sticky lg:top-6',
+            'flex min-w-0 flex-col gap-4 panel p-6 lg:sticky lg:top-[calc(1.5rem+var(--demo-banner))]',
             panelClassName,
             !open && 'max-lg:hidden',
           )}
@@ -116,7 +118,7 @@ export function KeyFigure({
   return (
     <div className="flex flex-wrap items-end gap-x-7 gap-y-3 border-y border-border py-3.5">
       <div>
-        <p className="text-[13px] text-muted-foreground">{label}</p>
+        <p className="text-caption text-muted-foreground">{label}</p>
         <p className="tabular font-display mt-0.5 text-4xl leading-none text-flame">
           {value}
         </p>
@@ -129,16 +131,26 @@ export function KeyFigure({
 export function Facts({
   items,
   className,
+  large = false,
 }: {
   items: [string, ReactNode][]
   className?: string
+  // Figures to read at a glance, in the display type
+  large?: boolean
 }) {
   return (
     <dl className={cn('grid grid-cols-2 gap-x-5 gap-y-3', className)}>
       {items.map(([term, value]) => (
         <div key={term} className="min-w-0">
-          <dt className="text-[13px] text-muted-foreground">{term}</dt>
-          <dd className="tabular font-semibold break-words">{value}</dd>
+          <dt className="text-caption text-muted-foreground">{term}</dt>
+          <dd
+            className={cn(
+              'tabular break-words',
+              large ? 'font-display text-2xl' : 'font-semibold',
+            )}
+          >
+            {value}
+          </dd>
         </div>
       ))}
     </dl>
@@ -177,7 +189,7 @@ export function QueueItem({
           {badge}
         </span>
         {lines.map((line, index) => (
-          <span key={index} className="text-[13px] text-muted-foreground">
+          <span key={index} className="text-caption text-muted-foreground">
             {line}
           </span>
         ))}

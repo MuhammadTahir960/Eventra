@@ -12,7 +12,8 @@ export function isWide() {
 }
 
 // The selected item lives in the URL: it survives a reload, can be linked to,
-// and on phones Back closes the panel. Wide screens fall back to the first item.
+// and on phones Back closes the panel. Wide screens open the first item
+// when the URL names none; a named item that isn't in the list opens nothing.
 // The item on show stays when its row leaves the list (another page, tab or
 // search): it changes only when another is selected. Pages keep `selected` in
 // the URL when they change page or filters.
@@ -25,7 +26,7 @@ export function useSelection<T>(items: T[], idOf: (item: T) => string) {
   const item =
     items.find((candidate) => idOf(candidate) === asked) ??
     (kept !== undefined && idOf(kept) === asked ? kept : undefined)
-  const chosen = item ?? (isWide() ? items[0] : undefined)
+  const chosen = item ?? (!asked && isWide() ? items[0] : undefined)
   // Remember it for when its row leaves the list (React's "store info from
   // previous renders" pattern; the guard stops after one extra render)
   if (chosen !== undefined && chosen !== kept) setKept(chosen)
