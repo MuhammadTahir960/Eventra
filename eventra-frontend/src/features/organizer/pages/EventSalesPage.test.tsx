@@ -29,6 +29,7 @@ const SALES: EventSales = {
       name: 'Stalls',
       price: '30.00',
       sold: 60,
+      kept: 58,
       capacity: 70,
       gross_revenue: '1800.00',
     },
@@ -85,6 +86,7 @@ describe('EventSalesPage', () => {
     expect(await screen.findByText('£2,394.00')).toBeInTheDocument()
     expect(screen.getByText('Your share')).toBeInTheDocument()
     expect(screen.getByText('Ready to send')).toBeInTheDocument()
+    expect(screen.getByText(/^Your share is 90% of/)).toBeInTheDocument()
     expect(screen.getByText('of 103 tickets, 94%')).toBeInTheDocument()
     expect(
       screen.getByRole('rowheader', { name: 'Stalls' }),

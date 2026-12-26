@@ -1,17 +1,18 @@
-import { PageHeader } from '@/components/PageHeader'
 import { useCallback, useMemo, useRef, useState, type FormEvent } from 'react'
 import { LazyVenueMap } from '@/features/seating/map/LazyVenueMap'
 import { failedToLoad } from '@/lib/failed-to-load'
 import { LoadError } from '@/components/LoadError'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { toast } from 'sonner'
 import { ErrorSummary, type ErrorItem } from '@/components/ErrorSummary'
 import { FormField } from '@/components/FormField'
 import { Notice } from '@/components/Notice'
 import { Segmented } from '@/components/Segmented'
-import { QueueItem } from '@/components/Workbench'
+import { Facts, QueueItem } from '@/components/Workbench'
 import { Steps } from '@/components/Steps'
+import { UnsavedChanges } from '@/components/UnsavedChanges'
 import { Button } from '@/components/ui/button'
-import { ButtonLink } from '@/components/ui/button-link'
 import { NativeSelect } from '@/components/ui/native-select'
 import {
   useCategories,
@@ -49,6 +50,7 @@ import {
   TitleField,
 } from '../components/EventDetailFields'
 import { TierEditor } from '../components/TierEditor'
+import { refreshEventLists } from '../api'
 import {
   CreateEventError,
   emptyProgress,
@@ -61,8 +63,12 @@ import {
   type EventDraft,
   type TierDraft,
 } from '../create-event'
-import { KeyDot } from '@/features/seating/components/SeatMapKey'
-import { eventSeatColor, eventSectionLook } from '@/features/seating/map/look'
+import { KeyItem } from '@/features/seating/components/SeatMapKey'
+import {
+  eventSeatColor,
+  eventSectionLook,
+  sectionLabel,
+} from '@/features/seating/map/look'
 import { MAX_TIERS, tierColor, tierRanks } from '@/lib/tier-colors'
 import {
   CREATE_EVENT_STEPS,
@@ -72,6 +78,7 @@ import {
   EVENT_SERVER_FIELD,
   ORGANIZER_NOTICE_HOURS,
 } from '../constants'
+import { openCategories } from '@/features/catalog/category-link'
 import { usePageTitle } from '@/lib/use-page-title'
 
 // Leaflet only loads once the wizard shows a map
@@ -149,22 +156,21 @@ export function CreateEventPage() {
   const currency = country?.currency
   const venueNow = venue ? toLocalInput(openedAt, venue.time_zone) : undefined
 
-  const [draft, setDraft] = useState<EventDraft>(blankDraft)
+  const [blank] = useState<EventDraft>(blankDraft)
+  const [draft, setDraft] = useState(blank)
   const [activeKey, setActiveKey] = useState(() => draft.tiers[0].key)
   const [errors, setErrors] = useState<DraftErrors>({})
   const [focusKey, setFocusKey] = useState(0)
-  const [phase, setPhase] = useState<'idle' | 'working' | 'done'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'working'>('idle')
   const [failure, setFailure] = useState<CreateEventError | null>(null)
   const progress = useRef<CreateProgress>(emptyProgress())
   // True once the event exists on the server; the form is then locked
   const [created, setCreated] = useState(false)
   const [step, setStep] = useState(0)
   const [reached, setReached] = useState(0)
-  // Shown on the "Event created" screen; the progress ref is only for retries
-  const [createdEvent, setCreatedEvent] = useState<{
-    id: string
-    live: boolean
-  } | null>(null)
+  // Set once everything is saved: opens the new event in the list
+  const [finishedId, setFinishedId] = useState<string>()
+  const client = useQueryClient()
 
   const [tool, setTool] = useState<MapTool>('price')
   const allSections = useMemo(
@@ -195,6 +201,9 @@ export function CreateEventPage() {
     Object.keys(draft.assignments).length === 0
 
   const locked = phase === 'working' || created
+  const changed = (Object.keys(draft) as (keyof EventDraft)[]).some(
+    (key) => JSON.stringify(draft[key]) !== JSON.stringify(blank[key]),
+  )
 
   function patch(changes: Partial<EventDraft>) {
     setDraft((current) => ({ ...current, ...changes }))
@@ -332,7 +341,8 @@ export function CreateEventPage() {
   )
   const describe = useCallback(
     (el: Section) => {
-      if (draft.closedSections.includes(el.name)) return `${el.name} · closed`
+      if (draft.closedSections.includes(el.name))
+        return sectionLabel(el.name, true)
       const tier = draft.tiers.find((t) => t.key === draft.assignments[el.name])
       return `${el.name} · ${tier ? tier.name || 'unnamed tier' : 'no price yet'} · ${placesIn(el).toLocaleString()} places`
     },
@@ -359,11 +369,17 @@ export function CreateEventPage() {
         { venueId: venue.id, layoutId: layoutSummary.id, draft },
         progress.current,
       )
-      setCreated(true)
       const { eventId, eventStatus } = progress.current
-      if (eventId)
-        setCreatedEvent({ id: eventId, live: eventStatus === 'approved' })
-      setPhase('done')
+      refreshEventLists(client)
+      if (eventStatus === 'approved')
+        toast.success('Event created', {
+          description: "It's live and ready to book.",
+        })
+      else
+        toast.success('Event submitted', {
+          description: 'It goes on sale once an admin approves it.',
+        })
+      setFinishedId(eventId)
     } catch (caught) {
       setPhase('idle')
       setCreated(Boolean(progress.current.eventId))
@@ -443,20 +459,6 @@ export function CreateEventPage() {
     void run()
   }
 
-  function startAnother() {
-    progress.current = emptyProgress()
-    const fresh = blankDraft()
-    setDraft(fresh)
-    setActiveKey(fresh.tiers[0].key)
-    setErrors({})
-    setFailure(null)
-    setCreated(false)
-    setCreatedEvent(null)
-    setPhase('idle')
-    setStep(0)
-    setReached(0)
-  }
-
   const summary: ErrorItem[] = Object.entries(errors)
     .filter(([key]) => stepOf(key) === step)
     .map(([key, message]) => ({
@@ -464,31 +466,14 @@ export function CreateEventPage() {
       message,
     }))
 
-  if (phase === 'done' && createdEvent) {
-    const live = createdEvent.live
+  // Rendered, not called after the save, so someone who left meanwhile stays put
+  if (finishedId)
     return (
-      <section className="flex max-w-xl flex-col gap-4">
-        <PageHeader size="md" title="Event created" />
-        <Notice tone="success">
-          {live
-            ? 'Your event is live and its seats are ready to book.'
-            : 'Your event was submitted for admin approval. It goes on sale once approved.'}
-        </Notice>
-        <div className="flex flex-wrap gap-3">
-          <ButtonLink
-            variant="primary"
-            size="lg"
-            to={`/events/${createdEvent.id}`}
-          >
-            View event
-          </ButtonLink>
-          <Button variant="outline" size="lg" onClick={startAnother}>
-            Create another
-          </Button>
-        </div>
-      </section>
+      <Navigate
+        to={`/${isAdmin ? 'admin' : 'organizer'}/events?view=all&selected=${finishedId}`}
+        replace
+      />
     )
-  }
 
   const typeSwitch = isAdmin && (
     <fieldset className="flex flex-col gap-2" disabled={locked}>
@@ -564,6 +549,7 @@ export function CreateEventPage() {
 
   return (
     <form onSubmit={handleSubmit} noValidate>
+      <UnsavedChanges when={changed} />
       <Steps
         title={
           <>
@@ -808,9 +794,11 @@ export function CreateEventPage() {
 
             <CategoryField
               {...details}
-              categories={(categories.data?.list ?? []).filter(
-                (category) => isAdmin || !category.admin_only,
-              )}
+              categories={
+                isAdmin
+                  ? (categories.data?.list ?? [])
+                  : openCategories(categories.data?.list)
+              }
             />
             <AboutFields {...details} />
             <DateFields
@@ -857,32 +845,29 @@ export function CreateEventPage() {
               className="flex flex-wrap gap-x-4 gap-y-1 text-sm"
             >
               {draft.tiers.map((tier, index) => (
-                <li key={tier.key} className="flex items-center gap-1.5">
-                  <KeyDot color={tierColor(ranks.get(tier.key) ?? 0)} />
+                <KeyItem
+                  key={tier.key}
+                  color={tierColor(ranks.get(tier.key) ?? 0)}
+                >
                   {tier.name || `Tier ${index + 1}`}
-                </li>
+                </KeyItem>
               ))}
-              <li className="flex items-center gap-1.5">
-                <KeyDot className="border-dashed border-flame bg-card" />
+              <KeyItem className="border-dashed border-hairline-strong bg-card">
                 No price yet
-              </li>
-              <li className="flex items-center gap-1.5">
-                <KeyDot className="bg-sand-raised [background-image:repeating-linear-gradient(45deg,transparent_0_2px,var(--hairline-strong)_2px_4px)]" />
+              </KeyItem>
+              <KeyItem className="bg-sand-raised [background-image:repeating-linear-gradient(45deg,transparent_0_2px,var(--hairline-strong)_2px_4px)]">
                 Closed for this event
-              </li>
+              </KeyItem>
             </ul>
-            <dl className="flex flex-wrap gap-x-8 gap-y-2">
-              {[
+            <Facts
+              large
+              className="flex flex-wrap gap-x-8 gap-y-2"
+              items={[
                 ['Tickets for sale', forSale.toLocaleString()],
                 ['Sections closed', draft.closedSections.length],
                 ['Single seats closed', draft.closedSeats.length],
-              ].map(([label, value]) => (
-                <div key={label}>
-                  <dt className="text-[13px] text-muted-foreground">{label}</dt>
-                  <dd className="tabular font-display text-2xl">{value}</dd>
-                </div>
-              ))}
-            </dl>
+              ]}
+            />
             <TierEditor
               currency={currency}
               tiers={draft.tiers}
