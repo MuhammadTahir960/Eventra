@@ -1,3 +1,4 @@
+import { Facts } from '@/components/Workbench'
 import { Link } from 'react-router-dom'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { failedToLoad } from '@/lib/failed-to-load'
@@ -5,6 +6,7 @@ import { LoadError } from '@/components/LoadError'
 import { ButtonLink } from '@/components/ui/button-link'
 import { formatDateTime } from '@/lib/format'
 import { usePageTitle } from '@/lib/use-page-title'
+import { ORGANIZER_SHARE_PERCENT } from '@/lib/constants'
 import {
   useCompletedEvents,
   useOrganizerDashboard,
@@ -13,7 +15,7 @@ import {
 import type { AttentionItem } from '../components/Attention'
 import { CompletedEvents } from '../components/CompletedEvents'
 import { FIRST_COMPLETED } from '../constants'
-import { MoneyTable } from '../components/MoneyTable'
+import { Totals } from '../components/Totals'
 import { UpcomingList } from '../components/UpcomingList'
 import { DashboardLayout } from '../components/DashboardLayout'
 import { LatestSales } from '../components/LatestSales'
@@ -102,7 +104,7 @@ function NewOrganizer() {
           ],
           [
             'Sell, then get paid',
-            'You keep 90% of ticket revenue, card fees included. Payouts open a little over a day after the event ends.',
+            `You keep ${ORGANIZER_SHARE_PERCENT}% of ticket revenue, card fees included. Payouts open a little over a day after the event ends.`,
           ],
         ].map(([title, body], index) => (
           <li
@@ -180,21 +182,15 @@ export function OrganizerDashboardPage() {
       totals={{
         title: 'Money and tickets, all time',
         body: (
-          <>
-            <div className="flex flex-wrap items-center gap-x-8 gap-y-4 rounded-3xl bg-ink px-6 py-5 text-sand">
-              <p className="flex items-baseline gap-3">
-                <span className="font-display tabular text-[52px] leading-none text-flame">
-                  {data.tickets.sold.toLocaleString()}
-                </span>
-                <span className="text-[17px]">
-                  <span className="font-semibold">tickets sold</span>{' '}
-                  <span className="text-ink-muted">
-                    · {data.tickets.free.toLocaleString()} free
-                  </span>
-                </span>
-              </p>
-              <dl className="tabular flex flex-[1_1_26rem] flex-wrap gap-y-3">
-                {[
+          <Totals
+            scope="organizer"
+            tickets={data.tickets}
+            money={data.money}
+            counts={
+              <Facts
+                large
+                className="flex flex-[1_1_26rem] flex-wrap gap-x-0 gap-y-3 *:flex-[1_1_7rem] *:border-l *:border-ink-line *:pl-4"
+                items={[
                   ['Events with sales', data.tickets.events.toLocaleString()],
                   [
                     'Attended',
@@ -202,31 +198,20 @@ export function OrganizerDashboardPage() {
                       ? '—'
                       : `${data.tickets.attended_percent}%`,
                   ],
-                ].map(([label, value]) => (
-                  <div
-                    key={label}
-                    className="flex-[1_1_7rem] border-l border-ink-line pl-4"
-                  >
-                    <dt className="text-[13px] text-ink-muted">{label}</dt>
-                    <dd className="font-display text-2xl">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-            {data.money.length > 0 && (
+                ]}
+              />
+            }
+            note={
               <>
-                <MoneyTable rows={data.money} scope="organizer" />
-                <p className="max-w-[70ch] text-[13px] text-muted-foreground">
-                  Your share is 90% of what stays after refunds, card fees
-                  included. Payouts open a little over a day after an event
-                  ends, and an Eventra admin sends each one.{' '}
-                  <Link to="/organizer/payouts" className="link">
-                    See payouts
-                  </Link>
-                </p>
+                Your share is {ORGANIZER_SHARE_PERCENT}% of what stays after
+                refunds, card fees included. Payouts open a little over a day
+                after an event ends, and an Eventra admin sends each one.{' '}
+                <Link to="/organizer/payouts" className="link">
+                  See payouts
+                </Link>
               </>
-            )}
-          </>
+            }
+          />
         ),
       }}
       side={{

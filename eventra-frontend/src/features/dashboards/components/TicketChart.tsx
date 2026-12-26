@@ -39,7 +39,7 @@ export function TicketChart({ days }: { days: DailyTickets[] }) {
 
   return (
     <figure className="flex flex-1 flex-col gap-3">
-      <figcaption className="text-[15px] text-muted-foreground">
+      <figcaption className="text-body text-muted-foreground">
         {summary}
       </figcaption>
 
@@ -95,7 +95,7 @@ export function TicketChart({ days }: { days: DailyTickets[] }) {
                   )}
                   {hovered === index && (
                     <span
-                      className="absolute left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg bg-ink px-2.5 py-1.5 text-[13px] text-sand"
+                      className="absolute left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg bg-ink px-2.5 py-1.5 text-caption text-sand"
                       style={{
                         bottom: `calc(${(day.tickets / top) * 100}% + 1.5rem)`,
                       }}

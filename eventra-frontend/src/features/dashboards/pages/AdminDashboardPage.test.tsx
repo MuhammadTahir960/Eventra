@@ -72,6 +72,12 @@ describe('AdminDashboardPage', () => {
 
     expect(await screen.findByText('2 in review')).toBeInTheDocument()
     expect(screen.getByText('3 failed refunds')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'mark it as paid' }),
+    ).toHaveAttribute(
+      'href',
+      expect.stringContaining('/refund/?status__exact=failed'),
+    )
     expect(screen.getByText(/£90.00/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry refunds' }))

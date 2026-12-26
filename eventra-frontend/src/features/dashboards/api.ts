@@ -1,3 +1,4 @@
+import type { EventLocation } from '@/features/events/types'
 import type { Role } from '@/features/auth/auth-store'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api-client'
@@ -59,17 +60,12 @@ export interface DailyTickets {
   tickets: number
 }
 
-export interface Place {
-  country: string
-  city: string
-}
-
 interface Dashboard {
   tickets: TicketTotals
   money: MoneyRow[]
   upcoming: UpcomingEvent[]
   daily_tickets: DailyTickets[]
-  locations: Place[]
+  locations: EventLocation[]
 }
 
 // Payouts ready to send, per currency (amounts are never summed across them)
