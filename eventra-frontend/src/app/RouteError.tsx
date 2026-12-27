@@ -22,7 +22,7 @@ export function RouteError() {
   usePageTitle(stale ? 'Eventra has been updated' : 'Something went wrong')
 
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className="flex min-h-(--app-height) flex-col">
       <header className="gutter mx-auto flex h-16 w-full max-w-[1264px] items-center">
         <a href="/" aria-label="Eventra home" className="py-3">
           <Logo height={22} />

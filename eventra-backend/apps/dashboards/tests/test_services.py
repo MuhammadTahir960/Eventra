@@ -18,6 +18,7 @@ from ..services import (
     daily_ticket_counts,
     money_by_currency,
     ticket_totals,
+    upcoming_events,
 )
 
 pytestmark = pytest.mark.django_db
@@ -133,6 +134,23 @@ class TestTicketTotals:
         totals = ticket_totals(Ticket.objects.paid())
 
         assert (totals["attended"], totals["attended_percent"]) == (1, 100)
+
+
+class TestUpcomingEvents:
+    @pytest.mark.parametrize(
+        "prices, is_free",
+        [(["0.00"], True), (["0.00", "20.00"], False), ([], False)],
+    )
+    def test_free_means_every_tier_is_free_whatever_has_sold(self, prices, is_free):
+        event = EventFactory(status=Event.Status.APPROVED)
+        for price in prices:
+            tier = TicketTierFactory(event=event, price=price)
+            if tier.price == "0.00":
+                paid_booking(event, (tier, "0.00"))
+
+        [row] = upcoming_events(Event.objects.all())
+
+        assert row["is_free"] is is_free
 
 
 class TestDailyTicketCounts:

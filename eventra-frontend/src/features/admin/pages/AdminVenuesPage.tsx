@@ -1,32 +1,24 @@
-import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { useConfirm } from '@/lib/use-dialog-open'
 import { failedToLoad } from '@/lib/failed-to-load'
 import { LoadError } from '@/components/LoadError'
 import { EmptyState } from '@/components/EmptyState'
 import { ImageWithFallback } from '@/components/ImageWithFallback'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { PageHeader } from '@/components/PageHeader'
+import { NoPhoto } from '@/components/PhotoField'
 import { Facts, Workbench } from '@/components/Workbench'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { useVenues } from '@/features/catalog/hooks'
 import type { Venue } from '@/features/catalog/types'
 import { useVenueLayouts } from '@/features/seating/hooks'
-import { errorMessage } from '@/lib/api-client'
 import { countryName } from '@/lib/format'
 import { useSelection } from '@/lib/use-selection'
 import { usePageTitle } from '@/lib/use-page-title'
 import { VenueTable } from '../components/VenueTable'
 import { useTrashVenue } from '../api'
-
-function NoPhoto({ text }: { text: string }) {
-  return (
-    <span className="grid size-full place-items-center text-sm text-muted-foreground">
-      {text}
-    </span>
-  )
-}
 
 // Refused while the venue has events that haven't finished; the server says how many
 function MoveToTrashButton({
@@ -36,34 +28,25 @@ function MoveToTrashButton({
   venue: Venue
   onDone: () => void
 }) {
-  const [open, setOpen] = useState(false)
   const trash = useTrashVenue()
+  const { dialog, close } = useConfirm(trash, 'The venue could not be moved.')
 
   return (
     <ConfirmDialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) trash.reset()
-      }}
+      {...dialog}
       trigger={<Button variant="destructive">Move to trash</Button>}
       title={`Move ${venue.name} to the trash?`}
       description="It leaves the venue list and new events can’t choose it. Restore it from the Trash to bring it back with its seat maps."
       confirmLabel="Move to trash"
       destructive
-      pending={trash.isPending}
       onConfirm={() =>
         trash.mutate(venue.id, {
           onSuccess: () => {
-            setOpen(false)
+            close()
             onDone()
             toast.success('Moved to the trash', { description: venue.name })
           },
         })
-      }
-      error={
-        trash.isError &&
-        errorMessage(trash.error, 'The venue could not be moved.')
       }
     />
   )
@@ -88,7 +71,7 @@ function VenuePanel({
             className="size-full object-cover"
           />
         ) : (
-          <NoPhoto text="No photo yet" />
+          <NoPhoto />
         )}
       </div>
       <h2 className="font-display text-[26px] leading-tight">{venue.name}</h2>
@@ -101,7 +84,7 @@ function VenuePanel({
         ]}
       />
       <div className="flex flex-col gap-1.5">
-        <h3 className="text-[13px] font-semibold">Seat maps</h3>
+        <h3 className="text-caption font-semibold">Seat maps</h3>
         {layouts.data?.length === 0 && (
           <p className="text-sm text-muted-foreground">
             None yet, so this venue can’t hold events.

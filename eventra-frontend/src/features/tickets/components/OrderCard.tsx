@@ -65,7 +65,7 @@ export function OrderCard({
   return (
     <li
       className={cn(
-        'relative overflow-hidden rounded-[22px] transition-[flex-grow,translate] duration-600 ease-out motion-reduce:transition-none',
+        'relative overflow-hidden rounded-card transition-[flex-grow,translate] duration-600 ease-out motion-reduce:transition-none',
         // Not ink-panel while open: its colours would reach the tickets' panel
         open
           ? 'bg-ink'
@@ -74,7 +74,7 @@ export function OrderCard({
             : 'border border-border bg-card',
         onShelf &&
           // With a row below open, the spines share the shelf
-          'lg:min-w-0 lg:basis-[7.6%] lg:rounded-[28px] lg:group-not-has-[article]/shelf:grow',
+          'lg:min-w-0 lg:basis-[7.6%] lg:rounded-card-lg lg:group-not-has-[article]/shelf:grow',
         onShelf && (open ? 'lg:grow' : 'lg:hover:-translate-y-2'),
       )}
     >
@@ -108,7 +108,7 @@ export function OrderCard({
           <span
             className={cn(
               'col-start-2 text-sm whitespace-nowrap',
-              onShelf && 'lg:mt-2 lg:text-[13px] xl:text-sm',
+              onShelf && 'lg:mt-2 lg:text-caption xl:text-sm',
             )}
           >
             {event &&
@@ -116,7 +116,7 @@ export function OrderCard({
           </span>
           <span
             className={cn(
-              'col-start-3 row-span-2 row-start-1 text-[13px] font-semibold whitespace-nowrap',
+              'col-start-3 row-span-2 row-start-1 text-caption font-semibold whitespace-nowrap',
               onShelf && 'lg:order-2 xl:text-sm',
             )}
           >
@@ -190,7 +190,7 @@ function OpenOrder({
         )}
       >
         {upcoming && event && (
-          <span className="inline-block rounded-full bg-sand/85 px-3.5 py-1.5 text-[15px] font-semibold text-ink backdrop-blur-lg">
+          <span className="inline-block rounded-full bg-sand/85 px-3.5 py-1.5 text-body font-semibold text-ink backdrop-blur-lg">
             {relativeDay(event.start_datetime, event.time_zone)}
           </span>
         )}
@@ -207,7 +207,7 @@ function OpenOrder({
           </Link>
         </h2>
         {event && (
-          <p className="text-sm lg:text-[15px]">
+          <p className="text-sm lg:text-body">
             <time dateTime={event.start_datetime}>
               {formatDateTimeLong(event.start_datetime, event.time_zone)}
             </time>
@@ -240,7 +240,7 @@ function OpenOrder({
         )}
       </div>
 
-      <div className="relative mx-2.5 flex rounded-2xl bg-card p-4 lg:absolute lg:inset-y-5 lg:right-5 lg:mx-0 lg:w-68 lg:overflow-y-auto lg:rounded-[22px] lg:bg-sand/90 lg:backdrop-blur-xl xl:w-75">
+      <div className="relative mx-2.5 flex rounded-2xl bg-card p-4 lg:absolute lg:inset-y-5 lg:right-5 lg:mx-0 lg:w-68 lg:overflow-y-auto lg:rounded-card lg:bg-sand/90 lg:backdrop-blur-xl xl:w-75">
         <div className="m-auto flex w-full flex-col items-center text-center">
           <TicketPicker order={order} />
           {event &&
@@ -302,7 +302,7 @@ function TicketPicker({ order: { event, tickets } }: { order: Order }) {
                 setPicked(item.id)
                 pdf.reset()
               }}
-              className="tabular size-11 rounded-full border border-ink text-[15px] font-semibold transition-colors hover:bg-ink/10 aria-pressed:bg-ink aria-pressed:text-sand"
+              className="tabular size-11 rounded-full border border-ink text-body font-semibold transition-colors hover:bg-ink/10 aria-pressed:bg-ink aria-pressed:text-sand"
             >
               {index + 1}
             </button>

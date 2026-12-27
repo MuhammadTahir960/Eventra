@@ -1,15 +1,28 @@
 import { useEffect, useMemo, type ComponentProps } from 'react'
 import { FormField } from '@/components/FormField'
 import { MAX_PHOTO_MB, PHOTO_TYPES } from '@/lib/photo'
+import { cn } from '@/lib/utils'
 
-export function PhotoInput(props: ComponentProps<'input'>) {
+export function PhotoInput({ className, ...props }: ComponentProps<'input'>) {
   return (
     <input
       {...props}
       type="file"
       accept={PHOTO_TYPES}
-      className="text-sm file:mr-3 file:h-11 file:rounded-md file:border file:border-hairline-strong file:bg-card file:px-3 file:text-sm file:font-medium hover:file:bg-muted"
+      className={cn(
+        'text-sm file:mr-3 file:h-11 file:rounded-md file:border file:border-hairline-strong file:bg-card file:px-3 file:text-sm file:font-medium hover:file:bg-muted',
+        className,
+      )}
     />
+  )
+}
+
+// Fills the box where a photo would be
+export function NoPhoto({ text = 'No photo yet' }: { text?: string }) {
+  return (
+    <span className="grid size-full place-items-center text-sm text-muted-foreground">
+      {text}
+    </span>
   )
 }
 
@@ -64,9 +77,7 @@ export function PhotoField({
                 className="size-full object-cover"
               />
             ) : (
-              <span className="grid size-full place-items-center text-sm text-muted-foreground">
-                No photo yet
-              </span>
+              <NoPhoto />
             )}
           </div>
           <PhotoInput

@@ -1,8 +1,9 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { QueueItem, Workbench } from '@/components/Workbench'
 import { failedToLoad } from '@/lib/failed-to-load'
 import { LoadError } from '@/components/LoadError'
+import { LoadingBlock } from '@/components/LoadingBlock'
+import { type ClubKind, useAddClub, useAddSport, useReplaceLogo } from '../api'
 import { useSelection } from '@/lib/use-selection'
 import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
@@ -11,32 +12,16 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useLeagues, useSports, useTeams } from '@/features/catalog/hooks'
 import type { League, Sport, Team } from '@/features/catalog/types'
-import { PHOTO_TYPES, photoError } from '@/lib/photo'
-import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
-import { ImageWithFallback } from '@/components/ImageWithFallback'
+import { photoError } from '@/lib/photo'
+import { errorMessage } from '@/lib/api-client'
 import { PhotoInput } from '@/components/PhotoField'
 import { plural } from '@/lib/format'
-import { initial } from '@/lib/initial'
+import { TeamBadge } from '@/features/events/components/TeamBadge'
 import { usePageTitle } from '@/lib/use-page-title'
 
-// The first field's message, else the general one
-const messageOf = (caught: unknown, fallback: string) =>
-  Object.values(firstFieldErrors(caught))[0] ?? errorMessage(caught, fallback)
-
 function AddSport() {
-  const client = useQueryClient()
   const [name, setName] = useState('')
-  const add = useMutation({
-    mutationFn: () =>
-      apiFetch<Sport>('/sports/', {
-        method: 'POST',
-        body: { name: name.trim() },
-      }),
-    onSuccess: () => {
-      setName('')
-      void client.invalidateQueries({ queryKey: ['catalog', 'sports'] })
-    },
-  })
+  const add = useAddSport()
 
   return (
     <>
@@ -44,7 +29,8 @@ function AddSport() {
         className="flex items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault()
-          if (name.trim()) add.mutate()
+          if (name.trim())
+            add.mutate(name.trim(), { onSuccess: () => setName('') })
         }}
       >
         <div className="flex-1">
@@ -66,21 +52,10 @@ function AddSport() {
       </form>
       {add.isError && (
         <Notice tone="error">
-          {messageOf(add.error, 'The sport could not be added.')}
+          {errorMessage(add.error, 'The sport could not be added.')}
         </Notice>
       )}
     </>
-  )
-}
-
-function ClubLetter({ name }: { name: string }) {
-  return (
-    <span
-      aria-hidden
-      className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-sm font-medium"
-    >
-      {initial(name)}
-    </span>
   )
 }
 
@@ -90,43 +65,17 @@ function ClubList({
   items,
   sport,
 }: {
-  kind: 'leagues' | 'teams'
+  kind: ClubKind
   items: (League | Team)[]
   sport: Sport
 }) {
-  const client = useQueryClient()
   const label = kind === 'leagues' ? 'League' : 'Team'
   const [name, setName] = useState('')
   const [logo, setLogo] = useState<File | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const refresh = () =>
-    void client.invalidateQueries({ queryKey: ['catalog', kind] })
-
-  const add = useMutation({
-    mutationFn: () =>
-      apiFetch(`/${kind}/`, {
-        method: 'POST',
-        body: { name: name.trim(), sport: sport.id, ...(logo ? { logo } : {}) },
-      }),
-    onSuccess: () => {
-      setName('')
-      setLogo(null)
-      refresh()
-    },
-    onError: (caught) =>
-      setError(
-        messageOf(caught, `The ${label.toLowerCase()} could not be added.`),
-      ),
-  })
-
-  const replaceLogo = useMutation({
-    mutationFn: ({ id, file }: { id: string; file: File }) =>
-      apiFetch(`/${kind}/${id}/`, { method: 'PATCH', body: { logo: file } }),
-    onSuccess: refresh,
-    onError: (caught) =>
-      setError(messageOf(caught, 'The logo could not be uploaded.')),
-  })
+  const add = useAddClub(kind)
+  const replaceLogo = useReplaceLogo(kind)
 
   function pickLogo(file: File | undefined, onOk: (file: File) => void) {
     setError(null)
@@ -136,12 +85,30 @@ function ClubList({
     onOk(file)
   }
 
-  function handleSubmit(event: FormEvent) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    const form = event.currentTarget
     setError(null)
     if (!name.trim())
       return setError(`Enter a name for the ${label.toLowerCase()}.`)
-    add.mutate()
+    add.mutate(
+      { name: name.trim(), sport: sport.id, ...(logo ? { logo } : {}) },
+      {
+        onSuccess: () => {
+          setName('')
+          setLogo(null)
+          // Empties the file picker, which React can't
+          form.reset()
+        },
+        onError: (caught) =>
+          setError(
+            errorMessage(
+              caught,
+              `The ${label.toLowerCase()} could not be added.`,
+            ),
+          ),
+      },
+    )
   }
 
   return (
@@ -164,28 +131,28 @@ function ClubList({
             key={item.id}
             className="flex items-center gap-3 border-b border-border py-2.5 last:border-b-0"
           >
-            {item.logo ? (
-              <ImageWithFallback
-                src={item.logo}
-                alt=""
-                fallback={<ClubLetter name={item.name} />}
-                className="size-9 shrink-0 object-contain"
-              />
-            ) : (
-              <ClubLetter name={item.name} />
-            )}
+            <TeamBadge team={item} className="size-9" />
             <span className="min-w-0 flex-1 font-medium break-words">
               {item.name}
             </span>
-            <label className="cursor-pointer rounded-md px-2.5 py-1.5 text-[13px] font-semibold text-flame-text hover:bg-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
+            <label className="cursor-pointer rounded-md px-2.5 py-1.5 text-caption font-semibold text-flame-text hover:bg-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
               {item.logo ? 'Replace logo' : 'Add logo'}
-              <input
-                type="file"
-                accept={PHOTO_TYPES}
+              <PhotoInput
                 className="sr-only"
                 onChange={(e) =>
                   pickLogo(e.target.files?.[0], (file) =>
-                    replaceLogo.mutate({ id: item.id, file }),
+                    replaceLogo.mutate(
+                      { id: item.id, logo: file },
+                      {
+                        onError: (caught) =>
+                          setError(
+                            errorMessage(
+                              caught,
+                              'The logo could not be uploaded.',
+                            ),
+                          ),
+                      },
+                    ),
                   )
                 }
               />
@@ -231,6 +198,9 @@ export function AdminSportsPage() {
   const sports = useSports()
   const leagues = useLeagues()
   const teams = useTeams()
+  // Shown together: a missing list would read as "no teams"
+  const lists = [sports, leagues, teams]
+  const failed = lists.find((list) => failedToLoad(list))
   const sportList = sports.data ?? []
   const allLeagues = [...(leagues.data?.values() ?? [])]
   const allTeams = [...(teams.data?.values() ?? [])]
@@ -247,8 +217,10 @@ export function AdminSportsPage() {
         title="Sports"
         description="Sports, leagues and teams used for match listings. Team logos appear on match cards."
       />
-      {failedToLoad(sports) ? (
-        <LoadError query={sports} />
+      {failed ? (
+        <LoadError query={failed} />
+      ) : lists.some((list) => list.isPending) ? (
+        <LoadingBlock label="Loading sports" className="h-64" />
       ) : (
         <Workbench
           panelKey={selected}

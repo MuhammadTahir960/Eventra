@@ -1,4 +1,4 @@
-import { formatMoney, plural } from '@/lib/format'
+import { formatDateTime, formatMoney, plural } from '@/lib/format'
 import type { AuditEntry } from './api'
 
 // The details after the target's name, as a plain sentence. Amounts and notes
@@ -7,6 +7,8 @@ export function auditDetails(entry: AuditEntry): string {
   const d = entry.details
   const amount = (value: unknown) =>
     formatMoney(String(value ?? '0'), String(d.currency ?? ''))
+  const time = (value: unknown) =>
+    formatDateTime(String(value), String(d.time_zone))
   switch (entry.action) {
     case 'approved':
       return 'is approved and on sale.'
@@ -17,12 +19,18 @@ export function auditDetails(entry: AuditEntry): string {
     case 'cancelled_event':
     case 'voided_event':
       return `${entry.action === 'voided_event' ? 'was voided after it completed' : 'was cancelled'}. ${plural(Number(d.tickets_refunded), 'ticket')} refunded in full.`
+    case 'postponed_event':
+      return `was postponed from ${time(d.old)} to ${time(d.new)}.`
+    case 'extended_event':
+      return `now ends ${time(d.new)}, not ${time(d.old)}.`
     case 'partial_refund':
       return `got ${d.percent}% of every ticket back: ${amount(d.amount)} to ${plural(Number(d.buyers), 'buyer')}.`
     case 'price_drop_refund':
       return `had a lower ticket price refunded: ${amount(d.amount)} to ${plural(Number(d.buyers), 'buyer')}.`
     case 'retried_refunds':
-      return `had ${d.failed_refunds} failed refunds sent again.`
+      return `had ${plural(Number(d.failed_refunds), 'failed refund')} sent again.`
+    case 'refund_paid_by_hand':
+      return `had a refused refund of ${amount(d.amount)} paid back to ${entry.person_name} by hand.`
     case 'sent_payout':
       return `paid out ${amount(d.amount)} to ${d.partner || entry.person_name}${d.account ? `, account ${d.account}` : ''}.`
     case 'added_venue':

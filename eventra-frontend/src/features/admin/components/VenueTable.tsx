@@ -39,7 +39,7 @@ export function VenueTable({
               >
                 {venue.name}
               </button>
-              <span className="block text-[13px] text-muted-foreground">
+              <span className="block text-caption text-muted-foreground">
                 {venue.city}, {countryName(venue.country)}
               </span>
             </td>

@@ -1,4 +1,5 @@
 import type { Scope } from '@/features/dashboards/api'
+import { PAYOUT_LABEL } from '@/features/dashboards/constants'
 import { usePayOut, useRefundPart, useRetryPayout } from '@/features/admin/api'
 import { useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -10,73 +11,65 @@ import { TextField } from '@/components/TextField'
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
-import { errorMessage, firstFieldErrors } from '@/lib/api-client'
-import { formatDateTime, formatMoney } from '@/lib/format'
+import { firstFieldErrors } from '@/lib/api-client'
+import { formatDateTime, formatDateTimeZoned, formatMoney } from '@/lib/format'
 import {
-  PAYOUT_STATUS,
+  PAYOUT_TONE,
   describePaidTo,
   useAwaitingPayouts,
   usePayouts,
   type AwaitingPayout,
   type Payout,
 } from '../api'
+import { useConfirm } from '@/lib/use-dialog-open'
 import { usePageTitle } from '@/lib/use-page-title'
-import { CancelEventButton } from './OrganizerEventsPage'
+import { CancelEventButton } from '../components/CancelEventButton'
 import { toast } from 'sonner'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { Pagination } from '@/components/Pagination'
-import { ViewTabs } from '@/components/ViewTabs'
+import { Segmented } from '@/components/Segmented'
 import { Facts, KeyFigure, QueueItem, Workbench } from '@/components/Workbench'
 import { useSelection } from '@/lib/use-selection'
 import { pageParam } from '@/lib/ids'
 import { listParams, type Page } from '@/lib/pagination'
 import { cn } from '@/lib/utils'
+import { EVENTRA_FEE_PERCENT, ORGANIZER_SHARE_PERCENT } from '@/lib/constants'
 
 function RetryButton({ payout }: { payout: Payout }) {
-  const [open, setOpen] = useState(false)
   const settle = useRetryPayout()
+  const { dialog, close } = useConfirm(
+    settle,
+    'The payout could not be retried.',
+  )
 
   return (
     <ConfirmDialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) settle.reset()
-      }}
+      {...dialog}
       trigger={<Button variant="primary">Retry payout</Button>}
       title="Retry this payout?"
       description={`Tries again to pay ${formatMoney(payout.net_amount, payout.currency)} for "${payout.event_title}" to ${describePaidTo(payout.paid_to)}.`}
       confirmLabel="Retry payout"
-      pending={settle.isPending}
       onConfirm={() =>
         settle.mutate(payout.id, {
           onSuccess: () => {
-            setOpen(false)
+            close()
             toast.success('Payout is being retried', {
               description: 'Its status updates once it completes.',
             })
           },
         })
       }
-      error={
-        settle.isError &&
-        errorMessage(settle.error, 'The payout could not be retried.')
-      }
     />
   )
 }
 
 function PayOutButton({ row }: { row: AwaitingPayout }) {
-  const [open, setOpen] = useState(false)
   const payOut = usePayOut()
+  const { dialog, close } = useConfirm(payOut, 'The payout could not be made.')
 
   return (
     <ConfirmDialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) payOut.reset()
-      }}
+      {...dialog}
       trigger={
         <Button variant="primary">
           Pay out {formatMoney(row.net_amount, row.currency)}
@@ -85,20 +78,15 @@ function PayOutButton({ row }: { row: AwaitingPayout }) {
       title="Pay out this event?"
       description={`Pays ${formatMoney(row.net_amount, row.currency)} for "${row.event_title}" to ${describePaidTo(row.paid_to)}. After this the event can no longer be voided.`}
       confirmLabel="Pay out"
-      pending={payOut.isPending}
       onConfirm={() =>
         payOut.mutate(row.event_id, {
           onSuccess: () => {
-            setOpen(false)
+            close()
             toast.success('Payout is on its way', {
               description: 'Its status updates once it settles.',
             })
           },
         })
-      }
-      error={
-        payOut.isError &&
-        errorMessage(payOut.error, 'The payout could not be made.')
       }
     />
   )
@@ -106,29 +94,31 @@ function PayOutButton({ row }: { row: AwaitingPayout }) {
 
 // An event cut short: every buyer gets the same share back, once, before payout
 function RefundPartButton({ row }: { row: AwaitingPayout }) {
-  const [open, setOpen] = useState(false)
   const [percent, setPercent] = useState('')
   const [touched, setTouched] = useState(false)
   const refund = useRefundPart()
+  const { dialog, close } = useConfirm(
+    refund,
+    'The refund could not be started.',
+  )
   const value = Number(percent)
   const valid = Number.isInteger(value) && value >= 1 && value <= 99
   const serverError = firstFieldErrors(refund.error).percent
 
   return (
     <ConfirmDialog
-      open={open}
+      {...dialog}
+      error={!serverError && dialog.error}
       onOpenChange={(next) => {
-        setOpen(next)
+        dialog.onOpenChange(next)
         setPercent('')
         setTouched(false)
-        if (!next) refund.reset()
       }}
       trigger={<Button variant="outline">Refund part of every ticket…</Button>}
       title="Refund part of every ticket?"
       description={`Each buyer of "${row.event_title}" gets this share of what they paid back on their card. The payout shrinks to match. This can be done once.`}
       confirmLabel="Refund buyers"
       destructive
-      pending={refund.isPending}
       onConfirm={() => {
         setTouched(true)
         if (!valid) return
@@ -136,7 +126,7 @@ function RefundPartButton({ row }: { row: AwaitingPayout }) {
           { eventId: row.event_id, percent: value },
           {
             onSuccess: (result) => {
-              setOpen(false)
+              close()
               const buyers =
                 result.refunds === 1
                   ? '1 buyer is'
@@ -151,11 +141,6 @@ function RefundPartButton({ row }: { row: AwaitingPayout }) {
           },
         )
       }}
-      error={
-        refund.isError &&
-        !serverError &&
-        errorMessage(refund.error, 'The refund could not be started.')
-      }
     >
       <TextField
         id={`refund-part-${row.event_id}`}
@@ -236,9 +221,12 @@ function PayoutAmounts({
       />
       <MoneyLines
         lines={[
-          ['Gross sales', formatMoney(money.gross_revenue, money.currency)],
           [
-            'Eventra’s 10%',
+            'Sales after refunds',
+            formatMoney(money.gross_revenue, money.currency),
+          ],
+          [
+            `Eventra’s ${EVENTRA_FEE_PERCENT}%`,
             `−${formatMoney(money.platform_fee, money.currency)}`,
           ],
         ]}
@@ -278,20 +266,23 @@ function AwaitingPanel({ row, scope }: { row: AwaitingPayout; scope: Scope }) {
         {!row.paid_to
           ? 'Needs payout details'
           : ready
-            ? 'Ready to pay out'
-            : 'Waiting for the 24 hours'}
+            ? PAYOUT_LABEL.ready
+            : PAYOUT_LABEL.waiting}
       </StatusBadge>
       <h2 className="font-display text-[28px] leading-tight">
         {row.event_title}
       </h2>
       <p className="tabular text-muted-foreground">
-        Completed {formatDateTime(row.completed_at)}
+        Completed {formatDateTimeZoned(row.completed_at, row.time_zone)}
         {row.venue_name && ` · ${row.venue_name}`}
       </p>
       <PayoutAmounts
         scope={scope}
         money={row}
-        when={['Available from', formatDateTime(row.payout_available_at)]}
+        when={[
+          'Available from',
+          formatDateTimeZoned(row.payout_available_at, row.time_zone),
+        ]}
       />
       {scope === 'admin' ? (
         <div className="flex flex-wrap gap-2 border-t border-border pt-4">
@@ -310,7 +301,7 @@ function AwaitingPanel({ row, scope }: { row: AwaitingPayout; scope: Scope }) {
         <p className="border-t border-border pt-4 text-sm text-muted-foreground">
           {!row.paid_to
             ? 'Add your payout details so an Eventra admin can send it.'
-            : 'An Eventra admin sends it once the 24 hours after the event are up. You’ll get an email when it’s on its way.'}
+            : 'Payouts open a little over a day after the event ends, and an Eventra admin sends each one. You’ll get an email when it’s on its way.'}
         </p>
       )}
     </>
@@ -318,11 +309,10 @@ function AwaitingPanel({ row, scope }: { row: AwaitingPayout; scope: Scope }) {
 }
 
 function PayoutPanel({ payout, scope }: { payout: Payout; scope: Scope }) {
-  const status = PAYOUT_STATUS[payout.status]
   return (
     <>
-      <StatusBadge tone={status.tone} className="self-start">
-        {status.label}
+      <StatusBadge tone={PAYOUT_TONE[payout.status]} className="self-start">
+        {PAYOUT_LABEL[payout.status]}
       </StatusBadge>
       <h2 className="font-display text-[28px] leading-tight">
         {payout.event_title}
@@ -332,7 +322,7 @@ function PayoutPanel({ payout, scope }: { payout: Payout; scope: Scope }) {
         money={payout}
         when={
           payout.settled_at
-            ? ['Settled', formatDateTime(payout.settled_at)]
+            ? ['Paid out', formatDateTime(payout.settled_at)]
             : ['Created', formatDateTime(payout.created_at)]
         }
       />
@@ -353,14 +343,14 @@ function itemLine(item: Item, scope: Scope): ReactNode[] {
     return [
       `${formatMoney(payout.net_amount, payout.currency)} · ${describePaidTo(payout.paid_to)}`,
       payout.settled_at
-        ? `Settled ${formatDateTime(payout.settled_at)}`
+        ? `Paid out ${formatDateTime(payout.settled_at)}`
         : `Created ${formatDateTime(payout.created_at)}`,
     ]
   }
   const { row } = item
   return [
     `${formatMoney(row.net_amount, row.currency)}${scope === 'admin' ? ` · ${row.organizer_name}` : ''}`,
-    `Completed ${formatDateTime(row.completed_at)}`,
+    `Completed ${formatDateTimeZoned(row.completed_at, row.time_zone)}`,
   ]
 }
 
@@ -405,8 +395,8 @@ export function PayoutsPage({ scope }: { scope: Scope }) {
         title="Payouts"
         description={
           scope === 'organizer'
-            ? 'Your share is 90% of what stays after refunds, sent by an admin from 24 hours after each event ends.'
-            : 'Events become ready to pay out 24 hours after they end. Until they are paid out, they can be voided instead.'
+            ? `Your share is ${ORGANIZER_SHARE_PERCENT}% of what stays after refunds, sent by an admin a little over a day after each event ends.`
+            : 'Events become ready to pay out a little over a day after they end. Until they are paid out, they can be voided instead.'
         }
       />
 
@@ -446,9 +436,10 @@ export function PayoutsPage({ scope }: { scope: Scope }) {
           }
           list={
             <>
-              <ViewTabs
+              <Segmented
+                look="lists"
                 label="Payouts"
-                tabs={TABS.map((name) => ({
+                options={TABS.map((name) => ({
                   value: name,
                   label: TAB_LABEL[name],
                   count: count(name),
@@ -473,10 +464,8 @@ export function PayoutsPage({ scope }: { scope: Scope }) {
                       badge={
                         item.tab === 'paid' &&
                         item.payout.status !== 'settled' ? (
-                          <StatusBadge
-                            tone={PAYOUT_STATUS[item.payout.status].tone}
-                          >
-                            {PAYOUT_STATUS[item.payout.status].label}
+                          <StatusBadge tone={PAYOUT_TONE[item.payout.status]}>
+                            {PAYOUT_LABEL[item.payout.status]}
                           </StatusBadge>
                         ) : undefined
                       }

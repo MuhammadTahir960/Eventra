@@ -4,7 +4,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.common.exceptions import ConflictError
-from apps.events.services import locked_event
+from apps.events.locks import locked_event
 from apps.payments.services import (
     cancel_payment_intent_if_unpaid,
     create_or_refresh_payment_intent,
@@ -16,7 +16,7 @@ from apps.tickets.models import Ticket
 
 from .models import Booking
 
-BOOKING_EXPIRY_MINUTES = 5
+BOOKING_EXPIRY = timedelta(minutes=5)
 
 
 class HoldNotFoundError(Exception):
@@ -113,11 +113,15 @@ def create_booking_from_hold(hold_id, user):
     return booking, created
 
 
+def booking_expires_at(booking):
+    return booking.created_at + BOOKING_EXPIRY
+
+
 def checkout_booking(booking):
     if booking.status != Booking.Status.PENDING:
         raise BookingNotPendingError()
 
-    if booking.created_at < timezone.now() - timedelta(minutes=BOOKING_EXPIRY_MINUTES):
+    if booking_expires_at(booking) < timezone.now():
         raise BookingExpiredError(f"Booking {booking.id} has expired.")
 
     seat = booking.held_seats().select_related("event").first()
@@ -143,8 +147,7 @@ def _confirm_free_booking(booking) -> None:
 
 
 def sweep_expired_pending_bookings() -> None:
-    cutoff = timezone.now() - timedelta(minutes=BOOKING_EXPIRY_MINUTES)
-    _release_unpaid_bookings(created_at__lt=cutoff)
+    _release_unpaid_bookings(created_at__lt=timezone.now() - BOOKING_EXPIRY)
 
 
 def release_pending_bookings_for_event(*, user, event) -> None:

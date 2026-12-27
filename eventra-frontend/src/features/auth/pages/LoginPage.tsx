@@ -21,12 +21,12 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
 
+  const state = location.state as { from?: unknown; verified?: unknown } | null
+
   // Already signed in (or just signed in): go to the page they wanted,
   // or the home screen for their role
   if (user) {
-    const from = safeRedirect(
-      (location.state as { from?: unknown } | null)?.from,
-    )
+    const from = safeRedirect(state?.from)
     return <Navigate to={from ?? ROLE_HOME[user.role]} replace />
   }
 
@@ -64,7 +64,7 @@ export function LoginPage() {
       footer={
         <>
           New to Eventra?{' '}
-          <Link to="/register" className="link-block text-[15px]">
+          <Link to="/register" className="link-block text-body">
             Create an account
           </Link>
         </>
@@ -73,6 +73,8 @@ export function LoginPage() {
       <form onSubmit={handleSubmit} className="flex flex-col gap-5" noValidate>
         {error ? (
           <Notice tone="error">{error}</Notice>
+        ) : state?.verified === true ? (
+          <Notice tone="success">Email verified</Notice>
         ) : (
           expired && (
             <Notice tone="warning">

@@ -48,10 +48,8 @@ def results(response):
     )
 
 
-def paid_booking(event, *seats_and_prices, user=None):
-    booking = BookingFactory(
-        user=user or UserFactory(), status=Booking.Status.CONFIRMED
-    )
+def paid_booking(event, *seats_and_prices, user=None, status=Booking.Status.CONFIRMED):
+    booking = BookingFactory(user=user or UserFactory(), status=status)
     for tier, price in seats_and_prices:
         seat = EventSeatFactory(
             event=event, ticket_tier=tier, status=EventSeat.Status.BOOKED
@@ -65,31 +63,14 @@ def paid_booking(event, *seats_and_prices, user=None):
     return booking
 
 
+def sell_ticket(event, price="10.00", **booking):
+    tier = TicketTierFactory(event=event, price=price)
+    return paid_booking(event, (tier, price), **booking)
+
+
 def sold(event, price="10.00"):
-    paid_booking(event, (TicketTierFactory(event=event), price))
+    sell_ticket(event, price)
     return event
-
-
-def sell_ticket(event, status=Booking.Status.CONFIRMED, user=None):
-    booking = BookingFactory(status=status, user=user or UserFactory())
-    seat = EventSeatFactory(
-        event=event,
-        ticket_tier=TicketTierFactory(event=event),
-        status=EventSeat.Status.BOOKED,
-    )
-    TicketFactory(booking=booking, event_seat=seat)
-    return booking
-
-
-def confirmed_booking_with_ticket(event, total_amount):
-    booking = BookingFactory(status=Booking.Status.CONFIRMED)
-    seat = EventSeatFactory(
-        event=event,
-        status=EventSeat.Status.BOOKED,
-        ticket_tier=TicketTierFactory(event=event, price=total_amount),
-    )
-    TicketFactory(booking=booking, event_seat=seat, status=Ticket.Status.VALID)
-    return booking
 
 
 def unpaid_booking(price="49.99", *, event=None, **booking_fields):

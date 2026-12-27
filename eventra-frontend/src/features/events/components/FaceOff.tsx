@@ -80,7 +80,7 @@ export function FaceOff({ event }: { event: EventItem }) {
     <Link
       {...link}
 
-      className="group @container relative isolate -mx-1 flex min-h-110 flex-col justify-end overflow-hidden rounded-[1.625rem] bg-card text-ink after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-ink/15 after:ring-inset sm:mx-0 lg:min-h-140 lg:rounded-[1.75rem]"
+      className="group @container relative isolate -mx-1 flex min-h-110 flex-col justify-end overflow-hidden rounded-[1.625rem] bg-card text-ink after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-ink/15 after:ring-inset sm:mx-0 lg:min-h-140 lg:rounded-card-lg"
     >
       <span aria-hidden className="shake absolute inset-0 -z-10">
         <Half team={home} />
@@ -100,7 +100,7 @@ export function FaceOff({ event }: { event: EventItem }) {
           <span>{home?.name ?? TBC}</span> <span className="sr-only">v</span>{' '}
           <span className="text-right">{away?.name ?? TBC}</span>
         </h2>
-        <span className="mt-2 flex items-end justify-between gap-3 text-[13px] leading-normal sm:text-[15px]">
+        <span className="mt-2 flex items-end justify-between gap-3 text-caption leading-normal sm:text-body">
           <span className="min-w-0 wrap-anywhere">
             <time
               dateTime={event.start_datetime}

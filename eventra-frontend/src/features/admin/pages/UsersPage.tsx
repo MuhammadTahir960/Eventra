@@ -198,7 +198,7 @@ export function UsersPage() {
                             >
                               {user.full_name}
                             </button>
-                            <span className="block truncate text-[13px] text-muted-foreground">
+                            <span className="block truncate text-caption text-muted-foreground">
                               {user.email}
                             </span>
                           </span>

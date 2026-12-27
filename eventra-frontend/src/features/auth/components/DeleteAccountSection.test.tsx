@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '@/lib/api-client'
+import { renderPage } from '@/test/render-page'
 import { DeleteAccountSection } from './DeleteAccountSection'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
@@ -10,11 +10,7 @@ vi.mock('@/lib/api-client', async (importOriginal) => ({
 }))
 
 async function holdToDelete(password: string) {
-  render(
-    <MemoryRouter>
-      <DeleteAccountSection />
-    </MemoryRouter>,
-  )
+  renderPage(<DeleteAccountSection />)
   fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
   fireEvent.change(screen.getByLabelText('Your password'), {
     target: { value: password },
@@ -22,7 +18,7 @@ async function holdToDelete(password: string) {
   const hold = screen.getAllByRole('button', { name: /Hold to delete/ })[0]
   fireEvent.keyDown(hold, { key: ' ' })
   await act(async () => {
-    vi.advanceTimersByTime(1600)
+    await vi.advanceTimersByTimeAsync(3000)
   })
 }
 

@@ -23,6 +23,9 @@ interface MapSection {
   standing: boolean
 }
 
+export const keyOf = (seat: EventSeat) =>
+  seatKey(seat.section, seat.row_label, seat.seat_number)
+
 // What an event's seat map shows, read once from its seats: every map of an
 // event (the buyer's, the event card, the edit page's Seats tab) reads it here
 export function readSeatMap(data: SeatMapData | undefined) {
@@ -31,7 +34,7 @@ export function readSeatMap(data: SeatMapData | undefined) {
   const byKey = new Map<string, EventSeat>()
   const closedSeats = new Set<string>()
   for (const seat of data?.seats ?? []) {
-    const key = seatKey(seat.section, seat.row_label, seat.seat_number)
+    const key = keyOf(seat)
     byKey.set(key, seat)
     const section = sections.get(seat.section) ?? {
       tierId: seat.ticket_tier,

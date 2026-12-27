@@ -29,6 +29,9 @@ class UserManager(BaseUserManager):
         user.save(using=self._db)
         return user
 
+    def find_active(self, user_id):
+        return self.filter(pk=user_id, is_active=True).first()
+
     def create_superuser(self, email, password=None, **extra_fields):
         # Django admin checks these flags, not the role
         extra_fields.setdefault("is_staff", True)

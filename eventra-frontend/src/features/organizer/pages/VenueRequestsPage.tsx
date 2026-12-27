@@ -3,6 +3,7 @@ import { useReviewVenueRequest } from '@/features/admin/api'
 import { useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { useConfirm } from '@/lib/use-dialog-open'
 import { failedToLoad } from '@/lib/failed-to-load'
 import { LoadError } from '@/components/LoadError'
 import { EmptyState } from '@/components/EmptyState'
@@ -14,7 +15,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { formErrors } from '@/lib/api-client'
 import { CountrySelect } from '@/features/catalog/CountrySelect'
 import { countryName, formatDateTime } from '@/lib/format'
 import {
@@ -23,6 +24,7 @@ import {
   useVenueRequests,
   type VenueRequest,
 } from '../api'
+import { MAX_NOTE_LENGTH } from '../constants'
 import { usePageTitle } from '@/lib/use-page-title'
 import { toast } from 'sonner'
 import { TableFrame } from '@/components/TableFrame'
@@ -39,6 +41,9 @@ function RequestForm() {
   const [values, setValues] = useState(BLANK_REQUEST)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [sent, setSent] = useState(false)
+  const failure =
+    create.isError &&
+    formErrors(create.error, 'The request could not be sent.').message
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -63,7 +68,7 @@ function RequestForm() {
           setValues(BLANK_REQUEST)
           setSent(true)
         },
-        onError: (caught) => setErrors(firstFieldErrors(caught)),
+        onError: (caught) => setErrors(formErrors(caught).fields),
       },
     )
   }
@@ -72,7 +77,7 @@ function RequestForm() {
     <form
       onSubmit={handleSubmit}
       noValidate
-      className="flex flex-col gap-5 panel p-6 lg:sticky lg:top-6"
+      className="flex flex-col gap-5 panel p-6 lg:sticky lg:top-[calc(1.5rem+var(--demo-banner))]"
     >
       <div>
         <h2 className="font-display text-2xl">Ask for a venue</h2>
@@ -86,12 +91,7 @@ function RequestForm() {
           Request sent. You'll see its status below.
         </Notice>
       )}
-      {create.isError &&
-        Object.keys(firstFieldErrors(create.error)).length === 0 && (
-          <Notice tone="error">
-            {errorMessage(create.error, 'The request could not be sent.')}
-          </Notice>
-        )}
+      {failure && <Notice tone="error">{failure}</Notice>}
       <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-1">
         <TextField
           id="vr-name"
@@ -131,7 +131,7 @@ function RequestForm() {
           <Textarea
             {...control}
             rows={4}
-            maxLength={2000}
+            maxLength={MAX_NOTE_LENGTH}
             value={values.notes}
             onChange={(e) => setValues({ ...values, notes: e.target.value })}
           />
@@ -151,75 +151,85 @@ function RequestForm() {
 
 // Admin decision on a pending request. Fulfil means the admin has created the
 // venue; reject needs a note explaining why.
-function ReviewActions({ request }: { request: VenueRequest }) {
-  const [mode, setMode] = useState<'fulfil' | 'reject' | null>(null)
+function ReviewButton({
+  request,
+  action,
+}: {
+  request: VenueRequest
+  action: 'fulfil' | 'reject'
+}) {
+  const rejecting = action === 'reject'
   const [notes, setNotes] = useState('')
+  const [reasonMissing, setReasonMissing] = useState(false)
   const review = useReviewVenueRequest(request.id)
+  const { dialog, close } = useConfirm(
+    review,
+    'The request could not be updated.',
+  )
 
-  const dialog = (action: 'fulfil' | 'reject') => (
+  return (
     <ConfirmDialog
-      open={mode === action}
+      {...dialog}
       onOpenChange={(open) => {
-        setMode(open ? action : null)
-        if (!open) review.reset()
+        dialog.onOpenChange(open)
+        setReasonMissing(false)
       }}
       trigger={
-        <Button variant={action === 'reject' ? 'destructive' : 'primary'}>
-          {action === 'reject' ? 'Decline…' : 'Mark added'}
+        <Button variant={rejecting ? 'destructive' : 'primary'}>
+          {rejecting ? 'Decline…' : 'Mark added'}
         </Button>
       }
-      title={action === 'reject' ? 'Decline this request?' : 'Mark as added?'}
+      title={rejecting ? 'Decline this request?' : 'Mark as added?'}
       description={
-        action === 'reject'
+        rejecting
           ? `Tell the organizer why "${request.venue_name}" won't be added.`
           : `Confirm that "${request.venue_name}" now exists as a venue with its seat map.`
       }
-      confirmLabel={action === 'reject' ? 'Decline request' : 'Mark added'}
-      destructive={action === 'reject'}
-      pending={review.isPending}
-      onConfirm={() =>
+      confirmLabel={rejecting ? 'Decline request' : 'Mark added'}
+      destructive={rejecting}
+      onConfirm={() => {
+        // The backend requires a reason; say so here instead of showing its raw error
+        if (rejecting && !notes.trim()) return setReasonMissing(true)
         review.mutate(
           { action, notes: notes.trim() },
           {
             onSuccess: () => {
               toast.success(
-                action === 'reject'
-                  ? 'Request declined'
-                  : 'Request marked as added',
+                rejecting ? 'Request declined' : 'Request marked as added',
               )
-              setMode(null)
+              close()
               setNotes('')
             },
           },
         )
-      }
-      error={
-        review.isError &&
-        errorMessage(review.error, 'The request could not be updated.')
-      }
+      }}
     >
       {/* Only a decline takes a note; marking it added has nothing to send */}
-      {action === 'reject' && (
-        <FormField id={`notes-${request.id}`} label="Reason">
+      {rejecting && (
+        <FormField
+          id={`notes-${request.id}`}
+          label="Reason"
+          error={
+            reasonMissing
+              ? 'Tell the organizer why it won’t be added.'
+              : undefined
+          }
+        >
           {(control) => (
             <Textarea
               {...control}
               rows={3}
-              maxLength={2000}
+              maxLength={MAX_NOTE_LENGTH}
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={(e) => {
+                setNotes(e.target.value)
+                setReasonMissing(false)
+              }}
             />
           )}
         </FormField>
       )}
     </ConfirmDialog>
-  )
-
-  return (
-    <div className="flex flex-wrap gap-2">
-      {dialog('fulfil')}
-      {dialog('reject')}
-    </div>
   )
 }
 
@@ -242,23 +252,25 @@ function RequestPanel({ request }: { request: VenueRequest }) {
       />
       {request.notes && (
         <div>
-          <p className="text-[13px] font-semibold">Their notes</p>
+          <p className="text-caption font-semibold">Their notes</p>
           <p className="whitespace-pre-line">{request.notes}</p>
         </div>
       )}
       {request.admin_notes && (
         <div>
-          <p className="text-[13px] font-semibold">Reason given</p>
+          <p className="text-caption font-semibold">Reason given</p>
           <p className="whitespace-pre-line">{request.admin_notes}</p>
         </div>
       )}
       {request.status === 'pending' && (
         <>
           <p className="border-t border-border pt-4 text-sm text-muted-foreground">
-            Add the venue under Venues first, then mark this added. The
-            organizer gets an email either way.
+            Add the venue under Venues first, then mark this added.
           </p>
-          <ReviewActions request={request} />
+          <div className="flex flex-wrap gap-2">
+            <ReviewButton request={request} action="fulfil" />
+            <ReviewButton request={request} action="reject" />
+          </div>
         </>
       )}
     </>
@@ -281,7 +293,7 @@ function OwnRequests({ list }: { list: VenueRequest[] }) {
             <tr key={request.id}>
               <td className="min-w-48">
                 <span className="font-medium">{request.venue_name}</span>
-                <span className="block text-[13px] text-muted-foreground">
+                <span className="block text-caption text-muted-foreground">
                   {request.city}, {countryName(request.country)}, sent{' '}
                   <span className="tabular">
                     {formatDateTime(request.created_at)}
@@ -291,7 +303,7 @@ function OwnRequests({ list }: { list: VenueRequest[] }) {
               <td>
                 <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
                 {request.admin_notes && (
-                  <span className="mt-1 block max-w-72 text-[13px] text-muted-foreground">
+                  <span className="mt-1 block max-w-72 text-caption text-muted-foreground">
                     “{request.admin_notes}”
                   </span>
                 )}

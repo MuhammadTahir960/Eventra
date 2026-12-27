@@ -45,7 +45,8 @@ export interface VenueLayoutDetail extends VenueLayoutSummary {
 export interface HoldResponse {
   // Shared id of the held group; this is what POST /bookings/ takes
   hold_id: string
-  expires_at: string
+  // Seconds the hold has left
+  expires_in: number
   seats: EventSeat[]
 }
 
@@ -57,6 +58,8 @@ export interface Booking {
   total_amount: string
   currency: string | null
   source_hold_group_id: string
+  // Seconds left to pay, below zero once it's over; null when not pending
+  expires_in: number | null
   created_at: string
   updated_at: string
 }

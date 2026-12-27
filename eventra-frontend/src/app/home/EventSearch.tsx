@@ -43,26 +43,17 @@ export function EventSearch({ className }: { className?: string }) {
           maxLength={MAX_TEXT_LENGTH}
           placeholder="Try “jazz”"
           autoComplete="off"
-          className="border-hairline-strong"
         />
         <FormField id="home-place" label="City">
           {(control) => (
-            <NativeSelect
-              {...control}
-              name="place"
-              className="border-hairline-strong"
-            >
+            <NativeSelect {...control} name="place">
               <PlaceOptions locations={locations.data ?? []} />
             </NativeSelect>
           )}
         </FormField>
         <FormField id="home-dates" label="Date">
           {(control) => (
-            <NativeSelect
-              {...control}
-              name="dates"
-              className="border-hairline-strong"
-            >
+            <NativeSelect {...control} name="dates">
               {DATE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}

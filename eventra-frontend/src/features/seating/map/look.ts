@@ -43,3 +43,7 @@ export function eventSeatColor(
   if (status === 'booked') return SEAT_STATE_COLORS.sold
   return null
 }
+
+// A section as the organizer's maps name it
+export const sectionLabel = (name: string, closed: boolean) =>
+  closed ? `${name} · closed` : name

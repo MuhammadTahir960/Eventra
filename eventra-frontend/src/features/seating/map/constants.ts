@@ -14,3 +14,8 @@ export const PALETTE = {
   decor: 'var(--sand-raised)',
   closed: 'var(--sand-raised)',
 } as const
+// The most the server lets a section have (LAYOUT_MAX_* in the backend's
+// venues/constants.py)
+export const MAX_ROWS = 200
+export const MAX_SEATS_PER_ROW = 500
+export const MAX_CHAIRS = 30

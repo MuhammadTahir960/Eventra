@@ -7,6 +7,7 @@ import {
   within,
 } from '@testing-library/react'
 import type { ReactElement } from 'react'
+import { matchRoutes } from 'react-router-dom'
 import { toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch, type RequestOptions } from '@/lib/api-client'
@@ -16,7 +17,10 @@ import {
   page,
   renderPage,
   salesReport,
+  signIn,
 } from '@/test/render-page'
+import { router } from '@/app/router'
+import { authStore } from '@/features/auth/auth-store'
 import { AdminEventsPage } from './AdminEventsPage'
 
 vi.mock('sonner', () => ({
@@ -113,6 +117,7 @@ describe('AdminEventsPage', () => {
     vi.mocked(apiFetch).mockReset()
     vi.mocked(toast.custom).mockClear()
     vi.useRealTimers()
+    authStore.clear()
   })
 
   it('opens on the listings to review, with every event a tab away', async () => {
@@ -131,7 +136,7 @@ describe('AdminEventsPage', () => {
       expect.arrayContaining([
         expect.objectContaining({
           status: ['pending_approval'],
-          ordering: 'listed',
+          ordering: 'start,listed',
         }),
         expect.objectContaining({
           status: ['approved', 'rejected', 'cancelled', 'completed'],
@@ -256,14 +261,16 @@ describe('AdminEventsPage', () => {
     ).toBeVisible()
   })
 
-  it('shows how long each listing has waited, who listed it and any buyers', async () => {
-    serve({}, [PENDING, EDITED])
+  it('shows when each event was listed, by whom and any buyers', async () => {
+    // An edit moves updated_at, not the day it was listed
+    const edited = { ...EDITED, updated_at: new Date().toISOString() }
+    serve({}, [PENDING, edited])
     const rows = within(
       (
         await screen.findByRole('button', { name: 'A Midsummer Rehearsal' })
       ).closest('table')!,
     )
-    expect(rows.getAllByText(/^Waiting \d+ days$/)).toHaveLength(2)
+    expect(rows.getAllByText(/^Listed .*29/)).toHaveLength(2)
     expect(rows.getAllByText(/Omar Organizer/)).toHaveLength(2)
     expect(rows.getByText('Edited · 12 tickets sold')).toBeInTheDocument()
   })
@@ -327,6 +334,27 @@ describe('AdminEventsPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('links an Eventra event to pages that exist', async () => {
+    signIn({ id: 'org-1', role: 'admin' })
+    const own = eventItem(ON_SALE.id, 'The Glass Orchard', {
+      door_opens_at: '2026-01-01T10:00:00Z',
+    })
+    serve({}, [own])
+    const card = await open('The Glass Orchard')
+
+    const links = card.getAllByRole('link')
+    expect(links.map((link) => link.textContent)).toEqual([
+      'Edit event →',
+      'Sales report →',
+      'View listing →',
+      'Door check →',
+    ])
+    for (const link of links) {
+      const found = matchRoutes(router.routes, link.getAttribute('href')!)
+      expect(found?.at(-1)?.route.path).not.toBe('*')
+    }
+  })
+
   it('offers to retry refunds only when some failed', async () => {
     serve(
       { [CANCELLED.id]: { tickets_sold: 1, failed_refunds: 1 } },
@@ -341,12 +369,14 @@ describe('AdminEventsPage', () => {
 
   it('hides retry when every refund went through', async () => {
     serve(
-      { [CANCELLED.id]: { tickets_sold: 1, failed_refunds: 0 } },
+      { [CANCELLED.id]: { tickets_sold: 7, failed_refunds: 0 } },
       [PENDING],
       ALL,
     )
     const card = await open('Winter Gala')
     await card.findByText('Refunded')
+    // Still what it sold, though nobody holds a ticket any more
+    expect(card.getByText('7 / 100')).toBeInTheDocument()
     expect(
       card.queryByRole('button', { name: 'Retry refunds' }),
     ).not.toBeInTheDocument()

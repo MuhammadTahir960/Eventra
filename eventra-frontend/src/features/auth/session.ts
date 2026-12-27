@@ -7,6 +7,16 @@ import { authStore, type Role } from './auth-store'
 // token, so a second concurrent refresh would use an already-used token.
 let refreshInFlight: Promise<string | null> | null = null
 
+// A duplicated tab starts with a copy of this one's refresh token, which works
+// only once: the tab that renews it hands the new pair to the other.
+// shortcut: two copies renewing at the same moment still sign one of them out;
+// gone once the token is an HttpOnly cookie, which every tab shares
+const otherTabs = new BroadcastChannel('eventra-session')
+otherTabs.onmessage = ({ data }) => {
+  if (data.used === authStore.getState().refreshToken)
+    authStore.setTokens(data.access, data.refresh)
+}
+
 async function performRefresh(): Promise<string | null> {
   const refreshToken = authStore.getState().refreshToken
   if (!refreshToken) return null
@@ -16,7 +26,9 @@ async function performRefresh(): Promise<string | null> {
     // Signed out or signed in again while this was in flight: don't revive the old session
     if (authStore.getState().refreshToken !== refreshToken) return null
     // Rotation returns a new refresh token; keep the old one if absent
-    authStore.setTokens(data.access, data.refresh ?? refreshToken)
+    const refresh = data.refresh ?? refreshToken
+    authStore.setTokens(data.access, refresh)
+    otherTabs.postMessage({ used: refreshToken, access: data.access, refresh })
     return data.access
   } catch (error) {
     // Only a rejected token ends the session. A network blip shouldn't.
@@ -50,20 +62,25 @@ let restorePromise: Promise<void> | null = null
 export function restoreSession(): Promise<void> {
   restorePromise ??= (async () => {
     if (authStore.getState().status !== 'restoring') return
-    try {
-      const access = await refreshTokens()
-      if (access) {
-        const user = await authApi.me()
-        authStore.setUser(user)
+    if (await refreshTokens()) {
+      try {
+        authStore.setUser(await authApi.me())
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401)
+          authStore.clear(true)
       }
-    } catch {
-      // Profile load failed: treat as signed out rather than half-signed-in
-      authStore.clear()
-    } finally {
-      authStore.markReady()
     }
+    // A refused session is cleared by now; one still here just got no answer
+    const { user, refreshToken } = authStore.getState()
+    authStore.setStatus(user || !refreshToken ? 'ready' : 'unreachable')
   })()
   return restorePromise
+}
+
+export function retryRestore(): Promise<void> {
+  restorePromise = null
+  authStore.setStatus('restoring')
+  return restoreSession()
 }
 
 // Login gives tokens + role; the profile needs a second call

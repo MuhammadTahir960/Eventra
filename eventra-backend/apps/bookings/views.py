@@ -1,4 +1,4 @@
-from django.db.models import Prefetch
+from django.db.models import Prefetch, prefetch_related_objects
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -23,14 +23,21 @@ BOOKING_TICKETS = Prefetch(
 )
 
 
+def _own_bookings(user):
+    return Booking.objects.filter(user=user)
+
+
+def _booking_response(booking, status_code):
+    prefetch_related_objects([booking], BOOKING_TICKETS)
+    return Response(BookingSerializer(booking).data, status=status_code)
+
+
 class BookingListCreateView(generics.ListCreateAPIView):
     serializer_class = BookingSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        return Booking.objects.filter(user=self.request.user).prefetch_related(
-            BOOKING_TICKETS
-        )
+        return _own_bookings(self.request.user).prefetch_related(BOOKING_TICKETS)
 
     def create(self, request, *args, **kwargs):
         input_serializer = HoldIdSerializer(data=request.data)
@@ -46,7 +53,7 @@ class BookingListCreateView(generics.ListCreateAPIView):
             )
 
         response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
-        return Response(BookingSerializer(booking).data, status=response_status)
+        return _booking_response(booking, response_status)
 
 
 class BookingDetailView(generics.RetrieveAPIView):
@@ -56,9 +63,7 @@ class BookingDetailView(generics.RetrieveAPIView):
     lookup_url_kwarg = "id"
 
     def get_queryset(self):
-        return Booking.objects.filter(user=self.request.user).prefetch_related(
-            BOOKING_TICKETS
-        )
+        return _own_bookings(self.request.user).prefetch_related(BOOKING_TICKETS)
 
 
 class BookingCheckoutView(APIView):
@@ -67,13 +72,14 @@ class BookingCheckoutView(APIView):
 
     def post(self, request, id):
         booking = generics.get_object_or_404(
-            Booking.objects.filter(user=request.user), id=id
+            _own_bookings(request.user).prefetch_related(BOOKING_TICKETS),
+            id=id,
         )
         try:
             payment = checkout_booking(booking)
-        except PaymentGatewayError:
+        except PaymentGatewayError as exc:
             return Response(
-                {"detail": "Unable to reach the payment provider. Please try again."},
+                {"detail": str(exc)},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
@@ -90,8 +96,6 @@ class BookingCancelView(APIView):
     throttle_scope = "booking-cancel"
 
     def post(self, request, id):
-        booking = generics.get_object_or_404(
-            Booking.objects.filter(user=request.user), id=id
-        )
+        booking = generics.get_object_or_404(_own_bookings(request.user), id=id)
         booking = cancel_booking(booking)
-        return Response(BookingSerializer(booking).data, status=status.HTTP_200_OK)
+        return _booking_response(booking, status.HTTP_200_OK)

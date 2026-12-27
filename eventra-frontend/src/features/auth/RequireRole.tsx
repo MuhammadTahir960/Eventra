@@ -1,8 +1,10 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
+import { LoadError } from '@/components/LoadError'
 import { SeatMessage } from '@/components/SeatMessage'
 import { ButtonLink } from '@/components/ui/button-link'
 import { useAuth, type Role } from './auth-store'
 import { ROLE_HOME } from './role-routes'
+import { retryRestore } from './session'
 
 // Route guard. This is a UX convenience only: every API call is still
 // authorised by the server, so a forged client state gains nothing.
@@ -20,9 +22,21 @@ export function RequireRole({ roles }: { roles: Role[] }) {
     )
   }
 
+  if (status === 'unreachable') {
+    return (
+      <div className="gutter mx-auto w-full max-w-xl pt-16">
+        <LoadError
+          query={{ error: null, isPaused: false, refetch: retryRestore }}
+          fallback="Eventra can’t be reached right now."
+        />
+      </div>
+    )
+  }
+
   // Not signed in: send to login and remember where they were headed
   if (!user) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />
+    const from = location.pathname + location.search
+    return <Navigate to="/login" replace state={{ from }} />
   }
 
   // Signed in with the wrong role: explain instead of silently redirecting

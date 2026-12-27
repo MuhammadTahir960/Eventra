@@ -8,7 +8,7 @@ from .models import Ticket
 @admin.register(Ticket)
 class TicketAdmin(KeepRecordsMixin, admin.ModelAdmin):
     list_display = ("id", "ticket_code", "booking", "status", "shown_as", "created_at")
-    list_select_related = ("event_seat__event",)
+    list_select_related = ("booking", "event_seat__event")
     list_filter = ("status",)
     search_fields = (
         "id",

@@ -1,14 +1,17 @@
 import pytest
 from django.contrib.admin.sites import AdminSite
+from django.contrib.auth.models import Permission
 
 from apps.bookings.factories import BookingFactory
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.seating.factories import EventSeatFactory
 from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
-from tests.helpers import failed_refund, paid_booking
+from apps.users.factories import UserFactory
+from tests.helpers import failed_refund, paid_booking, sell_ticket
 
 from ..admin import PaymentAdmin, RefundAdmin
+from ..constants import REFUND_MAX_ATTEMPTS
 from ..models import Payment, Refund
 
 pytestmark = pytest.mark.django_db
@@ -78,3 +81,23 @@ def test_refunds_are_read_only_records():
     assert not admin.has_add_permission(request=None)
     assert not admin.has_change_permission(request=None)
     assert not admin.has_delete_permission(request=None)
+
+
+def test_a_refused_refund_is_marked_paid_by_hand_from_the_list(client):
+    refund = failed_refund(sell_ticket(EventFactory()))
+    Refund.objects.filter(pk=refund.pk).update(attempts=REFUND_MAX_ATTEMPTS)
+    action = {"action": "mark_paid_by_hand", "_selected_action": [str(refund.pk)]}
+    url = "/django-admin/payments/refund/"
+
+    viewer = UserFactory(role="admin", is_staff=True, is_superuser=False)
+    viewer.user_permissions.add(Permission.objects.get(codename="view_refund"))
+    client.force_login(viewer)
+    client.post(url, action)
+    refund.refresh_from_db()
+    assert refund.status == Refund.Status.FAILED
+
+    client.force_login(UserFactory(role="admin", is_staff=True, is_superuser=True))
+    page = client.post(url, action, follow=True)
+    refund.refresh_from_db()
+    assert refund.status == Refund.Status.PAID_BY_HAND
+    assert "1 of 1 marked" in page.content.decode()

@@ -17,7 +17,7 @@ function Heading({
   return (
     // One height with or without a link, so headings side by side line up
     <div className="flex min-h-11 flex-wrap items-center justify-between gap-2">
-      <h2 id={id} className="font-display text-[22px]">
+      <h2 id={id} className="font-display text-title">
         {title}
       </h2>
       {link && (
@@ -59,7 +59,7 @@ export function DashboardLayout({
       <Attention title={attention.title} items={attention.items} />
 
       <section aria-labelledby="totals-title" className="flex flex-col gap-3">
-        <h2 id="totals-title" className="font-display text-[22px]">
+        <h2 id="totals-title" className="font-display text-title">
           {totals.title}
         </h2>
         {totals.body}

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from django.core.cache import cache
 from rest_framework.test import APIClient
@@ -16,6 +18,12 @@ def clear_throttle_cache():
     cache.clear()
     yield
     cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_refunds_at_stripe(monkeypatch):
+    empty = SimpleNamespace(auto_paging_iter=lambda: iter(()))
+    monkeypatch.setattr("stripe.Refund.list", lambda **kwargs: empty)
 
 
 @pytest.fixture

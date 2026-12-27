@@ -1,3 +1,4 @@
+import { Facts } from '@/components/Workbench'
 import { toCents } from '@/lib/money'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
@@ -57,10 +58,12 @@ export function OrderComplete({
       className={cn(
         'overflow-hidden bg-background pt-[calc(4rem+1px)]',
         // The header lies over the page's own top padding, so nothing moves when it arrives
-        behind ? 'fixed inset-0' : '-mt-[calc(4rem+1px)] min-h-dvh',
+        behind
+          ? 'fixed inset-0 top-(--demo-banner)'
+          : '-mt-[calc(4rem+1px)] min-h-(--app-height)',
       )}
     >
-      <div className="gutter mx-auto grid min-h-[calc(100dvh-4rem-1px)] max-w-[1264px] grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1fr)_500px] lg:grid-rows-1 lg:gap-8">
+      <div className="gutter mx-auto grid min-h-[calc(var(--app-height)-4rem-1px)] max-w-[1264px] grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1fr)_500px] lg:grid-rows-1 lg:gap-8">
         <div className="relative z-10 pt-8 text-center lg:self-center lg:pt-0 lg:pb-16 lg:text-left">
           <h1
             ref={heading}
@@ -109,26 +112,22 @@ export function OrderComplete({
               Browse events
             </ButtonLink>
           </div>
-          <dl
+          <Facts
             className={cn(
-              'mt-5 flex justify-center gap-6 text-[15px] [--at:2s] lg:mt-8 lg:justify-start lg:gap-10',
+              'mt-5 flex justify-center gap-6 text-body [--at:2s] lg:mt-8 lg:justify-start lg:gap-10',
               arrive,
             )}
-          >
-            {[
+            items={[
               ['Order', order.id.slice(0, 8).toUpperCase()],
-              ...(seats.length ? [['Tickets', seats.length]] : []),
+              ...(seats.length
+                ? [['Tickets', seats.length] as [string, number]]
+                : []),
               [
                 free ? 'Total' : 'Total paid',
                 formatMoney(order.total_amount, order.currency),
               ],
-            ].map(([name, value]) => (
-              <div key={name}>
-                <dt className="text-[13px] text-muted-foreground">{name}</dt>
-                <dd className="tabular font-semibold">{value}</dd>
-              </div>
-            ))}
-          </dl>
+            ]}
+          />
         </div>
 
         <div className="relative mx-auto mt-8 min-h-88 w-full max-w-80 lg:mt-0 lg:max-w-none">
@@ -147,7 +146,7 @@ export function OrderComplete({
                   <li
                     key={seat.id}
                     className={cn(
-                      'absolute inset-x-0 bottom-0 origin-[50%_120%] overflow-hidden rounded-[18px] shadow-[0_18px_40px_rgb(17_17_17/0.28)] transition-[translate,rotate] duration-300 ease-out [--fade:1] [--from:40rem] [--speed:900ms] lg:rounded-[22px]',
+                      'absolute inset-x-0 bottom-0 origin-[50%_120%] overflow-hidden rounded-card-sm shadow-[0_18px_40px_rgb(17_17_17/0.28)] transition-[translate,rotate] duration-300 ease-out [--fade:1] [--from:40rem] [--speed:900ms] lg:rounded-card',
                       STACK[index],
                       arrive,
                     )}
@@ -166,14 +165,14 @@ export function OrderComplete({
                         {context?.eventTitle}
                       </p>
                       {event && (
-                        <p className="mt-1 text-[13px] text-muted-foreground lg:text-sm">
+                        <p className="mt-1 text-caption text-muted-foreground lg:text-sm">
                           {formatDateTime(
                             event.start_datetime,
                             event.time_zone,
                           )}
                         </p>
                       )}
-                      <p className="mt-2.5 line-clamp-2 border-t-2 border-dashed border-current pt-2.5 text-[13px] font-semibold lg:mt-4 lg:pt-3.5 lg:text-[15px]">
+                      <p className="mt-2.5 line-clamp-2 border-t-2 border-dashed border-current pt-2.5 text-caption font-semibold lg:mt-4 lg:pt-3.5 lg:text-body">
                         {seatLabel(seat)}
                       </p>
                     </div>

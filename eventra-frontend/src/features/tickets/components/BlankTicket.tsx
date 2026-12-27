@@ -22,7 +22,7 @@ export function BlankTicket({
       <div
         className={cn(
           EDGE,
-          'grid flex-1 rounded-[22px] bg-card/60 lg:grid-cols-[1fr_250px] lg:rounded-[28px]',
+          'grid flex-1 rounded-card bg-card/60 lg:grid-cols-[1fr_250px] lg:rounded-card-lg',
         )}
       >
         <div className="p-6 lg:self-end lg:p-12">
@@ -59,7 +59,7 @@ export function BlankTicket({
           aria-hidden
           className={cn(
             EDGE,
-            'flex items-center justify-between rounded-[18px] px-5 py-3.5 lg:w-23 lg:flex-col lg:rounded-[28px] lg:px-0 lg:py-6.5',
+            'flex items-center justify-between rounded-card-sm px-5 py-3.5 lg:w-23 lg:flex-col lg:rounded-card-lg lg:px-0 lg:py-6.5',
             fade,
           )}
         >

@@ -18,6 +18,7 @@ const READY = {
   completed_at: '2026-12-07T23:00:00Z',
   payout_available_at: '2026-12-08T23:00:00Z',
   eligible: true,
+  time_zone: 'Asia/Karachi',
   currency: 'gbp',
   gross_revenue: '1400.00',
   platform_fee: '137.80',

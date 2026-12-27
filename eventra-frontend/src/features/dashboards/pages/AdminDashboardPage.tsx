@@ -8,6 +8,7 @@ import { EVENT_STATUS } from '@/features/events/status'
 import { API_BASE_URL } from '@/lib/config'
 import { formatDateTime, formatDay, formatMoney, plural } from '@/lib/format'
 import { usePageTitle } from '@/lib/use-page-title'
+import { EVENTRA_FEE_PERCENT } from '@/lib/constants'
 import {
   useCompletedEvents,
   useAdminDashboard,
@@ -17,7 +18,7 @@ import type { AttentionItem } from '../components/Attention'
 import { AuditList } from '../components/AuditList'
 import { CompletedEvents } from '../components/CompletedEvents'
 import { FIRST_COMPLETED } from '../constants'
-import { MoneyTable } from '../components/MoneyTable'
+import { Totals } from '../components/Totals'
 import { UpcomingList } from '../components/UpcomingList'
 import { DashboardLayout } from '../components/DashboardLayout'
 import { readyPayoutsItem } from '../ready-payouts'
@@ -71,7 +72,15 @@ function attentionItems({ attention }: AdminDashboard): AttentionItem[] {
           <span className="tabular">
             {formatMoney(group.amount, group.currency)}
           </span>{' '}
-          is still owed to buyers.
+          is still owed to buyers. If their card refuses it, pay them another
+          way, then{' '}
+          <a
+            href={`${API_BASE_URL}/django-admin/payments/refund/?status__exact=failed`}
+            className="link"
+          >
+            mark it as paid
+          </a>
+          .
         </>
       ),
       action: (
@@ -135,11 +144,11 @@ function Counts({
 }) {
   return (
     <dl className="flex min-w-0 flex-[1_1_18rem] flex-col gap-1.5 border-l border-ink-line pl-5">
-      <dt className="text-[13px] text-ink-muted">{label}</dt>
+      <dt className="text-caption text-ink-muted">{label}</dt>
       <dd className="tabular flex flex-wrap gap-x-4 gap-y-1 text-sm">
         {entries.map(([name, count]) => (
           <span key={name}>
-            <b className="font-display text-[22px]">{count.toLocaleString()}</b>{' '}
+            <b className="font-display text-title">{count.toLocaleString()}</b>{' '}
             {name}
           </span>
         ))}
@@ -191,44 +200,35 @@ export function AdminDashboardPage() {
       totals={{
         title: 'Eventra, all time',
         body: (
-          <>
-            <div className="flex flex-wrap items-stretch gap-x-8 gap-y-5 rounded-3xl bg-ink px-6 py-5 text-sand">
-              <p className="flex flex-col justify-center">
-                <span className="font-display tabular text-[52px] leading-none text-flame">
-                  {data.tickets.sold.toLocaleString()}
-                </span>
-                <span className="text-[15px]">
-                  <span className="font-semibold">tickets sold</span>{' '}
-                  <span className="text-ink-muted">
-                    · {data.tickets.free.toLocaleString()} free
-                  </span>
-                </span>
-              </p>
-              <Counts label="Events" entries={statuses} />
-              <Counts
-                label="People"
-                entries={[
-                  people(roles.attendee, 'attendee'),
-                  people(roles.organizer, 'organizer'),
-                  people(roles.admin, 'admin'),
-                  ['joined in 30 days', data.joined_recently],
-                ]}
-              />
-            </div>
-            {data.money.length > 0 && (
+          <Totals
+            scope="admin"
+            tickets={data.tickets}
+            money={data.money}
+            counts={
               <>
-                <MoneyTable rows={data.money} scope="admin" />
-                <p className="max-w-[80ch] text-[13px] text-muted-foreground">
-                  Eventra keeps 10% of what stays after refunds on organizer and
-                  Partner events, and everything from its own events that have
-                  no Partner. Earned counts events with a payout and Eventra’s
-                  own completed events; “to come” could still go back to buyers
-                  if an event is cancelled or voided. Paid out is money sent to
-                  organizers and Partners.
-                </p>
+                <Counts label="Events" entries={statuses} />
+                <Counts
+                  label="People"
+                  entries={[
+                    people(roles.attendee, 'attendee'),
+                    people(roles.organizer, 'organizer'),
+                    people(roles.admin, 'admin'),
+                    ['joined in 30 days', data.joined_recently],
+                  ]}
+                />
               </>
-            )}
-          </>
+            }
+            note={
+              <>
+                Eventra keeps {EVENTRA_FEE_PERCENT}% of what stays after refunds
+                on organizer and Partner events, and everything from its own
+                events that have no Partner. Earned counts events with a payout
+                and Eventra’s own completed events; “to come” could still go
+                back to buyers if an event is cancelled or voided. Paid out is
+                money sent to organizers and Partners.
+              </>
+            }
+          />
         ),
       }}
       side={{

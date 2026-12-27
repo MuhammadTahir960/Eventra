@@ -132,7 +132,7 @@ function serve(refuse: string[] = [], holdMs = 5 * 60_000, owned = 0) {
       for (const seatId of ids) held.add(seatId)
       return {
         hold_id: 'h1',
-        expires_at: new Date(Date.now() + holdMs).toISOString(),
+        expires_in: holdMs / 1000,
         seats: SEATS.filter((s) => ids.includes(s.id)).map((s) => ({
           ...s,
           status: 'held',
@@ -443,6 +443,29 @@ describe('SeatsPage', () => {
           .mock.calls.filter(([p]) => p === `/events/${EVENT_ID}/seats/`),
       ).toHaveLength(2),
     )
+  })
+
+  it('keeps the seats on the page when a refresh fails', async () => {
+    await serveAndPickSeat1(['a1'])
+    const server = vi.mocked(apiFetch).getMockImplementation()!
+    await screen.findByText(/was just taken/)
+    let refreshes = 0
+    vi.mocked(apiFetch).mockImplementation(async (path, init) => {
+      if (path !== `/events/${EVENT_ID}/seats/`) return server(path, init)
+      refreshes += 1
+      throw new ApiError(500, 'Server error.')
+    })
+    // Picking a taken seat loads the seats again
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Stalls, row A, seat 1, Stalls' }),
+    )
+    await waitFor(() => expect(refreshes).toBeGreaterThan(0))
+    await act(async () => {})
+
+    expect(
+      screen.getByRole('button', { name: 'Stalls, row A, seat 1, Stalls' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Server error.')).not.toBeInTheDocument()
   })
 
   it.each([

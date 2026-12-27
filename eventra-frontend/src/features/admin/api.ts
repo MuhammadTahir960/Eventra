@@ -5,7 +5,9 @@ import {
 } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api-client'
 import { usePagedList } from '@/lib/pagination'
-import type { Venue } from '@/features/catalog/types'
+import { seatingApi } from '@/features/seating/api'
+import type { Layout } from '@/features/seating/map/core'
+import type { League, Sport, Team, Venue } from '@/features/catalog/types'
 import type { SessionUser } from '@/features/auth/auth-store'
 import type { EventItem } from '@/features/events/types'
 import type { Payout, VenueRequest } from '@/features/organizer/api'
@@ -119,6 +121,15 @@ export function useTrashedVenues(page: number, enabled: boolean) {
   )
 }
 
+// Creates a venue, or edits the one with this id
+export const useSaveVenue = (id?: string) =>
+  useAdminAction(['catalog', 'venues'], (body: Record<string, unknown>) =>
+    apiFetch<Venue>(id ? `/venues/${id}/` : '/venues/', {
+      method: id ? 'PATCH' : 'POST',
+      body,
+    }),
+  )
+
 // Refused (409) while the venue has events that haven't finished
 export const useTrashVenue = () =>
   useAdminAction(['catalog', 'venues'], (id: string) =>
@@ -138,4 +149,63 @@ export const useDeleteVenueForever = () =>
       method: 'DELETE',
       query: { hard: true },
     }),
+  )
+
+// ---------- seat maps ----------
+
+export const useCreateLayout = (venueId: string) =>
+  useAdminAction(
+    ['venues', venueId, 'layouts'],
+    // A copy's layout is still loading when it's asked for
+    async ({
+      name,
+      layout,
+    }: {
+      name: string
+      layout: Layout | Promise<Layout>
+    }) => seatingApi.createLayout(venueId, name, await layout),
+  )
+
+export const useSaveLayout = (venueId = '', layoutId = '') =>
+  useAdminAction(
+    ['venues', venueId, 'layouts'],
+    ({
+      version,
+      ...changes
+    }: {
+      name: string
+      layout: Layout
+      version: string
+    }) => seatingApi.saveLayout(venueId, layoutId, changes, version),
+  )
+
+export const useDeleteLayout = (venueId: string) =>
+  useAdminAction(['venues', venueId, 'layouts'], (id: string) =>
+    seatingApi.deleteLayout(venueId, id),
+  )
+
+// ---------- sports ----------
+
+export const useAddSport = () =>
+  useAdminAction(['catalog', 'sports'], (name: string) =>
+    apiFetch<Sport>('/sports/', { method: 'POST', body: { name } }),
+  )
+
+export type ClubKind = 'leagues' | 'teams'
+
+export const useAddClub = (kind: ClubKind) =>
+  useAdminAction(
+    ['catalog', kind],
+    (body: { name: string; sport: string; logo?: File }) =>
+      apiFetch<League | Team>(`/${kind}/`, { method: 'POST', body }),
+  )
+
+export const useReplaceLogo = (kind: ClubKind) =>
+  useAdminAction(
+    ['catalog', kind],
+    ({ id, logo }: { id: string; logo: File }) =>
+      apiFetch<League | Team>(`/${kind}/${id}/`, {
+        method: 'PATCH',
+        body: { logo },
+      }),
   )

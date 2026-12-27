@@ -1,5 +1,7 @@
 from django.contrib import admin
 
+from apps.common.admin import ReadOnlyRecordsMixin
+
 from .models import EventSeat, SeatHold
 
 
@@ -9,13 +11,21 @@ class EventSeatAdmin(admin.ModelAdmin):
     list_filter = ("status",)
     search_fields = ("event__title", "section")
     list_select_related = ("event", "ticket_tier")
-    readonly_fields = ("event", "section", "row_label", "seat_number", "standing")
+    show_full_result_count = False
+    readonly_fields = (
+        "event",
+        "section",
+        "row_label",
+        "seat_number",
+        "standing",
+        "ticket_tier",
+        "status",
+    )
 
 
 @admin.register(SeatHold)
-class SeatHoldAdmin(admin.ModelAdmin):
+class SeatHoldAdmin(ReadOnlyRecordsMixin, admin.ModelAdmin):
     list_display = ("group_id", "event_seat", "user", "held_at", "expires_at")
     list_filter = ("expires_at",)
     search_fields = ("group_id", "user__email")
     list_select_related = ("event_seat", "user")
-    raw_id_fields = ("event_seat",)

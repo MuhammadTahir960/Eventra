@@ -78,7 +78,7 @@ export function SeatMessage({
         className={cn(
           'w-full',
           sign === '!'
-            ? 'max-w-[min(1200px,108dvh)] rounded-3xl bg-ink p-4 text-sand sm:rounded-[32px] sm:p-[3%]'
+            ? 'max-w-[min(1200px,108dvh)] rounded-3xl bg-ink p-4 text-sand sm:rounded-4xl sm:p-[3%]'
             : 'max-w-[min(1200px,122dvh)]',
         )}
       >

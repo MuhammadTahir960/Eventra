@@ -84,7 +84,7 @@ export function PasswordField({
             onClick={() => setVisible((current) => !current)}
             aria-pressed={visible}
             aria-controls={id}
-            className="absolute inset-y-0 right-0 rounded-md px-3 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="absolute inset-y-0 right-0 rounded-md px-3 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-hidden"
           >
             {visible ? 'Hide' : 'Show'}
           </button>

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { failedToLoad } from '@/lib/failed-to-load'
+import { LoadingBlock } from '@/components/LoadingBlock'
 import { LoadError } from '@/components/LoadError'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
@@ -86,10 +87,9 @@ export function MyTicketsPage() {
       {failedToLoad(tickets) ? (
         <LoadError query={tickets} />
       ) : tickets.isPending || (eventIds.length > 0 && events.isPending) ? (
-        <div
-          aria-busy="true"
-          aria-label="Loading tickets"
-          className="h-160 animate-pulse rounded-[22px] bg-muted lg:rounded-[28px]"
+        <LoadingBlock
+          label="Loading tickets"
+          className="h-160 rounded-card lg:rounded-card-lg"
         />
       ) : shown.length === 0 ? (
         <BlankTicket

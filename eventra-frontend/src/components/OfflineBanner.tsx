@@ -17,7 +17,7 @@ export function OfflineBanner() {
   return (
     <div
       role="status"
-      className="gutter bg-warning-bg py-2 text-center text-[13px] text-warning"
+      className="gutter bg-warning-bg py-2 text-center text-caption text-warning"
     >
       <strong className="font-semibold">You’re offline.</strong> Seat
       availability and prices may be out of date until you reconnect.

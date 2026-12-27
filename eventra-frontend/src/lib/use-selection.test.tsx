@@ -46,8 +46,8 @@ describe('useSelection', () => {
     expect(result.current).toMatchObject({ selected: 'a', open: false })
   })
 
-  it('ignores an id that is not in the list', () => {
-    wideScreen(false)
+  it.each([true, false])('opens nothing for an id not in the list', (wide) => {
+    wideScreen(wide)
     const { result } = setup('/list?selected=zzz')
     expect(result.current).toMatchObject({ selected: null, open: false })
   })

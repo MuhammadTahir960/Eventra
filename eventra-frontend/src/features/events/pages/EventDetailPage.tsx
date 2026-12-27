@@ -5,28 +5,25 @@ import { Calendar03Icon, Location01Icon } from '@hugeicons/core-free-icons'
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Notice } from '@/components/Notice'
-import { failedToLoad } from '@/lib/failed-to-load'
-import { LoadError } from '@/components/LoadError'
+import { LoadingBlock } from '@/components/LoadingBlock'
 import { StatusBadge } from '@/components/StatusBadge'
 import { ButtonLink } from '@/components/ui/button-link'
 import { useAuth } from '@/features/auth/auth-store'
-import { isNotFound } from '@/lib/api-client'
 import { DATE_TIME_SHORT, TIME_OF_DAY } from '@/lib/constants'
-import { countryName, formatDate, toLocalInput } from '@/lib/format'
-import { isUuid } from '@/lib/ids'
+import { countryName, formatDate, venueDay } from '@/lib/format'
 import { toCents } from '@/lib/money'
 import { usePageTitle } from '@/lib/use-page-title'
 import { cn } from '@/lib/utils'
 import { BuyCard } from '../components/BuyCard'
 import { EventCard } from '../components/EventCard'
 import { EventMedia } from '../components/EventMedia'
-import { EventNotFound } from '../components/EventNotFound'
 import { PostponedFrom } from '../components/PostponedFrom'
 import { DEFAULT_FILTERS } from '../constants'
 import { useEvent, useEvents, useTicketTiers } from '../hooks'
 import { eventPhoto } from '../photo'
+import { eventPlaceholder } from '../placeholder'
 import { startingPrice } from '../prices'
-import { EVENT_STATUS, bookingBlocker } from '../status'
+import { EVENT_STATUS, bookingBlocker, ownsEvent } from '../status'
 import type { EventItem } from '../types'
 
 const SECTION_TITLE = 'font-display text-[28px] leading-tight lg:text-[32px]'
@@ -55,7 +52,7 @@ function Fact({
       <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted text-flame-text">
         <HugeiconsIcon icon={icon} size={20} aria-hidden />
       </span>
-      <div className="min-w-0 text-[15px] text-muted-foreground">
+      <div className="min-w-0 text-body text-muted-foreground">
         <p className="text-[17px] leading-snug font-semibold text-foreground">
           {title}
         </p>
@@ -68,8 +65,10 @@ function Fact({
 // "1:00 PM to 3:30 PM GMT"; the end's day too when it isn't the same one
 function Times({ event }: { event: EventItem }) {
   const { start_datetime: start, end_datetime: end, time_zone: zone } = event
-  const day = (iso: string) => toLocalInput(iso, zone).slice(0, 10)
-  const endFormat = day(start) === day(end) ? TIME_OF_DAY : DATE_TIME_SHORT
+  const endFormat =
+    venueDay(start, zone) === venueDay(end, zone)
+      ? TIME_OF_DAY
+      : DATE_TIME_SHORT
   return (
     <p className="tabular">
       <time dateTime={start}>{formatDate(start, TIME_OF_DAY, zone)}</time> to{' '}
@@ -94,29 +93,20 @@ export function EventDetailPage() {
     { enabled: event.data !== undefined },
   )
 
-  // Malformed ids never reach the API; the query is disabled for them
-  if (!isUuid(id) || isNotFound(event.error)) return <EventNotFound />
-
-  if (failedToLoad(event)) {
-    return (
-      <div className="gutter mx-auto max-w-xl pt-16">
-        <LoadError query={event} fallback="This event could not be loaded." />
-      </div>
-    )
-  }
-
-  if (event.isPending) {
-    return (
-      <div
-        aria-busy="true"
-        aria-label="Loading event"
+  const placeholder = eventPlaceholder(id, event, {
+    fallback: 'This event could not be loaded.',
+    errorClass: 'gutter mx-auto max-w-xl pt-16',
+    loading: (
+      <LoadingBlock
+        label="Loading event"
         className="gutter mx-auto max-w-[1264px] pt-16"
       >
-        <div className="h-70 animate-pulse rounded-[28px] bg-muted lg:h-135 lg:rounded-[36px]" />
+        <div className="h-70 animate-pulse rounded-card-lg bg-muted lg:h-135 lg:rounded-[36px]" />
         <div className="mt-8 h-12 w-2/3 animate-pulse rounded bg-muted" />
-      </div>
-    )
-  }
+      </LoadingBlock>
+    ),
+  })
+  if (placeholder || !event.data) return placeholder
 
   const item = event.data
   const { venue, category, league, home_team: home, away_team: away } = item
@@ -152,7 +142,7 @@ export function EventDetailPage() {
   const underReview =
     item.status === 'pending_approval' &&
     user?.role !== 'admin' &&
-    user?.id !== item.organizer
+    !ownsEvent(item, user)
 
   return (
     <article>
@@ -169,7 +159,7 @@ export function EventDetailPage() {
           <EventMedia
             event={item}
             eager
-            className="h-70 w-full rounded-[28px] lg:absolute lg:inset-0 lg:h-full lg:place-items-start lg:rounded-[36px] lg:*:m-6"
+            className="h-70 w-full rounded-card-lg lg:absolute lg:inset-0 lg:h-full lg:place-items-start lg:rounded-[36px] lg:*:m-6"
           />
           {/* The space on its right is the buy card's */}
           <header className="relative mx-3 -mt-13 flex flex-col gap-1.5 rounded-3xl border border-border bg-card p-5 lg:mx-0 lg:mt-0 lg:w-[calc(100%-388px)] lg:border-white/55 lg:bg-sand/90 lg:p-7 lg:backdrop-blur-md">

@@ -56,16 +56,22 @@ function listedEvent(client: QueryClient, id: string | undefined) {
   }
 }
 
+// Also asked by My tickets, one per event its tickets are for
+export const eventQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['events', 'detail', id],
+    queryFn: ({ signal }) => apiFetch<EventItem>(`/events/${id}/`, { signal }),
+    retry: false,
+  })
+
 // The id comes from the address bar, so check its shape before calling the API.
 // Opened from a list, the page draws at once from the list's copy.
 export function useEvent(id: string | undefined) {
   const ready = useSessionReady()
   const client = useQueryClient()
   return useQuery({
-    queryKey: ['events', 'detail', id],
-    queryFn: ({ signal }) => apiFetch<EventItem>(`/events/${id}/`, { signal }),
+    ...eventQuery(id ?? ''),
     enabled: ready && isUuid(id),
-    retry: false,
     placeholderData: () => listedEvent(client, id),
   })
 }

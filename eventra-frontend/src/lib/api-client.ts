@@ -217,6 +217,15 @@ export function errorMessage(
   return error instanceof ApiError ? error.message : fallback
 }
 
+// What a refused form shows: each field's message under its input, or, when
+// none is about a field, one message for the form
+export function formErrors(error: unknown, fallback?: string) {
+  const fields = firstFieldErrors(error)
+  const message =
+    Object.keys(fields).length === 0 ? errorMessage(error, fallback) : null
+  return { fields, message }
+}
+
 // Each field's first message, ready to show under its input
 export function firstFieldErrors(error: unknown): Record<string, string> {
   if (!(error instanceof ApiError)) return {}

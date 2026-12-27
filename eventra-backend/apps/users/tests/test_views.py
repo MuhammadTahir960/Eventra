@@ -528,9 +528,12 @@ class TestMe:
 class TestPasswordResetRequest:
     url = "/auth/password-reset/"
 
-    def test_request_for_existing_user_sends_email_and_returns_200(self, api_client):
+    def test_request_for_existing_user_sends_email_and_returns_200(
+        self, api_client, django_capture_on_commit_callbacks
+    ):
         user = UserFactory()
-        response = api_client.post(self.url, {"email": user.email})
+        with django_capture_on_commit_callbacks(execute=True):
+            response = api_client.post(self.url, {"email": user.email})
         assert response.status_code == status.HTTP_200_OK
         assert len(mail.outbox) == 1
         assert mail.outbox[0].to == [user.email]

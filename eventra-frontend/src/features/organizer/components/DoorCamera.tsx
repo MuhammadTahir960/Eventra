@@ -69,7 +69,8 @@ export function DoorCamera({
   onCode,
   autoStart = false,
 }: {
-  onCode: (code: string) => void
+  // False when the page is too busy to take the code: it's offered again
+  onCode: (code: string) => boolean
   autoStart?: boolean
 }) {
   const video = useRef<HTMLVideoElement>(null)
@@ -119,13 +120,9 @@ export function DoorCamera({
       if (element.readyState >= element.HAVE_ENOUGH_DATA) {
         const code = await decode(element).catch(() => undefined)
         const now = Date.now()
-        if (
-          !stopped &&
-          code &&
-          (code !== last.code || now - last.at > CAMERA_REPEAT_MS)
-        ) {
-          last = { code, at: now }
-          handler.current(code)
+        if (!stopped && code) {
+          const inView = code === last.code && now - last.at <= CAMERA_REPEAT_MS
+          if (inView || handler.current(code)) last = { code, at: now }
         }
       }
       if (!stopped)

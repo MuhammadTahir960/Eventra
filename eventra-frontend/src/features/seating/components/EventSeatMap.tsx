@@ -2,16 +2,15 @@ import { plural } from '@/lib/format'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { eventMapPlaceholder } from '../map/placeholder'
 import { LazyVenueMap } from '../map/LazyVenueMap'
+import { CARD_GAP_PX, DEMO_BANNER_PX } from '@/lib/constants'
 import { useEventMap } from '../event-map'
 import { SeatMapKey } from './SeatMapKey'
 import type { SeatPlace, Section } from '../map/core'
-import { eventSeatColor, eventSectionLook } from '../map/look'
+import { eventSeatColor, eventSectionLook, sectionLabel } from '../map/look'
 import type { SectionLook } from '../map/VenueMap'
 
 const MIN_MAP_PX = 200
 const MAX_MAP_PX = 420
-// The space the sticky card keeps above and below itself in the window
-const CARD_GAP_PX = 24
 
 // The card sticks beside a list, so the map takes the height the rest of the
 // card leaves in the window, however many tiers and notes it holds: the whole
@@ -26,6 +25,7 @@ function FittedBox({ children }: { children: ReactNode }) {
     const fit = () => {
       const room =
         window.innerHeight -
+        DEMO_BANNER_PX -
         2 * CARD_GAP_PX -
         (card.offsetHeight - box.offsetHeight)
       setHeight(Math.min(MAX_MAP_PX, Math.max(MIN_MAP_PX, room)))
@@ -92,9 +92,7 @@ export function EventSeatMap({
           label={`Seat map: ${data.layout.name}`}
           look={look}
           seatColor={seatColor}
-          describe={(el) =>
-            closedSections.has(el.name) ? `${el.name} · closed` : el.name
-          }
+          describe={(el) => sectionLabel(el.name, closedSections.has(el.name))}
           fitKey={eventId}
           className="h-full"
         />

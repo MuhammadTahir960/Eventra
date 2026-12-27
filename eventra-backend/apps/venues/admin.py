@@ -14,8 +14,8 @@ class VenueAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         if obj is not None and Event.all_objects.filter(venue=obj).exists():
-            return ("country", "time_zone")
-        return ()
+            return ("is_active", "country", "time_zone")
+        return ("is_active",)
 
 
 @admin.register(VenueRequest)
@@ -31,3 +31,4 @@ class VenueRequestAdmin(admin.ModelAdmin):
     list_filter = ("status",)
     search_fields = ("venue_name", "city", "requested_by__email")
     list_select_related = ("requested_by",)
+    readonly_fields = ("status",)

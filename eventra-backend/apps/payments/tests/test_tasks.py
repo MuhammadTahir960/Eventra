@@ -44,7 +44,7 @@ def _booking_for_event(event, status=Booking.Status.CONFIRMED):
 
 @pytest.fixture
 def stripe_refund(monkeypatch):
-    create = MagicMock(return_value=MagicMock(id="re_test"))
+    create = MagicMock(return_value=MagicMock(id="re_test", status="succeeded"))
     monkeypatch.setattr("apps.payments.services.stripe.Refund.create", create)
     monkeypatch.setattr("apps.notifications.tasks.send_refund_email.delay", MagicMock())
     return create

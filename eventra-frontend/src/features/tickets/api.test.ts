@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { hasEnded } from '@/features/events/status'
 import type { EventItem } from '@/features/events/types'
-import {
-  canRefundPostponed,
-  canReturnFree,
-  hasEnded,
-  ticketStatus,
-} from './api'
+import { canRefundPostponed, canReturnFree, ticketStatus } from './api'
 
 const HOUR = 60 * 60 * 1000
 const start = Date.parse('2026-11-14T14:00:00Z')

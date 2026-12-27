@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { authStore } from '@/features/auth/auth-store'
 import { apiFetch } from '@/lib/api-client'
+import { toLocalInput } from '@/lib/format'
 import { page, renderPage, signIn } from '@/test/render-page'
 import { EditEventPage } from './EditEventPage'
 
@@ -43,8 +44,8 @@ const TIERS = [
 ]
 const SALES = {
   tiers: [
-    { name: 'Stalls', price: '3000.00', sold: 42, capacity: 108 },
-    { name: 'Standing', price: '0.00', sold: 64, capacity: 200 },
+    { name: 'Stalls', price: '3000.00', sold: 45, kept: 42, capacity: 108 },
+    { name: 'Standing', price: '0.00', sold: 64, kept: 64, capacity: 200 },
   ],
 }
 
@@ -60,13 +61,23 @@ function serve(event: object = EVENT) {
         ? { ...event, ...(options.body as object), status: 'pending_approval' }
         : event
     if (path === '/categories/') return page(CATEGORIES)
+    if (path === '/countries/')
+      return [
+        {
+          code: 'GB',
+          time_zones: ['Europe/London'],
+          currency: 'gbp',
+          min_price: '1.00',
+          max_price: '10000.00',
+        },
+      ]
     if (path === `/events/${EVENT.id}/ticket-tiers/`) return TIERS
     if (path === `/events/${EVENT.id}/ticket-tiers/t1/`)
       return { ...TIERS[0], ...(options.body as object) }
     if (path === `/events/${EVENT.id}/sales/`) return SALES
     return page([])
   })
-  renderPage(<EditEventPage />, {
+  return renderPage(<EditEventPage />, {
     url: `/organizer/events/${EVENT.id}`,
     path: '/organizer/events/:id',
   })
@@ -86,6 +97,15 @@ describe('EditEventPage', () => {
       await screen.findByRole('heading', { name: /No such/ }),
     ).toBeInTheDocument()
     expect(screen.queryByText('The Glass Orchard')).not.toBeInTheDocument()
+  })
+
+  it('takes an admin back to their own events page', async () => {
+    signIn({ id: 'org-1', role: 'admin' })
+    serve({ ...EVENT, organizer: 'org-1' })
+
+    expect(
+      await screen.findByRole('link', { name: 'Back to events' }),
+    ).toHaveAttribute('href', '/admin/events')
   })
 
   it('reviews what changes, warns about re-approval, and sends only that', async () => {
@@ -119,6 +139,23 @@ describe('EditEventPage', () => {
         'Saved. The event is back with an admin for approval.',
       ),
     ).toBeInTheDocument()
+  })
+
+  it('asks before unsaved changes are lost', async () => {
+    const { router } = serve()
+    fireEvent.change(await screen.findByLabelText('Title'), {
+      target: { value: 'Half typed' },
+    })
+
+    act(() => void router.navigate('/organizer'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stay' }))
+    expect(screen.getByLabelText('Title')).toHaveValue('Half typed')
+
+    act(() => void router.navigate('/organizer'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave' }))
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe('/organizer'),
+    )
   })
 
   it('starts on the event’s category and sends a new one as an id', async () => {
@@ -197,6 +234,24 @@ describe('EditEventPage', () => {
     )
   })
 
+  it('checks a new start against the clock at the venue', async () => {
+    // 14 hours ahead of UTC, so 20 hours away reads as more by most clocks
+    const zone = 'Pacific/Kiritimati'
+    const inHours = (hours: number) =>
+      toLocalInput(new Date(Date.now() + hours * 3_600_000).toISOString(), zone)
+    serve({ ...EVENT, time_zone: zone })
+    fireEvent.change(await screen.findByLabelText('Starts'), {
+      target: { value: inHours(20) },
+    })
+    fireEvent.change(screen.getByLabelText('Ends'), {
+      target: { value: inHours(22) },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    expect(
+      screen.getByText(/must start at least 24 hours from now/),
+    ).toBeInTheDocument()
+  })
+
   it('lowers a price, says who gets money back, and sends only the price', async () => {
     serve()
     const price = await screen.findByLabelText('Stalls price')
@@ -225,6 +280,18 @@ describe('EditEventPage', () => {
     )
   })
 
+  it('refuses a price outside the currency’s range before sending anything', async () => {
+    serve({ ...EVENT, venue: { country: 'GB' } })
+    fireEvent.change(await screen.findByLabelText('Stalls price'), {
+      target: { value: '0.50' },
+    })
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    expect(
+      screen.getByText('Enter 0 for free, or from 1 to 10,000 GBP.'),
+    ).toBeInTheDocument()
+  })
+
   it('refuses a price it can’t read before sending anything', async () => {
     serve()
     fireEvent.change(await screen.findByLabelText('Stalls price'), {
@@ -232,7 +299,7 @@ describe('EditEventPage', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
     expect(
-      screen.getByText('Enter an amount, like 2500 or 2500.50.'),
+      screen.getByText('Enter a price, like 25 or 25.50.'),
     ).toBeInTheDocument()
     expect(apiFetch).not.toHaveBeenCalledWith(
       expect.stringContaining('ticket-tiers/t1/'),

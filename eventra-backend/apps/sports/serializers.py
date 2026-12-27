@@ -4,6 +4,7 @@ from apps.common.serializers import (
     AllowedTextMixin,
     IntegrityErrorHandlingMixin,
     RejectUnknownFieldsMixin,
+    current_value,
     ensure_unique,
 )
 
@@ -37,8 +38,8 @@ class SportSerializer(
 
 class ScopedUniqueNameMixin:
     def validate(self, attrs):
-        sport = attrs.get("sport", getattr(self.instance, "sport", None))
-        name = attrs.get("name", getattr(self.instance, "name", None))
+        sport = current_value(self, attrs, "sport")
+        name = current_value(self, attrs, "name")
         if sport and name:
             model = self.Meta.model
             ensure_unique(

@@ -69,15 +69,15 @@ describe('EventDetailPage', () => {
     expect(screen.queryByText(/Refunded in full/)).not.toBeInTheDocument()
   })
 
-  it('says Free, not From Free, when only some tickets are free', async () => {
-    open({ lowest_price: '0.00' }, [
+  it('says Free to the highest price when only some tickets are free', async () => {
+    open({ lowest_price: '0.00', highest_price: '30.00' }, [
       tier('Lawn', '0.00'),
       tier('Stalls', '30.00'),
     ])
     const card = await tickets()
 
     expect(await card.findByText('Stalls')).toBeInTheDocument()
-    expect(screen.queryByText(/^From/)).not.toBeInTheDocument()
+    expect(card.getByText(/^Free to/)).toHaveTextContent('Free to $30.00')
   })
 
   it('offers no way to buy once the event is cancelled', async () => {

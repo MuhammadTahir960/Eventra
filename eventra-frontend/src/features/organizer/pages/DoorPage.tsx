@@ -1,18 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router-dom'
 import { LoadingBlock } from '@/components/LoadingBlock'
-import { failedToLoad } from '@/lib/failed-to-load'
-import { LoadError } from '@/components/LoadError'
+import { Mark, TICK } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useAuth } from '@/features/auth/auth-store'
-import { EventNotFound } from '@/features/events/components/EventNotFound'
+import { eventPlaceholder } from '@/features/events/placeholder'
 import { useEvent } from '@/features/events/hooks'
 import { ownsEvent } from '@/features/events/status'
-import { errorMessage, isNotFound } from '@/lib/api-client'
+import { ApiError, errorMessage } from '@/lib/api-client'
 import { TIME_OF_DAY } from '@/lib/constants'
 import { formatDate } from '@/lib/format'
-import { isUuid } from '@/lib/ids'
 import { usePageTitle } from '@/lib/use-page-title'
 import { cn } from '@/lib/utils'
 import { useCheckIn, useEventSales } from '../api'
@@ -21,32 +19,31 @@ import { seatLabel } from '@/features/seating/seat-state'
 
 type Result = { code: string; at: string } & (
   | { admitted: true; seat: string; name: string }
-  | { admitted: false; reason: string }
+  // `checked` false: the server gave no verdict, so it isn't the ticket's fault
+  | { admitted: false; checked: boolean; reason: string }
 )
+
+const verdict = (result: Result) =>
+  result.admitted ? 'Admitted' : result.checked ? 'Not admitted' : 'Not checked'
+
+// No answer, too many requests or a server fault says nothing about the ticket
+const wasChecked = (caught: unknown) =>
+  caught instanceof ApiError &&
+  caught.status >= 400 &&
+  caught.status < 500 &&
+  caught.status !== 429
 
 const RECENT = 10
 // An admission clears itself; a refusal stays until staff tap, to show the guest
 const ADMITTED_MS = 4000
 
-function Mark({ admitted, size }: { admitted: boolean; size: number }) {
-  return (
-    <svg
-      aria-hidden
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={admitted ? 'm5 12 5 5 9-10' : 'M6 6l12 12M18 6 6 18'} />
-    </svg>
-  )
+const MARKS = {
+  Admitted: TICK,
+  'Not admitted': 'M6 6l12 12M18 6 6 18',
+  'Not checked': 'M12 5v9M12 18.5v.5',
 }
 
-// Flame when admitted, ink when not. Full screen on phones, a card beside the
+// Flame when admitted, ink when not (refused or not checked). Full screen on phones, a card beside the
 // scanner on wide screens.
 function Outcome({ result, onNext }: { result: Result; onNext: () => void }) {
   return (
@@ -63,10 +60,10 @@ function Outcome({ result, onNext }: { result: Result; onNext: () => void }) {
           result.admitted ? 'bg-ink text-flame' : 'border-4 border-current',
         )}
       >
-        <Mark admitted={result.admitted} size={44} />
+        <Mark path={MARKS[verdict(result)]} className="size-11" />
       </span>
       <p className="font-display mt-2 text-[3.25rem] leading-[0.95] lg:text-[2.75rem]">
-        {result.admitted ? 'Admitted' : 'Not admitted'}
+        {verdict(result)}
       </p>
       <p className="max-w-sm text-xl font-semibold">
         {result.admitted ? result.seat : result.reason}
@@ -115,15 +112,11 @@ export function DoorPage() {
     return () => clearTimeout(timer)
   }, [result])
 
-  if (!isUuid(id) || isNotFound(event.error) || othersEvent) {
-    return <EventNotFound />
-  }
-  if (failedToLoad(event)) {
-    return <LoadError query={event} />
-  }
-  if (event.isPending) {
-    return <LoadingBlock label="Loading event" className="h-64" />
-  }
+  const placeholder = eventPlaceholder(id, event, {
+    refused: othersEvent,
+    loading: <LoadingBlock label="Loading event" className="h-64" />,
+  })
+  if (placeholder || !event.data) return placeholder
 
   function show(next: Result) {
     setResult(next)
@@ -131,9 +124,10 @@ export function DoorPage() {
     navigator.vibrate?.(next.admitted ? 80 : [80, 60, 80])
   }
 
+  // Whether the code was taken: one check runs at a time
   function check(raw: string) {
     const scanned = raw.trim()
-    if (!scanned || checkIn.isPending) return
+    if (!scanned || checkIn.isPending) return false
     const at = new Date().toISOString()
     checkIn.mutate(scanned, {
       onSuccess: (ticket) =>
@@ -144,18 +138,25 @@ export function DoorPage() {
           seat: seatLabel(ticket),
           name: ticket.attendee_name,
         }),
-      onError: (caught) =>
+      onError: (caught) => {
+        const checked = wasChecked(caught)
+        const reason = errorMessage(caught, 'The ticket could not be checked.')
         show({
           code: scanned,
           at,
           admitted: false,
-          reason: errorMessage(caught, 'The ticket could not be checked.'),
-        }),
+          checked,
+          reason: checked
+            ? reason
+            : `${reason} Wait a few seconds, then scan the ticket again.`,
+        })
+      },
       onSettled: () => {
         setCode('')
         input.current?.focus()
       },
     })
+    return true
   }
 
   function submit(e: FormEvent) {
@@ -256,12 +257,10 @@ export function DoorPage() {
                       scan.admitted ? 'bg-flame text-ink' : 'bg-ink text-sand',
                     )}
                   >
-                    <Mark admitted={scan.admitted} size={13} />
+                    <Mark path={MARKS[verdict(scan)]} className="size-[13px]" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="font-semibold">
-                      {scan.admitted ? 'Admitted' : 'Not admitted'}
-                    </span>{' '}
+                    <span className="font-semibold">{verdict(scan)}</span>{' '}
                     <span className="text-muted-foreground">
                       {scan.admitted ? scan.name : scan.reason}
                     </span>

@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { useEffect } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Navigate, useSearchParams } from 'react-router-dom'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
@@ -21,16 +21,10 @@ export function VerifyEmailPage() {
     if (token) mutate(token)
   }, [token, mutate])
 
-  if (result.isSuccess) {
-    return (
-      <AuthLayout title="Email" turn="verified.">
-        <Notice tone="success">Your account is ready.</Notice>
-        <ButtonLink variant="primary" size="lg" className="w-full" to="/login">
-          Sign in
-        </ButtonLink>
-      </AuthLayout>
-    )
-  }
+  // A pop-up is easily missed when arriving from an email, so the sign-in page
+  // says it above the form
+  if (result.isSuccess)
+    return <Navigate to="/login" replace state={{ verified: true }} />
 
   const badLink =
     !token || (result.error instanceof ApiError && result.error.status === 400)

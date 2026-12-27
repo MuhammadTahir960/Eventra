@@ -226,6 +226,7 @@ export const router = createBrowserRouter([
                 children: [
                   { path: 'admin', lazy: loadAdminDashboard },
                   { path: 'admin/events', lazy: loadAdminEvents },
+                  { path: 'admin/events/:id', lazy: loadEditEvent },
                   { path: 'admin/events/:id/door', lazy: loadDoor },
                   {
                     path: 'admin/events/:id/sales',

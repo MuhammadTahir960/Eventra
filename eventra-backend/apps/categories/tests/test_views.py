@@ -4,6 +4,8 @@ import pytest
 from rest_framework import status
 
 from apps.common.constants import Roles
+from apps.events.factories import EventFactory
+from apps.events.models import Event
 from apps.users.factories import UserFactory
 from tests.helpers import auth_client, category_payload, results
 
@@ -145,6 +147,25 @@ class TestDestroyCategory:
         response = client.delete(f"/categories/{category.pk}/?hard=true")
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert Category.all_objects.filter(pk=category.pk).exists() is False
+
+    @pytest.mark.parametrize(
+        "event_status, expected",
+        [
+            (Event.Status.PENDING_APPROVAL, status.HTTP_409_CONFLICT),
+            (Event.Status.REJECTED, status.HTTP_409_CONFLICT),
+            (Event.Status.APPROVED, status.HTTP_409_CONFLICT),
+            (Event.Status.CANCELLED, status.HTTP_204_NO_CONTENT),
+            (Event.Status.COMPLETED, status.HTTP_204_NO_CONTENT),
+        ],
+    )
+    def test_hard_delete_waits_for_unfinished_events(
+        self, admin_user, event_status, expected
+    ):
+        category = CategoryFactory()
+        EventFactory(category=category, status=event_status)
+        client = auth_client(admin_user)
+        response = client.delete(f"/categories/{category.pk}/?hard=true")
+        assert response.status_code == expected
 
     def test_soft_deleting_already_inactive_returns_404(self, admin_user):
         category = CategoryFactory(is_active=False)

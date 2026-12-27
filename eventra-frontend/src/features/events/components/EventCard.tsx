@@ -29,7 +29,7 @@ export function EventCard({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <time
             dateTime={event.start_datetime}
-            className="tabular text-[13px] font-medium text-flame-text"
+            className="tabular text-caption font-medium text-flame-text"
           >
             {formatDateTime(event.start_datetime, event.time_zone)}
           </time>
@@ -38,13 +38,13 @@ export function EventCard({
             <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
           )}
         </div>
-        <Heading className="line-clamp-3 font-display text-lg leading-[1.12] sm:text-[22px] wrap-anywhere">
+        <Heading className="line-clamp-3 font-display text-lg leading-[1.12] sm:text-title wrap-anywhere">
           {/* Clamped so cards in a row stay even; the full title is on hover and the event page */}
           <Link
             {...link}
             title={event.title}
 
-            className="decoration-1 underline-offset-4 outline-none group-hover:underline after:absolute after:inset-0 after:rounded-3xl focus-visible:after:outline-2 focus-visible:after:outline-offset-4 focus-visible:after:outline-ring"
+            className="decoration-1 underline-offset-4 focus-visible:outline-hidden group-hover:underline after:absolute after:inset-0 after:rounded-3xl focus-visible:after:outline-2 focus-visible:after:outline-offset-4 focus-visible:after:outline-ring"
           >
             {event.title}
           </Link>

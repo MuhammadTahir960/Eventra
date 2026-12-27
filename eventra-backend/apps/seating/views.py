@@ -1,30 +1,25 @@
-from django.core.cache import cache
 from django.db import transaction
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.bookings.services import release_pending_bookings_for_event
 from apps.common.permissions import IsEventOwnerStrict
+from apps.events.locks import lock_event
 from apps.events.services import (
     ensure_event_editable,
     get_visible_event_or_404,
-    lock_event,
 )
-from apps.venues.layouts import sections
 
-from .constants import SEAT_LIST_CACHE_TTL_SECONDS
 from .models import EventSeat
 from .serializers import (
-    SEAT_FIELDS,
     SeatClosingSerializer,
     SeatCreationSerializer,
     SeatHoldRequestSerializer,
-    seat_rows_json,
     seats_json,
 )
 from .services import (
@@ -32,7 +27,7 @@ from .services import (
     hold_seats,
     hold_standing_spots,
     release_user_holds,
-    seat_list_version_key,
+    seat_list_json,
     set_seat_closed,
 )
 
@@ -47,34 +42,7 @@ class EventSeatListView(APIView):
 
     def get(self, request, event_id):
         event = get_visible_event_or_404(request.user, event_id)
-        tag = (
-            cache.get(seat_list_version_key(event.id), 0),
-            event.updated_at,
-            list(event.ticket_tiers.values_list("id", "name", "price")),
-        )
-        key = f"seat-list:{event.id}"
-        cached = cache.get(key)
-        if cached is not None and cached[0] == tag:
-            return HttpResponse(cached[1], content_type="application/json")
-
-        event_seats = seat_rows_json(
-            EventSeat.objects.filter(event=event).values_list(*SEAT_FIELDS)
-        )
-        with_seats = {seat["section"] for seat in event_seats}
-        closed_sections = [
-            s["name"]
-            for s in sections(event.layout_snapshot)
-            if event_seats and s["name"] not in with_seats
-        ]
-        body = JSONRenderer().render(
-            {
-                "layout": event.layout_snapshot,
-                "closed_sections": closed_sections,
-                "seats": event_seats,
-            }
-        )
-        cache.set(key, (tag, body), timeout=SEAT_LIST_CACHE_TTL_SECONDS)
-        return HttpResponse(body, content_type="application/json")
+        return HttpResponse(seat_list_json(event), content_type="application/json")
 
     def post(self, request, event_id):
         event = get_visible_event_or_404(request.user, event_id)
@@ -139,7 +107,7 @@ class EventSeatHoldView(APIView):
         return Response(
             {
                 "hold_id": group_id,
-                "expires_at": expires_at,
+                "expires_in": int((expires_at - timezone.now()).total_seconds()),
                 "seats": seats_json(held_seats),
             },
             status=status.HTTP_201_CREATED,
