@@ -14,9 +14,7 @@ import { SoldBar } from '@/features/dashboards/components/SoldBar'
 import { PAYOUT_LABEL } from '@/features/dashboards/constants'
 import { EVENT_STATUS } from '@/features/events/status'
 import { useEvent } from '@/features/events/hooks'
-import { EventNotFound } from '@/features/events/components/EventNotFound'
-import { isNotFound } from '@/lib/api-client'
-import { isUuid } from '@/lib/ids'
+import { eventPlaceholder } from '@/features/events/placeholder'
 import {
   formatDateTime,
   formatMoney,
@@ -24,7 +22,9 @@ import {
   plural,
 } from '@/lib/format'
 import { toCents } from '@/lib/money'
+import { PostponedFrom } from '@/features/events/components/PostponedFrom'
 import { usePageTitle } from '@/lib/use-page-title'
+import { ORGANIZER_SHARE_PERCENT } from '@/lib/constants'
 import { useEventSales, useEventTickets } from '../api'
 
 function Total({
@@ -40,7 +40,7 @@ function Total({
 }) {
   return (
     <div className="flex flex-[1_1_9.5rem] flex-col gap-1 py-3.5 pr-5">
-      <dt className="text-[13px] font-semibold text-muted-foreground">
+      <dt className="text-caption font-semibold text-muted-foreground">
         {label}
       </dt>
       <dd
@@ -55,14 +55,23 @@ function Total({
 
 const FIRST_TICKETS = { page: 1, search: '' }
 
-function Tickets({ id, currency }: { id: string; currency: string }) {
+function Tickets({
+  id,
+  currency,
+  timeZone,
+}: {
+  id: string
+  currency: string
+  // The venue's; unset until the event has loaded
+  timeZone?: string
+}) {
   const [filters, setFilters] = useState(FIRST_TICKETS)
   const tickets = useEventTickets(id, filters)
 
   return (
     <section aria-labelledby="tickets-title" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <h2 id="tickets-title" className="font-display text-[22px]">
+        <h2 id="tickets-title" className="font-display text-title">
           Every ticket
         </h2>
         <div className="w-full sm:w-96">
@@ -117,7 +126,7 @@ function Tickets({ id, currency }: { id: string; currency: string }) {
                   </td>
                   <td className="tabular whitespace-nowrap">
                     {ticket.used_at ? (
-                      formatDateTime(ticket.used_at)
+                      formatDateTime(ticket.used_at, timeZone)
                     ) : (
                       <span className="text-muted-foreground">
                         {ticket.status === 'used'
@@ -138,7 +147,7 @@ function Tickets({ id, currency }: { id: string; currency: string }) {
                   <td className="num">
                     {formatMoney(ticket.price, currency)}
                     {toCents(ticket.refunded) > 0 && (
-                      <span className="block text-[13px] text-muted-foreground">
+                      <span className="block text-caption text-muted-foreground">
                         {formatMoney(ticket.refunded, currency)} refunded
                       </span>
                     )}
@@ -154,7 +163,7 @@ function Tickets({ id, currency }: { id: string; currency: string }) {
           />
         </>
       )}
-      <p className="text-[13px] text-muted-foreground">
+      <p className="text-caption text-muted-foreground">
         Names come from each buyer’s account. Emails stay private.
       </p>
     </section>
@@ -170,12 +179,10 @@ export function EventSalesPage({ scope = 'organizer' }: { scope?: Scope }) {
   // summary's currency before it can show, but not before it can load
   useEventTickets(id, FIRST_TICKETS)
 
-  if (!isUuid(id) || isNotFound(sales.error)) {
-    return <EventNotFound />
-  }
-  if (failedToLoad(sales)) {
-    return <LoadError query={sales} fallback="Sales could not be loaded." />
-  }
+  const placeholder = eventPlaceholder(id, sales, {
+    fallback: 'Sales could not be loaded.',
+  })
+  if (placeholder) return placeholder
 
   const data = sales.data
   const status = event.data && EVENT_STATUS[event.data.status]
@@ -211,14 +218,8 @@ export function EventSalesPage({ scope = 'organizer' }: { scope?: Scope }) {
                   </StatusBadge>
                 )}
                 {event.data.postponed_from && (
-                  <span className="block">
-                    Moved from{' '}
-                    <s>
-                      {formatDateTime(
-                        event.data.postponed_from,
-                        event.data.time_zone,
-                      )}
-                    </s>
+                  <span className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <PostponedFrom event={event.data} />
                   </span>
                 )}
               </>
@@ -262,11 +263,11 @@ export function EventSalesPage({ scope = 'organizer' }: { scope?: Scope }) {
             </dl>
             {(data.payout_status === 'waiting' ||
               data.payout_status === 'ready') && (
-              <p className="max-w-[65ch] text-[13px] text-muted-foreground">
-                {scope === 'admin' ? 'The organizer’s share' : 'Your share'} is
-                90% of what stays after refunds. The exact amount is set when
-                the payout is created after the event, and an Eventra admin
-                sends it.
+              <p className="max-w-[65ch] text-caption text-muted-foreground">
+                {scope === 'admin' ? 'The organizer’s share' : 'Your share'} is{' '}
+                {ORGANIZER_SHARE_PERCENT}% of what stays after refunds. The
+                exact amount is set when the payout is created after the event,
+                and an Eventra admin sends it.
               </p>
             )}
           </section>
@@ -276,7 +277,7 @@ export function EventSalesPage({ scope = 'organizer' }: { scope?: Scope }) {
               aria-labelledby="types-title"
               className="flex flex-col gap-3"
             >
-              <h2 id="types-title" className="font-display text-[22px]">
+              <h2 id="types-title" className="font-display text-title">
                 Sales by ticket type
               </h2>
               <TableFrame>
@@ -316,7 +317,13 @@ export function EventSalesPage({ scope = 'organizer' }: { scope?: Scope }) {
             </section>
           )}
 
-          {id && <Tickets id={id} currency={data.currency} />}
+          {id && (
+            <Tickets
+              id={id}
+              currency={data.currency}
+              timeZone={event.data?.time_zone}
+            />
+          )}
         </>
       )}
     </div>

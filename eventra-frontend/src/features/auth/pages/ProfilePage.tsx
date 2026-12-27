@@ -3,7 +3,7 @@ import { Notice } from '@/components/Notice'
 import { PageHeader } from '@/components/PageHeader'
 import { UserAvatar } from '@/components/UserAvatar'
 import { Button } from '@/components/ui/button'
-import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { apiFetch, formErrors } from '@/lib/api-client'
 import {
   nameErrors,
   payoutErrors,
@@ -96,16 +96,12 @@ export function ProfilePage() {
       authStore.setUser(updated)
       setStatus({ tone: 'success', text: 'Profile saved.' })
     } catch (caught) {
-      const fields = firstFieldErrors(caught)
+      const { fields, message } = formErrors(
+        caught,
+        'Your profile could not be saved. Please try again.',
+      )
       setErrors(fields)
-      if (Object.keys(fields).length === 0)
-        setStatus({
-          tone: 'error',
-          text: errorMessage(
-            caught,
-            'Your profile could not be saved. Please try again.',
-          ),
-        })
+      if (message) setStatus({ tone: 'error', text: message })
     } finally {
       setPending(false)
     }

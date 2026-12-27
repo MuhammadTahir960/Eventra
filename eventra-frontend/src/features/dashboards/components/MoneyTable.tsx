@@ -59,7 +59,7 @@ export function MoneyTable({
           <tr key={row.currency}>
             <th scope="row" className="font-semibold text-foreground">
               {row.currency.toUpperCase()}
-              <span className="tabular block text-[13px] font-normal text-muted-foreground">
+              <span className="tabular block text-caption font-normal text-muted-foreground">
                 {plural(row.tickets, 'ticket')}
               </span>
             </th>
@@ -73,7 +73,7 @@ export function MoneyTable({
               {scope === 'admin' ? (
                 <>
                   <Amount value={row.earned!} currency={row.currency} strong />
-                  <span className="block text-[13px] text-muted-foreground">
+                  <span className="block text-caption text-muted-foreground">
                     {toCents(row.to_come!) === 0
                       ? 'Nothing to come'
                       : `${formatMoney(row.to_come!, row.currency)} to come`}

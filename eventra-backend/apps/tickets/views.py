@@ -17,7 +17,7 @@ from .services import (
 
 _TICKET_RELATED = (
     "event_seat",
-    "event_seat__event",
+    "event_seat__event__venue",
     "booking__user",
 )
 
@@ -54,7 +54,10 @@ class TicketPdfView(APIView):
     throttle_scope = "ticket-pdf"
 
     def get(self, request, id):
-        ticket = generics.get_object_or_404(_own_tickets(request.user), id=id)
+        tickets = _own_tickets(request.user).select_related(
+            "event_seat__event__category"
+        )
+        ticket = generics.get_object_or_404(tickets, id=id)
         if ticket.status != Ticket.Status.VALID:
             raise ConflictError("Only a valid ticket can be downloaded.")
         if ticket.event_seat.event.has_ended:

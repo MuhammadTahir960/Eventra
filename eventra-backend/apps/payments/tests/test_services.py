@@ -1,11 +1,12 @@
 import threading
 from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 import stripe
-from django.db import IntegrityError, connection
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from apps.audit.models import AuditEntry
@@ -28,8 +29,17 @@ from apps.tickets.factories import TicketFactory
 from apps.tickets.models import Ticket
 from apps.users.factories import UserFactory
 from apps.venues.factories import VenueFactory
-from tests.helpers import confirm_paid_in_full, paid_booking, race, unpaid_booking
+from tests.helpers import (
+    confirm_paid_in_full,
+    failed_refund,
+    paid_booking,
+    race,
+    sell_ticket,
+    unpaid_booking,
+)
 
+from .. import services as payment_services
+from ..constants import REFUND_MAX_ATTEMPTS, UNFINISHED_REFUND_STATUSES
 from ..factories import PaymentFactory
 from ..models import Payment, Refund, RefundItem
 from ..services import (
@@ -44,12 +54,14 @@ from ..services import (
     confirm_payment_from_webhook,
     create_or_refresh_payment_intent,
     mark_payment_from_webhook,
+    mark_refunds_paid_by_hand,
     process_refund,
     refund_booking,
     refund_event_bookings,
     refund_part_of_event,
     refund_price_drops,
     retry_unfinished_refunds,
+    update_refund_from_webhook,
     verify_stripe_webhook_signature,
 )
 
@@ -189,9 +201,6 @@ def _pending_booking_with_held_seat(user=None, event=None):
 class TestConfirmPaymentFromWebhook:
     def test_happy_path_confirms_booking_books_seat_creates_ticket(self, monkeypatch):
         monkeypatch.setattr(
-            "apps.payments.services.generate_ticket_pdf.delay", MagicMock()
-        )
-        monkeypatch.setattr(
             "apps.payments.services._enqueue_confirmation_email", MagicMock()
         )
 
@@ -211,9 +220,6 @@ class TestConfirmPaymentFromWebhook:
 
     def test_idempotent_replay_does_not_create_duplicate_tickets(self, monkeypatch):
         monkeypatch.setattr(
-            "apps.payments.services.generate_ticket_pdf.delay", MagicMock()
-        )
-        monkeypatch.setattr(
             "apps.payments.services._enqueue_confirmation_email", MagicMock()
         )
 
@@ -227,12 +233,8 @@ class TestConfirmPaymentFromWebhook:
     def test_side_effects_fire_exactly_once_on_replay(
         self, monkeypatch, django_capture_on_commit_callbacks
     ):
-        mock_pdf = MagicMock()
         mock_email = MagicMock()
         mock_broadcast = MagicMock()
-        monkeypatch.setattr(
-            "apps.payments.services.generate_ticket_pdf.delay", mock_pdf
-        )
         monkeypatch.setattr(
             "apps.payments.services._enqueue_confirmation_email", mock_email
         )
@@ -246,7 +248,6 @@ class TestConfirmPaymentFromWebhook:
         with django_capture_on_commit_callbacks(execute=True):
             confirm_paid_in_full(payment.stripe_payment_intent_id)
 
-        mock_pdf.assert_called_once()
         mock_email.assert_called_once()
         mock_broadcast.assert_called_once()
 
@@ -255,7 +256,6 @@ class TestConfirmPaymentFromWebhook:
         self, monkeypatch
     ):
         for target in (
-            "apps.payments.services.generate_ticket_pdf.delay",
             "apps.payments.services._enqueue_confirmation_email",
             "apps.payments.services.broadcast_seat_update",
         ):
@@ -442,10 +442,9 @@ class TestRefundEventBookings:
 
 @pytest.fixture
 def stripe_mocks(monkeypatch):
-    refund = MagicMock(return_value=MagicMock(id="re_test"))
+    refund = MagicMock(return_value=MagicMock(id="re_test", status="succeeded"))
     monkeypatch.setattr("apps.payments.services.stripe.Refund.create", refund)
     monkeypatch.setattr("apps.notifications.tasks.send_refund_email.delay", MagicMock())
-    monkeypatch.setattr("apps.payments.services.generate_ticket_pdf.delay", MagicMock())
     monkeypatch.setattr(
         "apps.payments.services._enqueue_confirmation_email", MagicMock()
     )
@@ -816,7 +815,7 @@ class TestMarkPaymentFromWebhook:
 
 @pytest.fixture
 def stripe_refunds(monkeypatch):
-    create = MagicMock(return_value=MagicMock(id="re_test"))
+    create = MagicMock(return_value=MagicMock(id="re_test", status="succeeded"))
     monkeypatch.setattr("apps.payments.services.stripe.Refund.create", create)
     return create
 
@@ -827,6 +826,122 @@ def _lines(booking):
             "amount", flat=True
         )
     )
+
+
+class TestProcessRefund:
+    @pytest.fixture
+    def refund(self):
+        event = EventFactory(status=Event.Status.CANCELLED)
+        booking = paid_booking(event, (TicketTierFactory(event=event), "10.00"))
+        return failed_refund(booking)
+
+    @pytest.fixture
+    def at_stripe(self, monkeypatch):
+        def set_refunds(*made):
+            page = SimpleNamespace(auto_paging_iter=lambda: iter(made))
+            monkeypatch.setattr("stripe.Refund.list", lambda **kwargs: page)
+
+        return set_refunds
+
+    def _made(self, refund, status, stripe_id="re_made"):
+        metadata = SimpleNamespace(refund_id=str(refund.id))
+        return SimpleNamespace(id=stripe_id, status=status, metadata=metadata)
+
+    @pytest.mark.parametrize(
+        "error, keeps_key",
+        [
+            (stripe.APIConnectionError("no answer"), True),
+            (stripe.APIError("still running", http_status=409), True),
+            (stripe.InvalidRequestError("refused", None, http_status=400), False),
+            (stripe.APIError("broken", http_status=500), False),
+        ],
+    )
+    def test_only_an_answered_failure_gets_a_new_key(
+        self, stripe_refunds, refund, error, keeps_key
+    ):
+        key = refund.key
+        stripe_refunds.side_effect = error
+
+        process_refund(refund.id)
+
+        refund.refresh_from_db()
+        assert (refund.status, refund.attempts) == (Refund.Status.FAILED, 1)
+        assert (refund.key == key) is keeps_key
+
+    def test_a_refund_stripe_already_made_is_not_made_again(
+        self, stripe_refunds, refund, at_stripe
+    ):
+        at_stripe(self._made(refund, "succeeded"))
+
+        process_refund(refund.id)
+
+        refund.refresh_from_db()
+        stripe_refunds.assert_not_called()
+        assert refund.status == Refund.Status.SUCCEEDED
+        assert refund.stripe_refund_id == "re_made"
+
+    def test_a_dead_refund_and_other_refunds_do_not_count_as_made(
+        self, stripe_refunds, refund, at_stripe
+    ):
+        at_stripe(
+            self._made(refund, "failed"),
+            SimpleNamespace(id="re_x", status="succeeded", metadata=SimpleNamespace()),
+        )
+
+        process_refund(refund.id)
+
+        assert stripe_refunds.call_args.kwargs["metadata"] == {
+            "refund_id": str(refund.id)
+        }
+
+    def test_a_pending_refund_emails_only_once_stripe_completes_it(
+        self,
+        stripe_refunds,
+        refund,
+        at_stripe,
+        mailoutbox,
+        django_capture_on_commit_callbacks,
+    ):
+        stripe_refunds.return_value = MagicMock(id="re_test", status="pending")
+        with django_capture_on_commit_callbacks(execute=True):
+            process_refund(refund.id)
+        refund.refresh_from_db()
+        assert (refund.status, refund.attempts) == (Refund.Status.PENDING, 0)
+        assert not mailoutbox
+
+        with django_capture_on_commit_callbacks(execute=True):
+            update_refund_from_webhook("re_test", "succeeded")
+        refund.refresh_from_db()
+        assert refund.status == Refund.Status.SUCCEEDED
+        assert len(mailoutbox) == 1
+
+    def test_a_pending_refund_that_dies_is_made_again_with_a_new_key(
+        self, stripe_refunds, refund, at_stripe
+    ):
+        key = refund.key
+        stripe_refunds.return_value = MagicMock(id="re_test", status="pending")
+        process_refund(refund.id)
+        at_stripe(self._made(refund, "failed", "re_test"))
+
+        process_refund(refund.id)
+        refund.refresh_from_db()
+        assert (refund.status, refund.stripe_refund_id) == (Refund.Status.FAILED, "")
+
+        process_refund(refund.id)
+        assert stripe_refunds.call_count == 2
+        assert stripe_refunds.call_args.kwargs["idempotency_key"] != key
+
+    def test_a_refund_that_fails_after_succeeding_is_reopened(
+        self, stripe_refunds, refund
+    ):
+        process_refund(refund.id)
+        update_refund_from_webhook("re_other", "failed")
+        refund.refresh_from_db()
+        assert refund.status == Refund.Status.SUCCEEDED
+
+        update_refund_from_webhook("re_test", "failed")
+        refund.refresh_from_db()
+        assert refund.status == Refund.Status.FAILED
 
 
 class TestPartialRefundOfAnAbandonedEvent:
@@ -1116,3 +1231,70 @@ def test_stripe_bundle_excludes_compromised_emudhra_roots():
         bundle = fh.read()
     for root in COMPROMISED_EMUDHRA_ROOTS:
         assert root not in bundle, root
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_price_drop_and_a_full_refund_together_never_exceed_the_price(
+    stripe_refunds, monkeypatch
+):
+    start = timezone.now() + timedelta(days=9)
+    event = EventFactory(
+        status=Event.Status.APPROVED,
+        start_datetime=start,
+        end_datetime=start + timedelta(hours=2),
+        postponed_from=start - timedelta(days=3),
+    )
+    tier = TicketTierFactory(event=event, price="30.00")
+    booking = paid_booking(event, (tier, "50.00"))
+    create_refunds = payment_services._create_refunds
+
+    def cancel():
+        try:
+            cancel_booking(booking)
+        finally:
+            connection.close()
+
+    buyer = threading.Thread(target=cancel)
+
+    def buyer_cancels_first(reason, amounts):
+        if reason == Refund.Reason.PRICE_DROP:
+            buyer.start()
+            buyer.join(1)
+        return create_refunds(reason, amounts)
+
+    monkeypatch.setattr(payment_services, "_create_refunds", buyer_cancels_first)
+    with transaction.atomic():
+        refund_price_drops(event, actor=event.organizer)
+    buyer.join(10)
+
+    assert _lines(booking) == [Decimal("20.00"), Decimal("30.00")]
+
+
+class TestRefundsPaidByHand:
+    def _refused(self, **changes):
+        refund = failed_refund(sell_ticket(EventFactory(), "20.00"))
+        Refund.objects.filter(pk=refund.pk).update(
+            **{"attempts": REFUND_MAX_ATTEMPTS, **changes}
+        )
+        return refund
+
+    def test_one_that_failed_every_retry_is_finished(self, stripe_refunds):
+        refund, admin = self._refused(), UserFactory(role="admin")
+
+        assert mark_refunds_paid_by_hand([refund.pk], actor=admin) == 1
+
+        refund.refresh_from_db()
+        assert refund.status not in UNFINISHED_REFUND_STATUSES
+        entry = AuditEntry.objects.get(action=AuditEntry.Action.REFUND_PAID_BY_HAND)
+        assert (entry.actor, entry.person) == (admin, refund.booking.user)
+        assert entry.details["amount"] == "20.00"
+        process_refund(refund.pk)
+        stripe_refunds.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "changes", [{"attempts": 1}, {"status": Refund.Status.PENDING}]
+    )
+    def test_one_that_may_still_go_through_is_left_alone(self, changes):
+        refund = self._refused(**changes)
+        assert mark_refunds_paid_by_hand([refund.pk], actor=UserFactory()) == 0
+        assert not AuditEntry.objects.exists()

@@ -4,12 +4,12 @@ import type { Scope } from '@/features/dashboards/api'
 import { EventTitleCell } from '@/features/events/components/EventTitleCell'
 import { EVENT_STATUS } from '@/features/events/status'
 import type { EventItem } from '@/features/events/types'
-import { formatDay, plural, waitedFor } from '@/lib/format'
+import { formatDay, plural } from '@/lib/format'
 import { SELECTED_ROW } from '@/lib/use-selection'
 
 // A list of events to pick one from: the events workbench and the Trash.
-// `review` adds what matters in a queue: how long a listing has waited (or
-// when it was sent back), who listed it (for admins), and whether it's an
+// `review` adds what matters in a queue: when an event was listed (or sent
+// back), who listed it (for admins), and whether it's an
 // on-sale event whose buyers are waiting too
 export function EventTable({
   list,
@@ -57,12 +57,12 @@ export function EventTable({
 function ReviewFacts({ event, scope }: { event: EventItem; scope: Scope }) {
   const held = event.tickets_held ?? 0
   return (
-    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
+    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption">
       <span className="text-muted-foreground">
         <span className="font-semibold text-foreground">
           {event.status === 'rejected' && event.sent_back_at
             ? `Sent back ${formatDay(event.sent_back_at)}`
-            : `Waiting ${waitedFor(event.updated_at)}`}
+            : `Listed ${formatDay(event.created_at)}`}
         </span>
         {scope === 'admin' &&
           event.organizer_name &&

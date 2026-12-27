@@ -2,12 +2,18 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from apps.bookings.models import Booking
+from apps.common.constants import MONEY
 from apps.common.serializers import RejectUnknownFieldsMixin
 from apps.tickets.models import Ticket
 
 from . import account_numbers
 from .models import OrganizerPayout, Partner, PayoutAccount
-from .services import event_payout_account, payout_available_at, split_gross_revenue
+from .services import (
+    event_payout_account,
+    payout_available_at,
+    payout_window_open,
+    split_gross_revenue,
+)
 
 
 class PayoutAccountSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
@@ -52,9 +58,7 @@ class OrganizerPayoutSerializer(serializers.ModelSerializer):
     event_id = serializers.UUIDField(source="event.id", read_only=True)
     event_title = serializers.CharField(source="event.title", read_only=True)
     currency = serializers.CharField(source="event.currency", read_only=True)
-    net_amount = serializers.DecimalField(
-        max_digits=18, decimal_places=2, read_only=True
-    )
+    net_amount = serializers.DecimalField(**MONEY)
     paid_to = serializers.SerializerMethodField()
 
     class Meta:
@@ -82,7 +86,7 @@ class TicketSaleSerializer(serializers.ModelSerializer):
     buyer_name = serializers.CharField(source="booking.user.full_name", read_only=True)
     seat = serializers.CharField(source="event_seat.label", read_only=True)
     bought_at = serializers.DateTimeField(source="booking.created_at", read_only=True)
-    refunded = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    refunded = serializers.DecimalField(**MONEY)
     status = serializers.SerializerMethodField()
 
     class Meta:
@@ -108,12 +112,11 @@ class TicketSaleSerializer(serializers.ModelSerializer):
 
 class TicketTypeSalesSerializer(serializers.Serializer):
     name = serializers.CharField(read_only=True)
-    price = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    price = serializers.DecimalField(**MONEY)
     sold = serializers.IntegerField(read_only=True)
+    kept = serializers.IntegerField(read_only=True)
     capacity = serializers.IntegerField(read_only=True)
-    gross_revenue = serializers.DecimalField(
-        max_digits=18, decimal_places=2, read_only=True
-    )
+    gross_revenue = serializers.DecimalField(**MONEY)
 
 
 class EventSalesSerializer(serializers.Serializer):
@@ -123,13 +126,9 @@ class EventSalesSerializer(serializers.Serializer):
     tickets_kept = serializers.IntegerField(read_only=True)
     tickets_refunded = serializers.IntegerField(read_only=True)
     attended = serializers.IntegerField(read_only=True)
-    gross_revenue = serializers.DecimalField(
-        max_digits=18, decimal_places=2, read_only=True
-    )
-    refunded = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
-    net_amount = serializers.DecimalField(
-        max_digits=18, decimal_places=2, read_only=True
-    )
+    gross_revenue = serializers.DecimalField(**MONEY)
+    refunded = serializers.DecimalField(**MONEY)
+    net_amount = serializers.DecimalField(**MONEY)
     payout_status = serializers.CharField(read_only=True)
     failed_refunds = serializers.IntegerField(read_only=True)
     tiers = TicketTypeSalesSerializer(many=True, read_only=True)
@@ -138,21 +137,21 @@ class EventSalesSerializer(serializers.Serializer):
 class AwaitingPayoutSerializer(serializers.Serializer):
     def to_representation(self, event):
         gross, fee, net = split_gross_revenue(event.gross_revenue)
-        available_at = payout_available_at(event)
         organizer = event.organizer
         return {
             "event_id": str(event.id),
             "event_title": event.title,
             "organizer_name": organizer.full_name or organizer.email,
             "venue_name": event.venue.name if event.venue else "",
+            "time_zone": event.time_zone,
             "currency": event.currency,
             "completed_at": serializers.DateTimeField().to_representation(
                 event.completed_at
             ),
             "payout_available_at": serializers.DateTimeField().to_representation(
-                available_at
+                payout_available_at(event)
             ),
-            "eligible": timezone.now() >= available_at,
+            "eligible": payout_window_open(event, timezone.now()),
             "gross_revenue": str(gross),
             "platform_fee": str(fee),
             "net_amount": str(net),

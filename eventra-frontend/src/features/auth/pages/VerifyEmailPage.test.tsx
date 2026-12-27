@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApiError, apiFetch } from '@/lib/api-client'
+import { LoginPage } from './LoginPage'
 import { VerifyEmailPage } from './VerifyEmailPage'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
@@ -16,17 +17,20 @@ function open(url = '/verify-email?token=t') {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={[url]}>
-        <VerifyEmailPage />
+        <Routes>
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   )
 }
 
-it('says so once the email is verified', async () => {
+it('opens the sign-in page, which says the email is verified', async () => {
   vi.mocked(apiFetch).mockResolvedValue({ detail: 'ok', email: 'x' })
   open()
-  await screen.findByRole('heading', { name: 'Email verified.' })
-  expect(screen.getByRole('link', { name: 'Sign in' })).toBeTruthy()
+  await screen.findByText('Email verified')
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy()
 })
 
 it('offers to sign up again when the link is expired or incomplete', async () => {
@@ -43,5 +47,5 @@ it('tries again when the server could not answer', async () => {
     .mockResolvedValue({ detail: 'ok', email: 'x' })
   open()
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
-  await screen.findByRole('heading', { name: 'Email verified.' })
+  await screen.findByText('Email verified')
 })

@@ -4,7 +4,11 @@ import { TextField } from '@/components/TextField'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import type { Category } from '@/features/catalog/types'
-import { EVENT_PHOTO_HINT, MAX_TICKETS_PER_BUYER } from '../constants'
+import {
+  EVENT_PHOTO_HINT,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_TICKETS_PER_BUYER,
+} from '../constants'
 import type { DraftErrors, EventDetails } from '../create-event'
 
 // The event's own fields, shared by the create and edit forms. Each part takes
@@ -134,7 +138,7 @@ export function AboutFields({
           <Textarea
             {...control}
             rows={6}
-            maxLength={5000}
+            maxLength={MAX_DESCRIPTION_LENGTH}
             value={values.description}
             disabled={disabled}
             onChange={(event) => onChange({ description: event.target.value })}

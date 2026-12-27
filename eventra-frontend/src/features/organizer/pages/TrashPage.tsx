@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { useConfirm } from '@/lib/use-dialog-open'
 import { failedToLoad } from '@/lib/failed-to-load'
 import { LoadError } from '@/components/LoadError'
 import { EmptyState } from '@/components/EmptyState'
@@ -10,7 +11,7 @@ import { LoadingBlock } from '@/components/LoadingBlock'
 import { PageHeader } from '@/components/PageHeader'
 import { Pagination } from '@/components/Pagination'
 import { StatusBadge } from '@/components/StatusBadge'
-import { ViewTabs } from '@/components/ViewTabs'
+import { Segmented } from '@/components/Segmented'
 import { Facts, Workbench } from '@/components/Workbench'
 import { Button } from '@/components/ui/button'
 import {
@@ -71,15 +72,11 @@ function DeleteForeverButton({
   warning: string
   remove: TrashMutation
 }) {
-  const [open, setOpen] = useState(false)
+  const { dialog, close } = useConfirm(remove, `${name} could not be deleted.`)
 
   return (
     <ConfirmDialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) remove.reset()
-      }}
+      {...dialog}
       trigger={<Button variant="destructive">Delete forever</Button>}
       title="Delete forever?"
       description={
@@ -90,18 +87,13 @@ function DeleteForeverButton({
       }
       confirmLabel="Delete forever"
       destructive
-      pending={remove.isPending}
       onConfirm={() =>
         remove.mutate(id, {
           onSuccess: () => {
-            setOpen(false)
+            close()
             toast.success('Deleted forever', { description: name })
           },
         })
-      }
-      error={
-        remove.isError &&
-        errorMessage(remove.error, `${name} could not be deleted.`)
       }
     />
   )
@@ -259,13 +251,14 @@ export function TrashPage() {
         }
       />
       {isAdmin && (
-        <ViewTabs
+        <Segmented
+          look="lists"
           label="Trash"
           current={view}
           onChange={(next) =>
             setParams(listParams({ view: next === 'venues' && next }))
           }
-          tabs={[
+          options={[
             {
               value: 'events',
               label: 'Events',

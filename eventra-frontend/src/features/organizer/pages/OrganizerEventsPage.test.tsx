@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/api-client'
 import {
@@ -43,17 +43,19 @@ function serve(url = '/organizer/events', onSale: object = ON_SALE) {
         : page([onSale, MATCH])
     if (path === `/events/${E1}/sales/`)
       return salesReport({
-        tickets_sold: 2,
+        tickets_sold: 5,
         tickets_kept: 2,
         capacity: 168,
-        gross_revenue: '62.00',
+        gross_revenue: '190.00',
+        refunded: '114.10',
         tiers: [
           {
             name: 'Orchestra',
             price: '38.00',
-            sold: 2,
+            sold: 5,
+            kept: 2,
             capacity: 112,
-            gross_revenue: '76.00',
+            gross_revenue: '190.00',
           },
         ],
       })
@@ -89,7 +91,7 @@ describe('OrganizerEventsPage', () => {
       expect.objectContaining({
         query: expect.objectContaining({
           status: ['rejected'],
-          ordering: 'listed',
+          ordering: 'start,listed',
         }),
       }),
     )
@@ -114,6 +116,7 @@ describe('OrganizerEventsPage', () => {
     const panel = await openEvent('The Glass Orchard')
 
     expect(await panel.findByText('2 / 168')).toBeInTheDocument()
+    expect(panel.getByText('£75.90')).toBeInTheDocument()
     expect(panel.getByText('The Foundry, Riverside')).toBeInTheDocument()
     for (const [name, href] of [
       ['Edit event →', `/organizer/events/${E1}`],
@@ -127,12 +130,51 @@ describe('OrganizerEventsPage', () => {
       expect(menu.getByRole('menuitem', { name })).toBeInTheDocument()
   })
 
+  it('no longer offers to cancel an event with buyers once it has ended', async () => {
+    serve(ALL, {
+      ...ON_SALE,
+      start_datetime: '2020-01-01T18:00:00Z',
+      end_datetime: '2020-01-01T21:00:00Z',
+    })
+    const panel = await openEvent('The Glass Orchard')
+    expect(await panel.findByText('2 / 168')).toBeInTheDocument()
+    const menu = await moreActions(panel)
+    expect(menu.queryByRole('menuitem', { name: /Cancel/ })).toBeNull()
+  })
+
   it('shows the event’s own photo on its card, for the reviewer too', async () => {
     serve(ALL, { ...ON_SALE, photo: 'https://media.example/orchard.webp' })
     const panel = await openEvent('The Glass Orchard')
     expect(panel.getByAltText('Photo for The Glass Orchard')).toHaveAttribute(
       'src',
       'https://media.example/orchard.webp',
+    )
+  })
+
+  it('postpones an event once both dates are filled in', async () => {
+    serve(ALL)
+    const menu = await moreActions(await openEvent('The Glass Orchard'))
+    fireEvent.click(menu.getByRole('menuitem', { name: 'Postpone…' }))
+
+    const type = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    const save = await screen.findByRole('button', { name: 'Postpone event' })
+    type('New start', '')
+    fireEvent.click(save)
+    expect(screen.getByText('Pick the new start.')).toBeInTheDocument()
+    expect(screen.queryByText('Pick the new end.')).not.toBeInTheDocument()
+
+    type('New start', '2027-07-01T14:00')
+    type('New end', '2027-07-01T16:00')
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(`/events/${E1}/postponements/`, {
+        method: 'POST',
+        body: {
+          start_datetime: '2027-07-01T14:00',
+          end_datetime: '2027-07-01T16:00',
+        },
+      }),
     )
   })
 

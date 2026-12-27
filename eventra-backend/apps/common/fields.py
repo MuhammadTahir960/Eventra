@@ -23,8 +23,9 @@ def shrink_image(file, max_side: int) -> ContentFile:
 
 
 class ShrunkImageField(models.ImageField):
-    def __init__(self, *args, max_side: int = 1600, **kwargs):
+    def __init__(self, *args, max_side: int = 1600, small_field: str = "", **kwargs):
         self.max_side = max_side
+        self.small_field = small_field
         kwargs.setdefault(
             "validators", [IMAGE_EXTENSION_VALIDATOR, validate_image_upload_size]
         )
@@ -33,11 +34,16 @@ class ShrunkImageField(models.ImageField):
     def deconstruct(self):
         name, path, args, kwargs = super().deconstruct()
         kwargs["max_side"] = self.max_side
+        if self.small_field:
+            kwargs["small_field"] = self.small_field
         return name, path, args, kwargs
 
     def pre_save(self, model_instance, add):
         file = getattr(model_instance, self.attname)
         if file and not file._committed:
             shrunk = shrink_image(file, self.max_side)
+            if self.small_field:
+                copy = ContentFile(shrunk.read(), name=shrunk.name)
+                setattr(model_instance, self.small_field, copy)
             file.save(shrunk.name, shrunk, save=False)
         return super().pre_save(model_instance, add)

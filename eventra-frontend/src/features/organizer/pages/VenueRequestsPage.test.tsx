@@ -59,6 +59,23 @@ describe('VenueRequestsPage', () => {
     )
   })
 
+  it('asks for the reason before declining', async () => {
+    serve('admin')
+    fireEvent.click(await screen.findByRole('button', { name: /The Old Mill/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Decline…' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Decline request' }),
+    )
+
+    expect(
+      screen.getByText('Tell the organizer why it won’t be added.'),
+    ).toBeInTheDocument()
+    expect(apiFetch).not.toHaveBeenCalledWith(
+      '/venue-requests/r1/reject/',
+      expect.anything(),
+    )
+  })
+
   it('marks a request as added', async () => {
     serve('admin')
     fireEvent.click(await screen.findByRole('button', { name: /Harbour Hall/ }))

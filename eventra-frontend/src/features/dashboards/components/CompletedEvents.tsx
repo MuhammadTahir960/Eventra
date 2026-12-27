@@ -16,14 +16,12 @@ import {
   formatMoney,
   formatPercent,
 } from '@/lib/format'
-import {
-  useCompletedEvents,
-  type CompletedEvent,
-  type Place,
-  type Scope,
-} from '../api'
+import { useCompletedEvents, type CompletedEvent, type Scope } from '../api'
 import { FIRST_COMPLETED, PAYOUT_LABEL } from '../constants'
 import { salesPath } from '../paths'
+import { PlaceOptions } from '@/features/events/components/PlaceOptions'
+import { placeValue, readPlace } from '@/features/events/filters'
+import type { EventLocation } from '@/features/events/types'
 
 const MORE = 5
 const SHORT_DATE: Intl.DateTimeFormatOptions = {
@@ -36,7 +34,7 @@ const SHORT_DATE: Intl.DateTimeFormatOptions = {
 function Payout({ event }: { event: CompletedEvent }) {
   const status = event.payout_status
   if (status === 'settled' && event.settled_at)
-    return <span>Paid {formatDate(event.settled_at, DATE_DAY_MONTH)}</span>
+    return <span>Paid out {formatDate(event.settled_at, DATE_DAY_MONTH)}</span>
   if (status === 'ready' || status === 'failed')
     return (
       <StatusBadge tone={status === 'ready' ? 'warning' : 'danger'}>
@@ -46,37 +44,30 @@ function Payout({ event }: { event: CompletedEvent }) {
   return <span className="text-muted-foreground">{PAYOUT_LABEL[status]}</span>
 }
 
-// "PK" or "PK|Karachi" in the select; country and city are the API's filters
-function placeValue(place: Partial<Place>): string {
-  return place.city ? `${place.country}|${place.city}` : (place.country ?? '')
-}
-
 export function CompletedEvents({
   scope,
   locations,
 }: {
   scope: Scope
-  locations: Place[]
+  locations: EventLocation[]
 }) {
-  const [place, setPlace] = useState<Partial<Place>>({})
+  const [place, setPlace] = useState(readPlace(''))
   const [limit, setLimit] = useState(FIRST_COMPLETED.limit)
   const events = useCompletedEvents(scope, {
-    country: place.country ?? '',
-    city: place.city ?? '',
+    country: place.country,
+    city: place.city,
     limit,
   })
-  const countries = [...new Set(locations.map((spot) => spot.country))]
 
   function choose(value: string) {
-    const [country, city] = value.split('|')
-    setPlace(value ? { country, city } : {})
+    setPlace(readPlace(value))
     setLimit(FIRST_COMPLETED.limit)
   }
 
   return (
     <section aria-labelledby="completed-title" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="completed-title" className="font-display text-[22px]">
+        <h2 id="completed-title" className="font-display text-title">
           Latest completed events
         </h2>
         <div className="flex items-center gap-2.5">
@@ -89,22 +80,10 @@ export function CompletedEvents({
           <NativeSelect
             id="completed-location"
             className="h-11 min-w-52 rounded-full bg-muted"
-            value={placeValue(place)}
+            value={placeValue(place.country, place.city)}
             onChange={(event) => choose(event.target.value)}
           >
-            <option value="">All locations</option>
-            {countries.map((country) => (
-              <optgroup key={country} label={countryName(country)}>
-                <option value={country}>All of {countryName(country)}</option>
-                {locations
-                  .filter((spot) => spot.country === country)
-                  .map((spot) => (
-                    <option key={spot.city} value={placeValue(spot)}>
-                      {spot.city}
-                    </option>
-                  ))}
-              </optgroup>
-            ))}
+            <PlaceOptions locations={locations} all="All locations" />
           </NativeSelect>
         </div>
       </div>
@@ -153,7 +132,7 @@ export function CompletedEvents({
                     >
                       {event.title}
                     </Link>
-                    <span className="block text-[13px] text-muted-foreground">
+                    <span className="block text-caption text-muted-foreground">
                       {event.city}, {countryName(event.country)} ·{' '}
                       {formatDate(
                         event.start_datetime,

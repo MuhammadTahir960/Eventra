@@ -12,6 +12,7 @@ export interface Venue {
   time_zone: string
   capacity: number
   photo: string | null
+  photo_small: string | null
   created_at: string
   updated_at: string
 }

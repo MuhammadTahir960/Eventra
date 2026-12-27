@@ -21,7 +21,7 @@ export function AuthLayout({
   footer?: ReactNode
 }) {
   return (
-    <section className="flex min-h-dvh justify-center bg-ink px-1.5 pt-[calc(12px+var(--room)*0.2)] [--room:clamp(0px,100dvh-590px,200px)] sm:px-8">
+    <section className="flex min-h-(--app-height) justify-center bg-ink px-1.5 pt-[calc(12px+var(--room)*0.2)] [--room:clamp(0px,var(--app-height)-590px,200px)] sm:px-8">
       <div className="flex w-full max-w-[652px] rounded-t-full bg-flame p-2 pb-0 sm:p-5 sm:pb-0">
         {/* Phone padding leaves the 300px that Cloudflare's check needs at 360px */}
         <div className="flex w-full flex-col justify-center rounded-t-full bg-(--panel) px-4 pt-[calc(24px+var(--room)*0.2)] pb-[calc(12px+var(--room)*0.1)] [--input:rgb(17_17_17/0.5)] sm:px-18">
@@ -46,7 +46,7 @@ export function AuthLayout({
             {children}
           </div>
           {footer && (
-            <p className="mt-[calc(8px+var(--room)*0.08)] text-center text-[15px] text-muted-foreground">
+            <p className="mt-[calc(8px+var(--room)*0.08)] text-center text-body text-muted-foreground">
               {footer}
             </p>
           )}

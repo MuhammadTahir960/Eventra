@@ -22,7 +22,7 @@ import { DOOR_REFRESH_MS } from './constants'
 // shortcut: first page only (50 events, newest first); add paging when an
 // organizer can realistically have more
 // The events page's two tabs (admin: every event; organizer: their own): the
-// queue worked through oldest first ("listed"), the rest newest first ("-listed")
+// queue, first to start on top ("start,listed"), the rest newest first ("-listed")
 const EVENT_LIST_PATH: Record<Scope, string> = {
   admin: '/events/',
   organizer: '/organizer/events/',
@@ -40,7 +40,7 @@ export function useEventList(
     statuses: EventStatus[]
     search: string
     page: number
-    ordering: 'listed' | '-listed'
+    ordering: 'start,listed' | '-listed'
   },
 ) {
   return usePagedList<EventItem>(
@@ -93,7 +93,7 @@ export function useUpdateTierPrice(eventId: string) {
 }
 
 // Every list that shows events, after an owner or an admin changes one
-function refreshEventLists(client: QueryClient) {
+export function refreshEventLists(client: QueryClient) {
   void client.invalidateQueries({ queryKey: ['organizer'] })
   void client.invalidateQueries({ queryKey: ['admin'] })
   void client.invalidateQueries({ queryKey: ['events', 'list'] })
@@ -120,20 +120,25 @@ export const useCancelEvent = () =>
     apiFetch<EventItem>(`/events/${id}/cancel/`, { method: 'POST' }),
   )
 
+// Only what changes: running late moves the end, postponing moves both
+export type NewDates = Partial<
+  Pick<EventItem, 'start_datetime' | 'end_datetime'>
+>
+
 // Owner or admin: push the end time later (rain delay, overrun, resumed next
 // day). No review; ticket holders are emailed if the day changes.
 export const useRunningLate = (id: string) =>
-  useEventAction((end_datetime: string) =>
+  useEventAction((dates: NewDates) =>
     apiFetch<EventItem>(`/events/${id}/end-extensions/`, {
       method: 'POST',
-      body: { end_datetime },
+      body: dates,
     }),
   )
 
 // Owner or admin: move the whole event to a later date. Tickets stay valid;
 // buyers are emailed and can ask for a refund until a day before.
 export const usePostponeEvent = (id: string) =>
-  useEventAction((dates: { start_datetime: string; end_datetime: string }) =>
+  useEventAction((dates: NewDates) =>
     apiFetch<EventItem>(`/events/${id}/postponements/`, {
       method: 'POST',
       body: dates,
@@ -204,7 +209,9 @@ export interface TicketTypeSales {
   name: string
   // Decimal strings in the report's `currency`
   price: string
+  // Every ticket bought, and those not refunded or returned since
   sold: number
+  kept: number
   capacity: number
   gross_revenue: string
 }
@@ -218,8 +225,8 @@ export interface EventSales {
   attended: number
   gross_revenue: string
   refunded: string
-  // The organizer's share: the payout's amount once it exists, else 90% of
-  // what stays after refunds
+  // The organizer's share: the payout's amount once it exists, else
+  // what stays after refunds less Eventra's fee
   net_amount: string
   payout_status: PayoutState
   // Refunds that failed; "Retry refunds" sends them again
@@ -297,14 +304,12 @@ export interface Payout {
   created_at: string
 }
 
-export const PAYOUT_STATUS: Record<
-  PayoutStatus,
-  { label: string; tone: StatusTone }
-> = {
-  pending: { label: 'Pending', tone: 'neutral' },
-  processing: { label: 'Processing', tone: 'warning' },
-  settled: { label: 'Settled', tone: 'success' },
-  failed: { label: 'Failed', tone: 'danger' },
+// Their names are PAYOUT_LABEL (features/dashboards/constants)
+export const PAYOUT_TONE: Record<PayoutStatus, StatusTone> = {
+  pending: 'neutral',
+  processing: 'warning',
+  settled: 'success',
+  failed: 'danger',
 }
 
 // Organizers see their own payouts; admins see everyone's
@@ -323,6 +328,8 @@ export interface AwaitingPayout {
   event_title: string
   organizer_name: string
   venue_name: string
+  // The venue's IANA zone
+  time_zone: string
   completed_at: string
   payout_available_at: string
   // True once the 24-hour wait after completion is over

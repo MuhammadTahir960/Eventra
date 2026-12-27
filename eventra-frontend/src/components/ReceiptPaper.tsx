@@ -50,7 +50,7 @@ export function ReceiptRow({
     <div
       className={cn(
         'flex justify-between gap-4',
-        strong && 'text-[15px] font-semibold',
+        strong && 'text-body font-semibold',
       )}
     >
       <span className="min-w-0 wrap-anywhere">{label}</span>

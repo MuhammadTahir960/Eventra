@@ -95,6 +95,21 @@ describe('DoorPage', () => {
     expect(within(panel).getByText(reason)).toBeInTheDocument()
   })
 
+  it.each([0, 429, 503])(
+    'does not call a ticket refused when the check failed (%i)',
+    async (status) => {
+      open(() => {
+        throw new ApiError(status, 'No answer.')
+      })
+      await scan('HV2N-8CQE-5WRT')
+
+      const panel = await screen.findByRole('alert')
+      expect(within(panel).getByText('Not checked')).toBeInTheDocument()
+      expect(within(panel).getByText(/scan the ticket again/)).toBeVisible()
+      expect(screen.queryByText('Not admitted')).not.toBeInTheDocument()
+    },
+  )
+
   it('shows how many of the tickets still held are in', async () => {
     open(() => ({}))
 

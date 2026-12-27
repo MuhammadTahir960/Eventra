@@ -10,8 +10,10 @@ from django.db.models import Q
 from django.template.defaultfilters import pluralize
 from django.utils import timezone
 from psycopg import errors as pg_errors
+from rest_framework.renderers import JSONRenderer
 
 from apps.common.exceptions import ConflictError, InvalidRequestError
+from apps.common.redis import get_redis_client
 from apps.events.models import Event
 from apps.tickets.models import Ticket
 from apps.venues.layouts import seat_specs, sections
@@ -20,9 +22,10 @@ from .constants import (
     HOLD_DURATION_MINUTES,
     MAX_ACTIVE_SEATS_PER_USER,
     MAX_SEATS_PER_HOLD,
+    SEAT_LIST_CACHE_TTL_SECONDS,
 )
 from .models import EventSeat, SeatHold
-from .serializers import seats_json
+from .serializers import SEAT_FIELDS, seat_rows_json, seats_json
 
 
 class SeatsAlreadyCreatedError(ConflictError):
@@ -174,7 +177,6 @@ def create_event_seats(
         raise SeatsAlreadyCreatedError(
             "Seats have already been created for this event."
         ) from exc
-    transaction.on_commit(lambda: seats_changed(event.id))
     return created
 
 
@@ -321,14 +323,66 @@ def hold_seats(
     return group_id, expires_at, locked_seats
 
 
-def seat_list_version_key(event_id) -> str:
-    return f"seat-list-version:{event_id}"
+def _seat_list_keys(event_id) -> tuple[str, str]:
+    return f"seat-list-version:{event_id}", f"seat-list-changes:{event_id}"
 
 
-def seats_changed(event_id) -> None:
-    key = seat_list_version_key(event_id)
-    cache.add(key, 0, timeout=None)
-    cache.incr(key)
+def seats_changed(event_id, seat_ids) -> None:
+    version_key, changes_key = _seat_list_keys(event_id)
+    client = get_redis_client()
+    version = client.incr(version_key)
+    with client.pipeline() as pipe:
+        pipe.zadd(changes_key, {str(seat_id): version for seat_id in seat_ids}, gt=True)
+        pipe.expire(changes_key, 2 * SEAT_LIST_CACHE_TTL_SECONDS)
+        pipe.execute()
+
+
+def _seat_rows(event: Event, **filters) -> list[dict]:
+    seats = EventSeat.objects.filter(event=event, **filters)
+    return seat_rows_json(seats.values_list(*SEAT_FIELDS))
+
+
+def _json_by_id(rows: list[dict]) -> dict[str, bytes]:
+    renderer = JSONRenderer()
+    return {row["id"]: renderer.render(row) for row in rows}
+
+
+def seat_list_json(event: Event) -> bytes:
+    client = get_redis_client()
+    version_key, changes_key = _seat_list_keys(event.id)
+    cache_key = f"seat-list:{event.id}"
+    tag = (
+        event.updated_at,
+        list(event.ticket_tiers.values_list("id", "name", "price")),
+    )
+    cached = cache.get(cache_key)
+    if cached is not None and cached[0] == tag:
+        _, version, head, rows = cached
+        changed = client.zrange(changes_key, version + 1, "+inf", byscore=True)
+        if changed:
+            rows |= _json_by_id(
+                _seat_rows(event, id__in=[seat_id.decode() for seat_id in changed])
+            )
+    else:
+        version = int(client.get(version_key) or 0)
+        seats = _seat_rows(event)
+        rows = _json_by_id(seats)
+        with_seats = {seat["section"] for seat in seats}
+        closed_sections = [
+            s["name"]
+            for s in sections(event.layout_snapshot)
+            if rows and s["name"] not in with_seats
+        ]
+        head = JSONRenderer().render(
+            {"layout": event.layout_snapshot, "closed_sections": closed_sections}
+        )
+        if rows:
+            cache.set(
+                cache_key,
+                (tag, version, head, rows),
+                timeout=SEAT_LIST_CACHE_TTL_SECONDS,
+            )
+    return head[:-1] + b',"seats":[' + b",".join(rows.values()) + b"]}"
 
 
 def seat_group(event: Event) -> str:
@@ -336,7 +390,7 @@ def seat_group(event: Event) -> str:
 
 
 def broadcast_seat_update(*, event: Event, seats: list[EventSeat]) -> None:
-    seats_changed(event.id)
+    seats_changed(event.id, [seat.id for seat in seats])
     channel_layer = get_channel_layer()
     async_to_sync(channel_layer.group_send)(
         seat_group(event),

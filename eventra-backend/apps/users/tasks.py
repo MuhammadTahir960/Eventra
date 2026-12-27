@@ -21,14 +21,14 @@ def send_verification_email_task(user_id: str) -> None:
 
 @shared_task(**RETRY_EMAIL)
 def send_password_reset_email_task(user_id: str) -> None:
-    user = User.objects.filter(id=user_id, is_active=True).first()
+    user = User.objects.find_active(user_id)
     if user is not None:
         send_password_reset_email(user)
 
 
 @shared_task(**RETRY_EMAIL)
 def send_account_exists_email_task(user_id: str) -> None:
-    user = User.objects.filter(id=user_id, is_active=True).first()
+    user = User.objects.find_active(user_id)
     if user is not None:
         send_account_exists_email(user)
 

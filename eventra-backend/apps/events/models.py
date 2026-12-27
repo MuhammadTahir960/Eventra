@@ -11,7 +11,7 @@ from django.db.models.functions import Lower
 from django.utils.text import slugify
 from django.utils.timezone import now
 
-from apps.common.constants import Roles
+from apps.common.constants import SMALL_PHOTO_SIDE, Roles
 from apps.common.fields import ShrunkImageField
 from apps.common.models import SoftDeleteModel, UUIDBaseModel
 from apps.common.validators import validate_display_name, validate_ticket_price
@@ -81,9 +81,17 @@ class Event(SoftDeleteModel):
     title = models.CharField(
         max_length=100, validators=[validate_display_name, validate_no_web_address]
     )
-    slug = models.SlugField(max_length=220, blank=True, db_index=True)
+    slug = models.SlugField(max_length=220, blank=True, db_index=False)
     description = models.TextField()
-    photo = ShrunkImageField(upload_to="event_photos/", blank=True)
+    photo = ShrunkImageField(
+        upload_to="event_photos/", blank=True, small_field="photo_small"
+    )
+    photo_small = ShrunkImageField(
+        upload_to="event_photos/small/",
+        max_side=SMALL_PHOTO_SIDE,
+        blank=True,
+        editable=False,
+    )
     event_type = models.CharField(max_length=20, choices=EventType.choices)
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.PENDING_APPROVAL
@@ -105,7 +113,6 @@ class Event(SoftDeleteModel):
         ordering = ["-start_datetime"]
         indexes = [
             models.Index(fields=["status"]),
-            models.Index(fields=["is_active"]),
             models.Index(fields=["event_type", "start_datetime"]),
             GinIndex(
                 SearchVector("title", "description", config=EVENT_SEARCH_CONFIG),
@@ -166,11 +173,15 @@ class Event(SoftDeleteModel):
         return self.status == Event.Status.COMPLETED or self.end_datetime <= now()
 
     @property
+    def listed_by_admin(self) -> bool:
+        return self.organizer.role == Roles.ADMIN
+
+    @property
     def on_sale(self) -> bool:
         return self.status == Event.Status.APPROVED and self.start_datetime > now()
 
     def clean(self):
-        if self.payee_partner_id and self.organizer.role != Roles.ADMIN:
+        if self.payee_partner_id and not self.listed_by_admin:
             raise ValidationError(
                 {"payee_partner": "Only admin-listed events can pay a Partner."}
             )
@@ -181,6 +192,10 @@ class Event(SoftDeleteModel):
     def venue_date(self, moment, *, year=True) -> str:
         local = self.local_time(moment)
         return f"{local:%a} {local.day} {local:%b}" + (f" {local:%Y}" if year else "")
+
+    def venue_time(self, moment) -> str:
+        city = self.time_zone.rsplit("/", 1)[-1].replace("_", " ")
+        return f"{self.venue_date(moment)}, {self.local_time(moment):%H:%M} {city} time"
 
     def save(self, *args, **kwargs):
         is_new = self._state.adding

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  bySeatOrder,
   duplicate,
   outline,
   overlaps,
@@ -138,6 +139,14 @@ describe('duplicate', () => {
     expect(overlaps(outline(copies[0]), outline(grid))).toBe(false)
   })
 
+  it('skips a name another section has in different letter case', () => {
+    const other = { ...grid, id: 'o', name: 'main 2', x: grid.x + 5000 }
+    const layout = { elements: [grid, other] }
+    expect(duplicate(layout, [grid]).copies[0].name).toBe('Main 3')
+    const added = { ...grid, id: 'new', name: 'MAIN' }
+    expect(placeNew(layout, added).el.name).toBe('MAIN 3')
+  })
+
   it('continues a curved block round its own ring', () => {
     const block: ArcRows = { ...flatOval, name: 'L1', ky: 1, a0: 10, a1: 30 }
     const [copy] = duplicate({ elements: [block] }, [block]).copies as ArcRows[]
@@ -215,5 +224,18 @@ describe.each(Object.entries(TEMPLATES))('template %s', (_, template) => {
     const total = sectionsOf(layout).reduce((sum, el) => sum + placesIn(el), 0)
     expect(total).toBeGreaterThan(0)
     expect(total).toBeLessThanOrEqual(150_000)
+  })
+})
+
+describe('bySeatOrder', () => {
+  it('puts row AA after row Z, and seat 2 before seat 10', () => {
+    const seats = ['AA1', 'B1', 'AB1', 'Z1', 'A10', 'A2'].map((seat) => ({
+      section: 'Stalls',
+      row_label: seat.replace(/\d+/, ''),
+      seat_number: Number(seat.replace(/\D+/, '')),
+    }))
+    expect(
+      seats.sort(bySeatOrder).map((s) => s.row_label + s.seat_number),
+    ).toEqual(['A2', 'A10', 'B1', 'Z1', 'AA1', 'AB1'])
   })
 })

@@ -10,7 +10,7 @@ export function LatestSales({ sales }: { sales: LatestSale[] }) {
       {sales.map((sale) => (
         <li
           key={sale.booking_id}
-          className="flex flex-wrap gap-x-4 gap-y-0.5 border-b border-border py-2.5 text-[15px] last:border-b-0"
+          className="flex flex-wrap gap-x-4 gap-y-0.5 border-b border-border py-2.5 text-body last:border-b-0"
         >
           <span className="tabular flex-[0_0_8.5rem] text-sm text-muted-foreground">
             {formatDateTime(sale.bought_at)}

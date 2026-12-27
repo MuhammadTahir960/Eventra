@@ -1,4 +1,4 @@
-import { HELP_EMAIL } from '@/lib/constants'
+import { EVENTRA_FEE_PERCENT, HELP_EMAIL } from '@/lib/constants'
 
 // Facts and wording follow the brand book
 const GROUPS = [
@@ -40,8 +40,7 @@ const GROUPS = [
       },
       {
         ask: 'What does it cost to sell tickets, and when am I paid?',
-        answer:
-          '10% of ticket revenue, card fees included. Payouts open a little over a day after your event ends, and an Eventra admin sends yours.',
+        answer: `${EVENTRA_FEE_PERCENT}% of ticket revenue, card fees included. Payouts open a little over a day after your event ends, and an Eventra admin sends yours.`,
       },
     ],
   },
@@ -64,7 +63,7 @@ export function Questions() {
       </div>
       <div className="grid gap-6 lg:grid-cols-3">
         {GROUPS.map((group) => (
-          <div key={group.title} className="panel rounded-[28px] p-6 md:p-8">
+          <div key={group.title} className="panel rounded-card-lg p-6 md:p-8">
             <h3 className="font-display text-[28px] leading-none">
               {group.title}
             </h3>

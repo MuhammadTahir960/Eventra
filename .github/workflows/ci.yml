@@ -125,7 +125,8 @@ jobs:
         run: |
           mkdir scan
           for service in web postgres redis nginx; do
-            image="$(docker inspect --format '{{.Image}}' "$(docker compose ps -q "$service")")"
+            # web runs more than one container, all from the same image
+            image="$(docker inspect --format '{{.Image}}' "$(docker compose ps -q "$service" | head -n 1)")"
             docker save -o "scan/$service.tar" "$image"
           done
 

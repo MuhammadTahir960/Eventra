@@ -23,7 +23,7 @@ vi.mock('@stripe/react-stripe-js', () => ({
 const BOOKING_ID = '66666666-6666-4666-8666-666666666666'
 const EVENT_ID = '55555555-5555-4555-8555-555555555555'
 
-function answer(status: string, createdAt = Date.now()) {
+function answer(status: string, secondsLeft = 300) {
   vi.mocked(apiFetch).mockImplementation(async (path) => {
     if (path === `/bookings/${BOOKING_ID}/`)
       return {
@@ -31,8 +31,7 @@ function answer(status: string, createdAt = Date.now()) {
         status,
         total_amount: '245.00',
         currency: 'aed',
-        created_at: new Date(createdAt).toISOString(),
-        updated_at: new Date(createdAt).toISOString(),
+        expires_in: status === 'pending' ? secondsLeft : null,
       }
     if (path === `/events/${EVENT_ID}/`)
       return eventItem(EVENT_ID, 'Desert Lights Live', { currency: 'aed' })
@@ -47,8 +46,8 @@ function answer(status: string, createdAt = Date.now()) {
   })
 }
 
-function open(status: string, createdAt?: number) {
-  answer(status, createdAt)
+function open(status: string, secondsLeft?: number) {
+  answer(status, secondsLeft)
   return renderPage(<CheckoutPage />, {
     url: `/checkout/${BOOKING_ID}`,
     path: '/checkout/:bookingId',
@@ -95,7 +94,7 @@ describe('CheckoutPage', () => {
   })
 
   it('offers new seats once the hold has ended', async () => {
-    open('pending', Date.now() - 6 * 60_000)
+    open('pending', -60)
 
     expect(
       await screen.findByRole('heading', { name: 'Your hold has ended.' }),
@@ -104,6 +103,16 @@ describe('CheckoutPage', () => {
       screen.getByRole('link', { name: 'Choose seats again' }),
     ).toHaveAttribute('href', `/events/${EVENT_ID}/seats`)
     expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+  })
+
+  it('goes by the server’s seconds left, whatever the clock here says', async () => {
+    const wrongClock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.now() + 6 * 60_000)
+    open('pending')
+
+    expect(await screen.findByRole('timer')).toHaveTextContent('5:00')
+    wrongClock.mockRestore()
   })
 
   it('says the hold has ended when the server says so first, without its message', async () => {

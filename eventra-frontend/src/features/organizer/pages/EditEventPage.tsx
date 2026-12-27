@@ -6,26 +6,28 @@ import { LoadingBlock } from '@/components/LoadingBlock'
 import { LoadError } from '@/components/LoadError'
 import { Notice } from '@/components/Notice'
 import { Steps } from '@/components/Steps'
-import { Tabs } from '@/components/Tabs'
+import { Segmented } from '@/components/Segmented'
+import { UnsavedChanges } from '@/components/UnsavedChanges'
 import { TableFrame } from '@/components/TableFrame'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { Input } from '@/components/ui/input'
-import { useCategories } from '@/features/catalog/hooks'
+import { useCategories, useCountries } from '@/features/catalog/hooks'
 import { useEvent, useTicketTiers } from '@/features/events/hooks'
 import { EVENT_STATUS, ownsEvent, TERMINAL } from '@/features/events/status'
 import type { EventItem } from '@/features/events/types'
 import {
-  isNotFound,
   apiFetch,
   errorMessage,
   firstFieldErrors,
+  formErrors,
 } from '@/lib/api-client'
 import {
   formatAsTyped,
   formatMoney,
   formatPrice,
+  nowAt,
   plural,
   toLocalInput,
 } from '@/lib/format'
@@ -39,8 +41,7 @@ import {
   TitleField,
 } from '../components/EventDetailFields'
 import { SeatClosing } from '../components/SeatClosing'
-import { EventNotFound } from '@/features/events/components/EventNotFound'
-import { isUuid } from '@/lib/ids'
+import { eventPlaceholder } from '@/features/events/placeholder'
 import {
   useEventSales,
   useUpdateEvent,
@@ -49,7 +50,7 @@ import {
 } from '../api'
 import { usePageTitle } from '@/lib/use-page-title'
 import { EVENT_SERVER_FIELD, ORGANIZER_NOTICE_HOURS } from '../constants'
-import { validateDetails, type EventDetails } from '../create-event'
+import { priceError, validateDetails, type EventDetails } from '../create-event'
 import { useAuth } from '@/features/auth/auth-store'
 
 const FORM_TO_SERVER_FIELD = Object.fromEntries(
@@ -92,6 +93,7 @@ const STEPS = ['Details', 'Review and save']
 function EditForm({ event }: { event: EventItem }) {
   const [step, setStep] = useState(0)
   const categories = useCategories()
+  const countries = useCountries()
   const update = useUpdateEvent(event.id)
   const isAdmin = useAuth().user?.role === 'admin'
   const [values, setValues] = useState(() => initialValues(event))
@@ -179,21 +181,20 @@ function EditForm({ event }: { event: EventItem }) {
             : 'Changes saved.',
       })
     } catch (caught) {
-      const fields = firstFieldErrors(caught)
+      const { fields, message } = formErrors(
+        caught,
+        'Your changes could not be saved.',
+      )
       setErrors(
         Object.fromEntries(
-          Object.entries(fields).map(([field, message]) => [
+          Object.entries(fields).map(([field, problem]) => [
             EVENT_SERVER_FIELD[field] ?? field,
-            message,
+            problem,
           ]),
         ),
       )
-      if (Object.keys(fields).length > 0) setStep(0)
-      else
-        setNotice({
-          tone: 'error',
-          text: errorMessage(caught, 'Your changes could not be saved.'),
-        })
+      if (message) setNotice({ tone: 'error', text: message })
+      else setStep(0)
     } finally {
       setSaving(false)
     }
@@ -202,23 +203,22 @@ function EditForm({ event }: { event: EventItem }) {
   function validate() {
     const found = validateDetails(
       values,
-      new Date(),
+      nowAt(event.time_zone),
       isAdmin ? 0 : ORGANIZER_NOTICE_HOURS,
     )
     // Like the backend, check only what the edit sends; a new start is
     // checked against the end too
     const sent = new Set(Object.keys(patch))
     if (sent.has('start_datetime')) sent.add('end_datetime')
+    const limits = countries.data?.find((c) => c.code === event.venue?.country)
     const priceErrors = tierList
       .filter(
         (tier) =>
           prices[tier.id] !== undefined &&
-          Number.isNaN(toCents(prices[tier.id])),
+          toCents(prices[tier.id]) !== toCents(tier.price),
       )
-      .map((tier) => [
-        `price-${tier.id}`,
-        'Enter an amount, like 2500 or 2500.50.',
-      ])
+      .map((tier) => [`price-${tier.id}`, priceError(prices[tier.id], limits)])
+      .filter(([, message]) => message)
     return Object.fromEntries([
       ...Object.entries(found).filter(([field]) =>
         sent.has(FORM_TO_SERVER_FIELD[field]),
@@ -229,7 +229,7 @@ function EditForm({ event }: { event: EventItem }) {
 
   // What a new price means for buyers who already paid
   function priceNote(tier: { name: string; price: string }, next: string) {
-    const sold = soldOf(tier.name)?.sold ?? 0
+    const sold = soldOf(tier.name)?.kept ?? 0
     const was = formatMoney(tier.price, event.currency)
     const drop = toCents(tier.price) - toCents(next)
     if (drop > 0)
@@ -296,6 +296,7 @@ function EditForm({ event }: { event: EventItem }) {
 
   return (
     <form onSubmit={handleSubmit} noValidate>
+      <UnsavedChanges when={changed} />
       <Steps
         title={
           <>
@@ -318,8 +319,11 @@ function EditForm({ event }: { event: EventItem }) {
                 Back
               </Button>
             ) : (
-              <ButtonLink variant="outline" to="/organizer/events">
-                Back to my events
+              <ButtonLink
+                variant="outline"
+                to={isAdmin ? '/admin/events' : '/organizer/events'}
+              >
+                {isAdmin ? 'Back to events' : 'Back to my events'}
               </ButtonLink>
             )}
             <Button
@@ -456,7 +460,7 @@ function EditForm({ event }: { event: EventItem }) {
                             {counts ? counts.capacity.toLocaleString() : '—'}
                           </td>
                           <td className="num tabular">
-                            {counts ? counts.sold.toLocaleString() : '—'}
+                            {counts ? counts.kept.toLocaleString() : '—'}
                           </td>
                         </tr>
                       )
@@ -506,16 +510,11 @@ export function EditEventPage() {
   usePageTitle(event.data ? `Edit: ${event.data.title}` : 'Edit event')
 
   // Public events load for anyone, but only their organizer edits them
-  const othersEvent = user && event.data && !ownsEvent(event.data, user)
-  if (!isUuid(id) || isNotFound(event.error) || othersEvent) {
-    return <EventNotFound />
-  }
-  if (failedToLoad(event)) {
-    return <LoadError query={event} />
-  }
-  if (event.isPending) {
-    return <LoadingBlock label="Loading event" className="h-96" />
-  }
+  const placeholder = eventPlaceholder(id, event, {
+    refused: Boolean(user && event.data && !ownsEvent(event.data, user)),
+    loading: <LoadingBlock label="Loading event" className="h-96" />,
+  })
+  if (placeholder || !event.data) return placeholder
 
   const item = event.data
   const status = EVENT_STATUS[item.status]
@@ -533,11 +532,12 @@ export function EditEventPage() {
         </Notice>
       ) : (
         <>
-          <Tabs
+          <Segmented
+            look="underline"
             label="Edit"
-            tabs={[
-              ['details', 'Details'],
-              ['seats', 'Seats'],
+            options={[
+              { value: 'details', label: 'Details' },
+              { value: 'seats', label: 'Seats' },
             ]}
             current={tab}
             onChange={setTab}

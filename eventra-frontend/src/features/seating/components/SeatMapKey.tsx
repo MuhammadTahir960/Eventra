@@ -23,13 +23,16 @@ export function KeyDot({
   )
 }
 
-function Item({
+// One line of a key: a dot and its words. `className` styles the dot
+export function KeyItem({
   color,
+  className,
   ring = false,
   hollow = false,
   children,
 }: {
   color?: string
+  className?: string
   ring?: boolean
   hollow?: boolean
   children: ReactNode
@@ -41,6 +44,7 @@ function Item({
         className={cn(
           ring && 'border-2 border-foreground',
           hollow && 'border-dashed border-muted-foreground bg-transparent',
+          className,
         )}
       />
       {children}
@@ -70,29 +74,29 @@ export function SeatMapKey({
     <ul
       aria-label="Key"
       className={cn(
-        'm-0 flex list-none flex-wrap gap-x-4 gap-y-1.5 p-0 text-[13px] font-semibold text-muted-foreground',
+        'm-0 flex list-none flex-wrap gap-x-4 gap-y-1.5 p-0 text-caption font-semibold text-muted-foreground',
         className,
       )}
     >
       {tiers.map((tier, i) => (
-        <Item key={tier.id} color={tierColor(i)}>
+        <KeyItem key={tier.id} color={tierColor(i)}>
           {tier.name} · {formatPrice(tier.price, currency)}
           {places &&
             tier.places !== undefined &&
             ` · ${plural(tier.places, 'place')}`}
-        </Item>
+        </KeyItem>
       ))}
       {states !== 'none' && (
         <>
-          <Item color={SEAT_STATE_COLORS.held}>On hold</Item>
-          <Item color={SEAT_STATE_COLORS.sold}>Sold</Item>
-          <Item hollow>Not on sale</Item>
+          <KeyItem color={SEAT_STATE_COLORS.held}>On hold</KeyItem>
+          <KeyItem color={SEAT_STATE_COLORS.sold}>Sold</KeyItem>
+          <KeyItem hollow>Not on sale</KeyItem>
         </>
       )}
       {states === 'mine' && (
-        <Item color={SEAT_STATE_COLORS.mine} ring>
+        <KeyItem color={SEAT_STATE_COLORS.mine} ring>
           Your seats
-        </Item>
+        </KeyItem>
       )}
     </ul>
   )

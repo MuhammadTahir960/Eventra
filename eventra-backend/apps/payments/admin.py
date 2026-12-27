@@ -1,10 +1,11 @@
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.db.models import OuterRef, Subquery, Sum
 
 from apps.common.admin import ReadOnlyInlineMixin, ReadOnlyRecordsMixin
 from apps.tickets.models import Ticket
 
 from .models import Payment, Refund, RefundItem
+from .services import mark_refunds_paid_by_hand
 
 
 @admin.register(Payment)
@@ -82,6 +83,7 @@ class RefundAdmin(ReadOnlyRecordsMixin, admin.ModelAdmin):
         "updated_at",
     )
     inlines = [RefundItemInline]
+    actions = ["mark_paid_by_hand"]
     ordering = ("-created_at",)
 
     def get_queryset(self, request):
@@ -101,3 +103,20 @@ class RefundAdmin(ReadOnlyRecordsMixin, admin.ModelAdmin):
     @admin.display(description="Amount", ordering="total")
     def amount(self, refund):
         return refund.total
+
+    def has_mark_paid_permission(self, request):
+        return admin.ModelAdmin.has_change_permission(self, request)
+
+    @admin.action(
+        description="Mark as paid back by hand (can't be undone)",
+        permissions=["mark_paid"],
+    )
+    def mark_paid_by_hand(self, request, queryset):
+        ids = list(queryset.values_list("pk", flat=True))
+        marked = mark_refunds_paid_by_hand(ids, actor=request.user)
+        self.message_user(
+            request,
+            f"{marked} of {len(ids)} marked as paid back by hand. Only refunds that "
+            "failed every automatic retry can be marked.",
+            messages.SUCCESS if marked else messages.WARNING,
+        )

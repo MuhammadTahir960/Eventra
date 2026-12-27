@@ -1,3 +1,4 @@
+import { Facts } from '@/components/Workbench'
 import { useQueryClient } from '@tanstack/react-query'
 import { LazyVenueMap, MapNotice } from '@/features/seating/map/LazyVenueMap'
 import { eventMapPlaceholder } from '@/features/seating/map/placeholder'
@@ -8,9 +9,13 @@ import { seatingApi } from '@/features/seating/api'
 import { SeatMapKey } from '@/features/seating/components/SeatMapKey'
 import { useEventMap } from '@/features/seating/event-map'
 import type { SeatPlace, Section } from '@/features/seating/map/core'
-import { eventSeatColor, eventSectionLook } from '@/features/seating/map/look'
+import {
+  eventSeatColor,
+  eventSectionLook,
+  sectionLabel,
+} from '@/features/seating/map/look'
 import type { SectionLook } from '@/features/seating/map/VenueMap'
-import { seatLabel } from '@/features/seating/seat-state'
+import { applySeatMessage, seatLabel } from '@/features/seating/seat-state'
 import type { SeatMapData } from '@/features/seating/types'
 import { errorMessage } from '@/lib/api-client'
 
@@ -86,13 +91,8 @@ export function SeatClosing({
     try {
       const saved = await seatingApi.setSeatClosed(eventId, seat.id, close)
       // One seat changed: update it in place rather than load every seat again
-      client.setQueryData<SeatMapData>(
-        ['seats', eventId],
-        (old) =>
-          old && {
-            ...old,
-            seats: old.seats.map((s) => (s.id === saved.id ? saved : s)),
-          },
+      client.setQueryData<SeatMapData>(['seats', eventId], (old) =>
+        applySeatMessage(old, { type: 'seat_update', seats: [saved] }),
       )
       void client.invalidateQueries({ queryKey: ['sales', eventId] })
       setChanged((current) => new Set(current).add(place.key))
@@ -155,31 +155,22 @@ export function SeatClosing({
           ringed={changed}
           pickSeats={closing}
           onSeat={closing ? (place) => void toggle(place) : undefined}
-          describe={(el) =>
-            closedSections.has(el.name) ? `${el.name} · closed` : el.name
-          }
+          describe={(el) => sectionLabel(el.name, closedSections.has(el.name))}
           fitKey={eventId}
           className="aspect-[16/10] max-h-[65vh] min-h-[360px] w-full"
         />
         {message && <MapNotice tone={message.tone}>{message.text}</MapNotice>}
       </div>
       <SeatMapKey tiers={tiers} currency={currency} states="live" />
-      <dl className="m-0 flex flex-wrap gap-x-8 gap-y-2">
-        {(
-          [
-            ['On sale', totals.onSale],
-            ['Held or sold', totals.taken],
-            ['Closed', totals.closed],
-          ] as const
-        ).map(([term, value]) => (
-          <div key={term} className="flex flex-col-reverse">
-            <dt className="text-sm text-muted-foreground">{term}</dt>
-            <dd className="m-0 font-display text-2xl tabular">
-              {value.toLocaleString()}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <Facts
+        large
+        className="flex flex-wrap gap-x-8 gap-y-2"
+        items={[
+          ['On sale', totals.onSale.toLocaleString()],
+          ['Held or sold', totals.taken.toLocaleString()],
+          ['Closed', totals.closed.toLocaleString()],
+        ]}
+      />
     </div>
   )
 }

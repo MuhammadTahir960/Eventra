@@ -79,6 +79,34 @@ class TestPayoutAccountAdmin:
             == issued["number"]
         )
 
+    def test_a_number_taken_meanwhile_gives_a_message_and_a_new_number(
+        self, monkeypatch
+    ):
+        taken = PartnerFactory().payout_account
+        number = account_numbers.decrypt(taken.account_number)
+        organizer = UserFactory(role=Roles.ORGANIZER, payout_account=False)
+        monkeypatch.setattr(
+            "apps.payouts.admin.ensure_account_number_free", lambda token: None
+        )
+        monkeypatch.setattr(
+            "apps.payouts.services.encrypted_number", lambda token: taken.account_number
+        )
+
+        for page, owner in (
+            ("payoutaccount", {"organizer": organizer.id}),
+            ("partner", {"name": "Riverside FA"}),
+        ):
+            response = _client().post(
+                f"/django-admin/payouts/{page}/add/",
+                {**owner, **_payout_fields(account_numbers.issue()["token"])},
+                follow=True,
+            )
+
+            assert "already in use" in response.content.decode()
+            assert number not in response.content.decode()
+        assert PayoutAccount.objects.count() == 1
+        assert not Partner.objects.filter(name="Riverside FA").exists()
+
     def test_the_change_page_never_shows_the_full_number(self):
         account = PartnerFactory().payout_account
         number = account_numbers.decrypt(account.account_number)

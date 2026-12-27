@@ -37,12 +37,7 @@ import { isCalm } from '@/lib/scroll-progress'
 import { cn } from '@/lib/utils'
 import { isUuid } from '@/lib/ids'
 import { OrderComplete } from '../components/OrderComplete'
-import {
-  bookingDeadline,
-  hasExpired,
-  loadCheckoutContext,
-  type CheckoutContext,
-} from '../api'
+import { hasExpired, loadCheckoutContext, type CheckoutContext } from '../api'
 import {
   CONFIRM_GIVE_UP_MS,
   useBooking,
@@ -199,7 +194,7 @@ function PaymentForm({
             />
             <div className="min-w-0 wrap-anywhere">
               <p className="text-[17px] font-semibold">{failure.reason}</p>
-              <p className="mt-0.5 text-[15px] text-foreground">
+              <p className="mt-0.5 text-body text-foreground">
                 {failure.charged === 'no'
                   ? 'You haven’t been charged, and your seats are still held. Check the details or try another card.'
                   : 'Your seats are still held. Please try again.'}
@@ -269,7 +264,7 @@ function OrderSummary({
     <section
       aria-label="Order summary"
       className={cn(
-        'ink-panel flex min-w-0 flex-col bg-ink text-sand lg:sticky lg:top-0 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:h-dvh lg:min-h-160 lg:self-start',
+        'ink-panel flex min-w-0 flex-col bg-ink text-sand lg:sticky lg:top-(--demo-banner) lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:h-(--app-height) lg:min-h-160 lg:self-start',
         className,
       )}
     >
@@ -289,7 +284,7 @@ function OrderSummary({
           {context?.eventTitle ?? 'Order summary'}
         </h2>
         {event ? (
-          <p className="mt-2 text-[15px] text-muted-foreground">
+          <p className="mt-2 text-body text-muted-foreground">
             <time dateTime={event.start_datetime} className="tabular">
               {formatDateTime(event.start_datetime, event.time_zone)}
             </time>
@@ -297,7 +292,7 @@ function OrderSummary({
           </p>
         ) : (
           !context && (
-            <p className="mt-2 text-[15px] text-muted-foreground">
+            <p className="mt-2 text-body text-muted-foreground">
               Your reserved seats
             </p>
           )
@@ -307,7 +302,7 @@ function OrderSummary({
             type="button"
             aria-expanded={unfolded}
             onClick={() => setUnfolded(!unfolded)}
-            className="mt-3 flex min-h-11 items-center justify-between border-t border-border text-[15px] font-semibold lg:hidden"
+            className="mt-3 flex min-h-11 items-center justify-between border-t border-border text-body font-semibold lg:hidden"
           >
             {plural(context?.seats.length ?? 0, 'ticket')}
             <span className="underline underline-offset-4">
@@ -325,12 +320,12 @@ function OrderSummary({
             {[...lines].map(([label, seats]) => (
               <li
                 key={label}
-                className="flex justify-between gap-4 border-b border-border py-2.5 text-[15px]"
+                className="flex justify-between gap-4 border-b border-border py-2.5 text-body"
               >
                 <span className="min-w-0">
                   {seats[0].standing ? `${label} × ${seats.length}` : label}
                   {seats[0].tier_name !== seats[0].section && (
-                    <span className="block text-[13px] text-muted-foreground">
+                    <span className="block text-caption text-muted-foreground">
                       {seats[0].tier_name}
                     </span>
                   )}
@@ -342,7 +337,7 @@ function OrderSummary({
             ))}
           </ul>
         )}
-        <div className="mt-3 mb-4 flex shrink-0 justify-between text-[15px] text-muted-foreground">
+        <div className="mt-3 mb-4 flex shrink-0 justify-between text-body text-muted-foreground">
           <span>Booking fees</span>
           <span>None</span>
         </div>
@@ -371,9 +366,6 @@ export function CheckoutPage() {
     params.get('redirect_status') === 'succeeded' ? Date.now() : null,
   )
   const paid = paidAt !== null
-  // Paid on this visit: the checkout page slides apart to show the tickets.
-  // A booking opened later shows them straight away.
-  const [wasPending, setWasPending] = useState(false)
   const [doorsOpen, setDoorsOpen] = useState(isCalm)
 
   const context = useMemo<CheckoutContext | null>(
@@ -384,15 +376,18 @@ export function CheckoutPage() {
   )
 
   const booking = useBooking(bookingId, paidAt)
-  const isPending = booking.data?.status === 'pending'
   const confirmed = booking.data?.status === 'confirmed'
-  if (isPending && !wasPending) setWasPending(true)
+  // When a booking still to pay runs out. Set once, from the seconds left in
+  // the first answer, so a wrong clock here doesn't matter.
+  const [deadline, setDeadline] = useState<Date | null>(null)
+  const secondsLeft = booking.data?.expires_in ?? null
+  const isPending = booking.data?.status === 'pending'
+  if (secondsLeft !== null && !deadline)
+    setDeadline(new Date(booking.dataUpdatedAt + secondsLeft * 1000))
   usePageTitle(confirmed ? 'You’re going' : 'Checkout')
-  const opening = confirmed && wasPending && !doorsOpen
-  const deadline = useMemo(
-    () => (booking.data && isPending ? bookingDeadline(booking.data) : null),
-    [booking.data, isPending],
-  )
+  // Paid on this visit: the checkout page slides apart to show the tickets.
+  // A booking opened later shows them straight away.
+  const opening = confirmed && deadline !== null && !doorsOpen
   // Matches how long useBooking keeps polling for the webhook
   const confirmWindow = useMemo(
     () => (paidAt ? new Date(paidAt + CONFIRM_GIVE_UP_MS) : null),
@@ -430,18 +425,17 @@ export function CheckoutPage() {
 
   if (booking.isPending) {
     return (
-      <div
+      <LoadingBlock
         data-bare
-        aria-busy="true"
-        aria-label="Loading checkout"
-        className="grid min-h-dvh lg:grid-cols-[1.12fr_1fr]"
+        label="Loading checkout"
+        className="grid min-h-(--app-height) lg:grid-cols-[1.12fr_1fr]"
       >
         <div className="gutter pt-10">
           <div className="h-12 w-1/3 animate-pulse rounded bg-muted" />
           <div className="mt-8 h-80 animate-pulse rounded-lg bg-muted" />
         </div>
         <div className="bg-ink max-lg:hidden" />
-      </div>
+      </LoadingBlock>
     )
   }
 
@@ -478,7 +472,7 @@ export function CheckoutPage() {
         <OrderComplete
           order={order}
           context={context}
-          scene={wasPending && !isCalm()}
+          scene={deadline !== null && !isCalm()}
           behind={opening}
         />
       )}
@@ -491,7 +485,7 @@ export function CheckoutPage() {
             window.scrollTo(0, 0)
             setDoorsOpen(true)
           }}
-          className="relative grid min-h-dvh overflow-x-clip lg:grid-cols-[1.12fr_1fr] lg:grid-rows-[auto_1fr]"
+          className="relative grid min-h-(--app-height) overflow-x-clip lg:grid-cols-[1.12fr_1fr] lg:grid-rows-[auto_1fr]"
         >
           <div
             className={cn(
@@ -510,7 +504,7 @@ export function CheckoutPage() {
               Checkout
             </h1>
             {done ? (
-              <p className="mt-3 flex items-center gap-2 text-[15px]">
+              <p className="mt-3 flex items-center gap-2 text-body">
                 <HugeiconsIcon
                   icon={Tick02Icon}
                   size={18}

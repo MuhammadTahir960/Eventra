@@ -25,13 +25,13 @@ export function WorkspaceShell() {
   const nav = WORKSPACE_NAV[role]
 
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className="flex min-h-(--app-height) flex-col">
       <SkipLink />
       <OfflineBanner />
 
       <div className="flex flex-1 flex-col lg:flex-row">
         <aside className="ink-panel lg:w-60 lg:shrink-0">
-          <div className="lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col">
+          <div className="lg:sticky lg:top-(--demo-banner) lg:flex lg:h-(--app-height) lg:flex-col">
             <div className="gutter flex h-16 items-center justify-between lg:px-5">
               <Link to="/" aria-label="Eventra home">
                 <Logo height={20} />
@@ -41,7 +41,7 @@ export function WorkspaceShell() {
               </div>
             </div>
 
-            <p className="hidden px-5 pt-2 pb-2 text-[13px] text-muted-foreground lg:block">
+            <p className="hidden px-5 pt-2 pb-2 text-caption text-muted-foreground lg:block">
               {WORKSPACE_LABEL[role]}
             </p>
             <nav

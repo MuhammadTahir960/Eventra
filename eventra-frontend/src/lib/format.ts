@@ -2,8 +2,6 @@ import {
   DATE_DAY,
   DAY_MS,
   DATE_TIME_LONG,
-  HOUR_MS,
-  MINUTE_MS,
   DATE_TIME_SHORT,
   WALL_CLOCK_PARTS,
 } from './constants'
@@ -117,25 +115,19 @@ export function toLocalInput(iso: string, timeZone: string): string {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`
 }
 
+// The calendar day a moment falls on at the venue, "2026-11-01"
+export const venueDay = (iso: string, timeZone: string) =>
+  toLocalInput(iso, timeZone).slice(0, 10)
+
 // "Today", "Tomorrow" or "In 5 days", in calendar days at the venue
 export function relativeDay(iso: string, timeZone: string): string {
-  const day = (when: string) =>
-    Date.parse(toLocalInput(when, timeZone).slice(0, 10))
+  const day = (when: string) => Date.parse(venueDay(when, timeZone))
   const days = Math.round((day(iso) - day(new Date().toISOString())) / DAY_MS)
   const text = relativeDays.format(Math.max(0, days), 'day')
   return text[0].toUpperCase() + text.slice(1)
 }
 
 const relativeDays = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
-
-// How long something has waited: "40 min", "2 hours", "3 days"
-export function waitedFor(iso: string): string {
-  const waited = Math.max(0, Date.now() - Date.parse(iso))
-  if (waited < HOUR_MS)
-    return `${Math.max(1, Math.floor(waited / MINUTE_MS))} min`
-  if (waited < DAY_MS) return plural(Math.floor(waited / HOUR_MS), 'hour')
-  return plural(Math.floor(waited / DAY_MS), 'day')
-}
 
 // The time at the venue right now, as a Date that compares with
 // `new Date(<datetime-local value>)`

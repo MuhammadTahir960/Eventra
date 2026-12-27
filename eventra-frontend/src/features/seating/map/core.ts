@@ -1,3 +1,5 @@
+import { MAX_SEATS_PER_ROW } from './constants'
+
 // The venue layout core: geometry and seat places, no DOM. A layout is saved
 // exactly in this shape; the server (apps/venues/layouts.py) checks it and
 // builds seats from `rows`.
@@ -82,7 +84,6 @@ export interface SeatPlace {
 
 const TAU = Math.PI * 2
 // The server's limit per row (apps/venues/constants.py)
-const MAX_SEATS_PER_ROW = 500
 const rad = (d: number) => (d * Math.PI) / 180
 
 export const seatKey = (section: string, row: string, n: number) =>
@@ -113,7 +114,7 @@ export function rowLabel(i: number): string {
   return label
 }
 
-// Natural order for labels: "S2" before "S10", "B" before "AA"
+// Natural order for section names: "S2" before "S10"
 export function compareNatural(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 }
@@ -127,6 +128,8 @@ interface SeatPosition {
 export function bySeatOrder(a: SeatPosition, b: SeatPosition): number {
   return (
     compareNatural(a.section, b.section) ||
+    // Rows run A to Z, then AA, AB: a longer label is further back
+    a.row_label.length - b.row_label.length ||
     compareNatural(a.row_label, b.row_label) ||
     a.seat_number - b.seat_number
   )
@@ -459,12 +462,16 @@ export function overlaps(A: Point[], B: Point[]): boolean {
   )
 }
 
+// Lowercase, as the server compares them: "block 2" is taken by "Block 2"
+const takenNames = (layout: Layout) =>
+  new Set(layout.elements.map((e) => e.name.toLowerCase()))
+
 // The next free name in a series: "T5" → "T6", "Stage" → "Stage 2"
 function nextName(name: string, taken: Set<string>): string {
   const m = name.match(/^(.*?)(\d+)$/)
   for (let n = m ? Number(m[2]) + 1 : 2; ; n++) {
     const candidate = m ? m[1] + n : `${name} ${n}`
-    if (!taken.has(candidate)) return candidate
+    if (!taken.has(candidate.toLowerCase())) return candidate
   }
 }
 
@@ -483,10 +490,10 @@ export function duplicate(
     .filter((e) => !outs.some((o) => overlaps(o, outline(e))))
     .map(outline)
     .concat(outs)
-  const taken = new Set(layout.elements.map((e) => e.name))
+  const taken = takenNames(layout)
   const named = (el: Element): Element => {
     const name = nextName(el.name, taken)
-    taken.add(name)
+    taken.add(name.toLowerCase())
     return { ...el, id: newId(), name }
   }
 
@@ -516,8 +523,10 @@ export function placeNew(
   el: Element,
   move = true,
 ): { el: Element; crowded: boolean } {
-  const taken = new Set(layout.elements.map((e) => e.name))
-  const name = taken.has(el.name) ? nextName(el.name, taken) : el.name
+  const taken = takenNames(layout)
+  const name = taken.has(el.name.toLowerCase())
+    ? nextName(el.name, taken)
+    : el.name
   if (!move) return { el: { ...el, name }, crowded: false }
   const out = [outline(el)]
   const spot = firstFree(out, layout.elements.map(outline), [

@@ -1,11 +1,10 @@
 from django.utils import timezone
 from rest_framework import serializers
 
+from apps.common.constants import MONEY
 from apps.payouts.services import payout_state
 
 from .services import event_money, money, payee_name
-
-MONEY = {"max_digits": 18, "decimal_places": 2, "read_only": True}
 
 
 class CompletedEventSerializer(serializers.Serializer):

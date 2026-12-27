@@ -145,7 +145,7 @@ export function TierEditor({
       </fieldset>
 
       <div id="section-assignments" tabIndex={-1} className="outline-none">
-        <h3 className="mb-2 text-[15px] font-semibold">Section tiers</h3>
+        <h3 className="mb-2 text-body font-semibold">Section tiers</h3>
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left text-muted-foreground">

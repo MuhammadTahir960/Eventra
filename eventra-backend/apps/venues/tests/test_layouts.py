@@ -73,6 +73,9 @@ def test_a_full_layout_passes_and_counts_every_place():
         _layout({**TABLE, "chairs": 31}),
         _layout({**PIT, "points": [[0, 0], [1, 1]]}),
         _layout({**STAGE, "style": "screen"}),
+        _main(kind=["rows"]),
+        _main(shape={}),
+        _layout({**STAGE, "style": []}),
     ],
 )
 def test_anything_outside_the_format_is_refused(layout):

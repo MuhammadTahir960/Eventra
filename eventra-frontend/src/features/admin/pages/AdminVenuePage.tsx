@@ -1,9 +1,9 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { FormField } from '@/components/FormField'
 import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
+import { SeatMessage } from '@/components/SeatMessage'
 import { PhotoField } from '@/components/PhotoField'
 import { Steps } from '@/components/Steps'
 import { Button } from '@/components/ui/button'
@@ -12,12 +12,15 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { CountrySelect } from '@/features/catalog/CountrySelect'
 import { useCountries, useVenues } from '@/features/catalog/hooks'
 import type { Venue } from '@/features/catalog/types'
-import { apiFetch, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { formErrors } from '@/lib/api-client'
 import { countryName } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
 import { photoError } from '@/lib/photo'
+import { useSaveVenue } from '../api'
 import { VenueLayouts } from '../components/VenueLayouts'
+import { failedToLoad } from '@/lib/failed-to-load'
 import { usePageTitle } from '@/lib/use-page-title'
+import { LoadError } from '@/components/LoadError'
 import { LoadingBlock } from '@/components/LoadingBlock'
 import { VENUE_DETAILS_FORM, VENUE_EDITOR_STEPS } from '../constants'
 
@@ -28,7 +31,6 @@ function DetailsForm({
   venue: Venue | undefined
   onBusy: (busy: boolean) => void
 }) {
-  const client = useQueryClient()
   const navigate = useNavigate()
   const [values, setValues] = useState({
     name: venue?.name ?? '',
@@ -44,32 +46,11 @@ function DetailsForm({
   const zones = zonesOf(values.country)
   const [photo, setPhoto] = useState<File | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const [saved, setSaved] = useState(false)
 
-  const save = useMutation({
-    mutationFn: () => {
-      const body = {
-        ...Object.fromEntries(
-          Object.entries(values).map(([key, value]) => [key, value.trim()]),
-        ),
-        ...(photo ? { photo } : {}),
-      }
-      return venue
-        ? apiFetch<Venue>(`/venues/${venue.id}/`, { method: 'PATCH', body })
-        : apiFetch<Venue>('/venues/', { method: 'POST', body })
-    },
-    onSuccess: (result) => {
-      void client.invalidateQueries({ queryKey: ['catalog', 'venues'] })
-      setPhoto(null)
-      setSaved(true)
-      onBusy(false)
-      navigate(`/admin/venues/${result.id}?step=seats`, { replace: !venue })
-    },
-    onError: (caught) => {
-      onBusy(false)
-      setErrors(firstFieldErrors(caught))
-    },
-  })
+  const save = useSaveVenue(venue?.id)
+  const failure =
+    save.isError &&
+    formErrors(save.error, 'The venue could not be saved.').message
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -86,10 +67,25 @@ function DetailsForm({
     const tooBig = photoError(photo)
     if (tooBig) clientErrors.photo = tooBig
     setErrors(clientErrors)
-    setSaved(false)
     if (Object.keys(clientErrors).length === 0) {
       onBusy(true)
-      save.mutate()
+      const body = {
+        ...Object.fromEntries(
+          Object.entries(values).map(([key, value]) => [key, value.trim()]),
+        ),
+        ...(photo ? { photo } : {}),
+      }
+      save.mutate(body, {
+        onSuccess: (result) => {
+          setPhoto(null)
+          onBusy(false)
+          navigate(`/admin/venues/${result.id}?step=seats`, { replace: !venue })
+        },
+        onError: (caught) => {
+          onBusy(false)
+          setErrors(formErrors(caught).fields)
+        },
+      })
     }
   }
 
@@ -112,12 +108,7 @@ function DetailsForm({
       className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_280px]"
     >
       <div className="flex flex-col gap-5">
-        {saved && <Notice tone="success">Venue saved.</Notice>}
-        {save.isError && Object.keys(errors).length === 0 && (
-          <Notice tone="error">
-            {errorMessage(save.error, 'The venue could not be saved.')}
-          </Notice>
-        )}
+        {failure && <Notice tone="error">{failure}</Notice>}
         {text('name', 'Name', 200)}
         {text('address', 'Address', 255)}
         <div className="grid gap-5 sm:grid-cols-2">
@@ -199,17 +190,25 @@ export function AdminVenuePage() {
   // The seat map needs the venue to exist, so it is the second step
   const step = venue && params.get('step') === 'seats' ? 1 : 0
 
+  if (!isNew && failedToLoad(venues)) {
+    return <LoadError query={venues} />
+  }
   if (!isNew && venues.isPending) {
     return <LoadingBlock label="Loading venue" className="h-96" />
   }
   if (!isNew && !venue) {
     return (
-      <Notice tone="error">
-        This venue could not be found.{' '}
-        <Link to="/admin/venues" className="font-medium underline">
-          Back to venues
-        </Link>
-      </Notice>
+      <SeatMessage
+        sign="404"
+        title="No such"
+        turn="venue."
+        body="It may be in the trash, or the link is wrong."
+        actions={
+          <ButtonLink size="lg" to="/admin/venues">
+            Back to venues
+          </ButtonLink>
+        }
+      />
     )
   }
 
@@ -270,7 +269,6 @@ export function AdminVenuePage() {
       {step === 0 ? (
         <>
           <h2 className="font-display text-3xl">Where is it?</h2>
-          {/* Keyed by id, not updated_at: a save must not remount the form and drop its "saved" notice */}
           <DetailsForm
             key={venue?.id ?? 'new'}
             venue={venue}

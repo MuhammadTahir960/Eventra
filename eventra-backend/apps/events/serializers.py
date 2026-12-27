@@ -1,18 +1,22 @@
 import copy
 from datetime import UTC, timedelta
+from functools import cached_property
 from zoneinfo import ZoneInfo
 
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
+from apps.bookings.models import Booking
 from apps.categories.serializers import CategorySerializer
-from apps.common.constants import Roles
+from apps.common.constants import MONEY, Roles
 from apps.common.permissions import has_role, is_owner_or_admin
 from apps.common.serializers import (
     AllowedTextMixin,
     IntegrityErrorHandlingMixin,
     RejectUnknownFieldsMixin,
+    current_value,
+    ensure_unique,
     note_field,
 )
 from apps.common.validators import validate_ticket_price
@@ -26,13 +30,13 @@ from apps.venues.serializers import VenueSerializer
 from .constants import (
     FIXED_ONCE_SEATED,
     MAX_EVENT_LEAD_DAYS,
-    MAX_EVENT_LENGTH_DAYS,
     ORGANIZER_MIN_NOTICE_HOURS,
     SENSITIVE_EVENT_FIELDS,
     WALL_CLOCK_FORMATS,
 )
 from .models import Event, TicketTier
 from .services import (
+    ensure_event_length,
     resolve_create_status,
     send_back_to_review,
     should_retrigger_approval,
@@ -57,8 +61,12 @@ class NestedOnReadField(serializers.PrimaryKeyRelatedField):
     def use_pk_only_optimization(self):
         return False
 
+    @cached_property
+    def nested(self):
+        return self.serializer(context=self.context)
+
     def to_representation(self, value):
-        return self.serializer(value, context=self.context).data
+        return self.nested.to_representation(value)
 
 
 NESTED_ON_READ = {
@@ -103,10 +111,7 @@ def validate_schedule(start, end, now):
         raise serializers.ValidationError(
             {"end_datetime": "The end must be after the start."}
         )
-    if end - start > timedelta(days=MAX_EVENT_LENGTH_DAYS):
-        raise serializers.ValidationError(
-            {"end_datetime": f"An event can last at most {MAX_EVENT_LENGTH_DAYS} days."}
-        )
+    ensure_event_length(start, end)
     if start > now + timedelta(days=MAX_EVENT_LEAD_DAYS):
         raise serializers.ValidationError(
             {"start_datetime": "An event can start at most 2 years from now."}
@@ -129,9 +134,8 @@ class EventSerializer(
     organizer_name = serializers.CharField(source="organizer.full_name", read_only=True)
     sent_back_at = serializers.DateTimeField(read_only=True, default=None)
     tickets_held = serializers.IntegerField(read_only=True, default=None)
-    lowest_price = serializers.DecimalField(
-        max_digits=18, decimal_places=2, read_only=True, default=None
-    )
+    lowest_price = serializers.DecimalField(**MONEY, default=None)
+    highest_price = serializers.DecimalField(**MONEY, default=None)
     sold_out = serializers.BooleanField(read_only=True, default=None)
     door_opens_at = serializers.SerializerMethodField()
     payee_partner = serializers.PrimaryKeyRelatedField(
@@ -162,12 +166,14 @@ class EventSerializer(
             "slug",
             "description",
             "photo",
+            "photo_small",
             "event_type",
             "status",
             "rejection_reason",
             "sent_back_at",
             "tickets_held",
             "lowest_price",
+            "highest_price",
             "sold_out",
             "layout",
             "layout_name",
@@ -236,7 +242,7 @@ class EventSerializer(
             )
 
     def _validate_category(self, attrs, event_type):
-        category = self._current(attrs, "category")
+        category = current_value(self, attrs, "category")
         if not category:
             return
         if "category" in attrs and category.admin_only and not self._actor_is_admin():
@@ -247,9 +253,6 @@ class EventSerializer(
             raise serializers.ValidationError(
                 {"category": "A sports match must be in the Sports category."}
             )
-
-    def _current(self, attrs, field):
-        return attrs.get(field, getattr(self.instance, field, None))
 
     def _validate_venue_currency(self, attrs):
         venue = attrs.get("venue")
@@ -266,7 +269,7 @@ class EventSerializer(
         times = ("start_datetime", "end_datetime")
         if not any(field in attrs for field in ("venue", *times)):
             return
-        venue = self._current(attrs, "venue")
+        venue = current_value(self, attrs, "venue")
         time_zone, is_active = (
             Venue.all_objects.select_for_update(no_key=True)
             .values_list("time_zone", "is_active")
@@ -304,7 +307,7 @@ class EventSerializer(
 
     def _validate_seat_map(self, attrs):
         layout = attrs.pop("layout", None)
-        venue = self._current(attrs, "venue")
+        venue = current_value(self, attrs, "venue")
         venue_changed = self.instance is not None and venue != self.instance.venue
         if (
             (layout or venue_changed)
@@ -328,6 +331,19 @@ class EventSerializer(
                 "elements": copy.deepcopy(layout.layout["elements"]),
             }
 
+    def _keep_start_buyers_know(self):
+        if (
+            self.instance is not None
+            and self.instance.listed_by_admin
+            and Booking.objects.confirmed_for(self.instance).exists()
+        ):
+            raise serializers.ValidationError(
+                {
+                    "start_datetime": "People have tickets for this date. Use "
+                    "Postpone, which emails them and lets them ask for a refund."
+                }
+            )
+
     def validate(self, attrs):
         if attrs.get("payee_partner") and not self._actor_is_admin():
             raise serializers.ValidationError(
@@ -336,8 +352,8 @@ class EventSerializer(
         self._freeze_once_seated(attrs)
         self._validate_venue_currency(attrs)
         self._read_times_at_venue(attrs)
-        start = self._current(attrs, "start_datetime")
-        end = self._current(attrs, "end_datetime")
+        start = current_value(self, attrs, "start_datetime")
+        end = current_value(self, attrs, "end_datetime")
         now = timezone.now()
         start_changed = "start_datetime" in attrs and (
             self.instance is None
@@ -349,16 +365,17 @@ class EventSerializer(
             )
         if start_changed:
             self._validate_start_window(attrs["start_datetime"], now)
+            self._keep_start_buyers_know()
         dates_changed = "start_datetime" in attrs or "end_datetime" in attrs
         if dates_changed and start and end:
             validate_schedule(start, end, now)
 
         self._validate_seat_map(attrs)
 
-        event_type = self._current(attrs, "event_type")
-        home_team = self._current(attrs, "home_team")
-        away_team = self._current(attrs, "away_team")
-        league = self._current(attrs, "league")
+        event_type = current_value(self, attrs, "event_type")
+        home_team = current_value(self, attrs, "home_team")
+        away_team = current_value(self, attrs, "away_team")
+        league = current_value(self, attrs, "league")
 
         if event_type == Event.EventType.SPORTS_MATCH:
             if not self._actor_is_admin():
@@ -411,8 +428,7 @@ class EventSerializer(
             and validated_data[field] != getattr(instance, field)
         }
         if should_retrigger_approval(event=instance, changed_fields=changed_fields) or (
-            instance.status == Event.Status.REJECTED
-            and instance.organizer.role != Roles.ADMIN
+            instance.status == Event.Status.REJECTED and not instance.listed_by_admin
         ):
             validated_data["status"] = Event.Status.PENDING_APPROVAL
         return super().update(instance, validated_data)
@@ -472,11 +488,6 @@ class TicketTierSerializer(
             raise serializers.ValidationError(
                 "A tier's name can't change once seats have been created."
             )
-        others = self.context["event"].ticket_tiers.filter(name__iexact=value)
-        if self.instance is not None:
-            others = others.exclude(pk=self.instance.pk)
-        if others.exists():
-            raise serializers.ValidationError(self.integrity_error_message)
         return value
 
     def validate_price(self, value):
@@ -491,6 +502,16 @@ class TicketTierSerializer(
             )
         validate_ticket_price(value, self.context["event"].currency)
         return abs(value)
+
+    def validate(self, attrs):
+        if "name" in attrs:
+            ensure_unique(
+                self,
+                self.context["event"].ticket_tiers.filter(name__iexact=attrs["name"]),
+                "name",
+                self.integrity_error_message,
+            )
+        return attrs
 
     def create(self, validated_data):
         validated_data["event"] = self.context["event"]

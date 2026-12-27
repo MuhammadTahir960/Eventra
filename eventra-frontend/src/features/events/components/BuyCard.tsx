@@ -24,7 +24,7 @@ export function BuyCard({
   return (
     <section
       aria-label="Tickets"
-      className="panel overflow-y-auto overscroll-contain p-6 lg:sticky lg:top-22 lg:max-h-[calc(100dvh-7rem)]"
+      className="panel overflow-y-auto overscroll-contain p-6 lg:sticky lg:top-[calc(5.5rem+var(--demo-banner))] lg:max-h-[calc(var(--app-height)-7rem)]"
     >
       {from && !blocker && (
         <p>
@@ -54,7 +54,7 @@ export function BuyCard({
         </>
       )}
 
-      <div className="mt-4 border-t border-border pt-3 text-[15px]">
+      <div className="mt-4 border-t border-border pt-3 text-body">
         {failedToLoad(tiers) ? (
           <LoadError query={tiers} fallback="Prices could not be loaded." />
         ) : tiers.isPending ? (

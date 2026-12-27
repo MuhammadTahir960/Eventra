@@ -30,6 +30,7 @@ from .serializers import (
 from .services import (
     fulfil_venue_request,
     reject_venue_request,
+    same_venue,
 )
 
 
@@ -98,9 +99,7 @@ class VenueViewSet(
             )
 
     def perform_restore_guard(self, instance):
-        if Venue.objects.filter(
-            name__iexact=instance.name, city__iexact=instance.city
-        ).exists():
+        if Venue.objects.filter(same_venue(instance.name, instance.city)).exists():
             raise ConflictError(
                 "Cannot restore: an active venue with this name already exists in this city"
             )

@@ -11,7 +11,9 @@ export const menuPopupClass =
   'origin-(--transform-origin) rounded-lg border border-border bg-popover p-1.5 shadow-overlay transition-[opacity,scale] duration-200 ease-out data-ending-style:scale-95 motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0'
 
 export const menuItemClass =
-  'flex h-9 cursor-default items-center rounded-md px-2.5 text-sm text-foreground outline-none select-none data-highlighted:bg-muted'
+  'flex h-9 cursor-default items-center rounded-md px-2.5 text-sm text-foreground focus:outline-hidden select-none data-highlighted:bg-muted'
+
+export const menuSeparatorClass = 'm-1 h-px bg-border'
 
 export function AccountMenu({ user }: { user: SessionUser }) {
   const navigate = useNavigate()
@@ -34,11 +36,20 @@ export function AccountMenu({ user }: { user: SessionUser }) {
           <Menu.Popup className={`w-60 ${menuPopupClass}`}>
             <div className="px-2.5 pt-1.5 pb-2">
               <p className="truncate text-sm font-medium">{user.full_name}</p>
-              <p className="truncate text-[13px] text-muted-foreground">
+              <p className="truncate text-caption text-muted-foreground">
                 {user.email}
               </p>
             </div>
-            <Menu.Separator className="mx-1 my-1 h-px bg-border" />
+            <Menu.Separator className={menuSeparatorClass} />
+            {/* Attendees have Events in their header; the workspace has none */}
+            {workspace && (
+              <Menu.LinkItem
+                render={<Link to="/events" />}
+                className={menuItemClass}
+              >
+                Browse events
+              </Menu.LinkItem>
+            )}
             <Menu.LinkItem
               render={<Link to="/bookings" />}
               className={menuItemClass}
@@ -59,7 +70,7 @@ export function AccountMenu({ user }: { user: SessionUser }) {
                 {WORKSPACE_LABEL[workspace]}
               </Menu.LinkItem>
             )}
-            <Menu.Separator className="mx-1 my-1 h-px bg-border" />
+            <Menu.Separator className={menuSeparatorClass} />
             <Menu.Item
               className={menuItemClass}
               onClick={() => {

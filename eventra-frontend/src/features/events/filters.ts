@@ -39,6 +39,9 @@ export function parseFilters(params: URLSearchParams): EventFilters {
 }
 
 // A place picker's value: "PK" is a whole country, "PK:Lahore" one city in it
+export const placeValue = (country = '', city = '') =>
+  city ? `${country}:${city}` : country
+
 export function readPlace(value: string) {
   const [country, ...city] = value.split(':')
   return { country, city: city.join(':') }

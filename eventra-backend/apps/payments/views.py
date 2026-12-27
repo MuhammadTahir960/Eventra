@@ -17,6 +17,7 @@ from .services import (
     confirm_payment_from_webhook,
     mark_payment_from_webhook,
     refund_part_of_event,
+    update_refund_from_webhook,
     verify_stripe_webhook_signature,
 )
 
@@ -59,6 +60,9 @@ class StripeWebhookView(APIView):
             mark_payment_from_webhook(
                 event["data"]["object"]["id"], Payment.Status.CANCELED
             )
+        elif event["type"] in ("refund.updated", "refund.failed"):
+            refund = event["data"]["object"]
+            update_refund_from_webhook(refund["id"], refund["status"])
 
         return HttpResponse(status=200)
 

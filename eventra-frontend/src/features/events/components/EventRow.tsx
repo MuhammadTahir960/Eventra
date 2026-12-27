@@ -21,7 +21,7 @@ export function EventRow({ event }: { event: EventItem }) {
       >
         <time
           dateTime={event.start_datetime}
-          className="tabular text-sm font-semibold text-flame-text sm:row-span-2 xl:row-span-1 group-hover:text-flame group-focus-visible:text-flame sm:text-[15px] sm:text-inherit sm:group-hover:text-inherit sm:group-focus-visible:text-inherit"
+          className="tabular text-sm font-semibold text-flame-text sm:row-span-2 xl:row-span-1 group-hover:text-flame group-focus-visible:text-flame sm:text-body sm:text-inherit sm:group-hover:text-inherit sm:group-focus-visible:text-inherit"
         >
           {formatDate(event.start_datetime, TIME_OF_DAY, event.time_zone)}
         </time>
@@ -33,7 +33,7 @@ export function EventRow({ event }: { event: EventItem }) {
             {event.title}
           </h3>
           {venue && (
-            <span className="text-sm text-muted-foreground sm:text-[15px]">
+            <span className="text-sm text-muted-foreground sm:text-body">
               {venue.name}, {venue.city}
             </span>
           )}

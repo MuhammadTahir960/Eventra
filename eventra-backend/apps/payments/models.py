@@ -36,7 +36,6 @@ class Payment(UUIDBaseModel):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        indexes = [models.Index(fields=["stripe_payment_intent_id"])]
         constraints = [
             models.UniqueConstraint(
                 fields=["stripe_payment_intent_id"],
@@ -63,6 +62,7 @@ class Refund(UUIDBaseModel):
         PENDING = "pending", "Pending"
         SUCCEEDED = "succeeded", "Succeeded"
         FAILED = "failed", "Failed"
+        PAID_BY_HAND = "paid_by_hand", "Paid back by hand"
 
     booking = models.ForeignKey(
         Booking, on_delete=models.PROTECT, related_name="refunds"

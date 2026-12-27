@@ -30,6 +30,7 @@ from apps.notifications.constants import (
 from apps.notifications.emails import build_email, greeting_name
 from apps.payments.constants import UNFINISHED_REFUND_STATUSES
 from apps.payments.models import Refund
+from apps.payments.services import unfinished_refunds
 from apps.payouts.models import OrganizerPayout, PayoutAccount
 from apps.payouts.services import (
     awaiting_payout,
@@ -159,10 +160,9 @@ def request_password_reset(email: str) -> None:
     if user is None:
         return
 
-    try:
-        send_password_reset_email_task.delay(str(user.id))
-    except Exception as exc:
-        logger.error("Failed to enqueue password reset for user %s: %s", user.id, exc)
+    transaction.on_commit(
+        lambda: send_password_reset_email_task.delay(str(user.id)), robust=True
+    )
 
 
 def reset_password(token: str, new_password: str) -> bool:
@@ -321,10 +321,7 @@ def account_deletion_blockers(user: User) -> list[str]:
         Booking.objects.unrefunded()
         .filter(tickets__event_seat__event__organizer=user)
         .exists()
-        or Refund.objects.filter(
-            items__ticket__event_seat__event__in=cancelled,
-            status__in=UNFINISHED_REFUND_STATUSES,
-        ).exists()
+        or unfinished_refunds(cancelled).exists()
     ):
         reasons.append("Refunds for a cancelled event of yours are still in progress.")
 

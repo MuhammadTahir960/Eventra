@@ -2,7 +2,7 @@ import { useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
-import { errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { formErrors } from '@/lib/api-client'
 import { authApi } from '../api'
 import { authStore } from '../auth-store'
 import { PasswordField } from './PasswordField'
@@ -83,12 +83,12 @@ function ChangePasswordForm({
       authStore.setTokens(access, refresh)
       onDone()
     } catch (caught) {
-      const fields = firstFieldErrors(caught)
+      const { fields, message } = formErrors(
+        caught,
+        'Your password could not be changed.',
+      )
       setErrors(fields)
-      if (Object.keys(fields).length === 0)
-        setFormError(
-          errorMessage(caught, 'Your password could not be changed.'),
-        )
+      setFormError(message)
       setPending(false)
     }
   }

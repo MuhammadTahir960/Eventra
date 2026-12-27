@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.audit.models import AuditEntry
@@ -10,6 +11,10 @@ from .models import VenueRequest
 
 class VenueRequestNotPendingError(ConflictError):
     pass
+
+
+def same_venue(name: str, city: str) -> Q:
+    return Q(name__iexact=name, city__iexact=city)
 
 
 @transaction.atomic

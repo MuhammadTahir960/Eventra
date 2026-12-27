@@ -12,7 +12,7 @@ const MATCH = {
   away_team: { id: 'a', name: 'Northgate United', logo: null },
 }
 
-function show(extra: object) {
+function show(extra: object, eager = false) {
   const event = eventItem('e1', 'Open Mic', {
     photo: null,
     venue: { photo: VENUE_PHOTO },
@@ -20,7 +20,7 @@ function show(extra: object) {
     away_team: null,
     ...extra,
   }) as unknown as EventItem
-  return render(<EventMedia event={event} />).container
+  return render(<EventMedia event={event} eager={eager} />).container
 }
 
 describe('EventMedia', () => {
@@ -29,6 +29,20 @@ describe('EventMedia', () => {
     expect(show({ ...MATCH, photo: PHOTO }).querySelector('img')?.src).toBe(
       PHOTO,
     )
+  })
+
+  it('takes the small copy, or the full photo where it shows large', () => {
+    const own = { photo: PHOTO, photo_small: 'https://media.example/s.webp' }
+    const venue = {
+      venue: { photo: VENUE_PHOTO, photo_small: own.photo_small },
+    }
+    for (const [event, full] of [
+      [own, PHOTO],
+      [venue, VENUE_PHOTO],
+    ] as const) {
+      expect(show(event).querySelector('img')?.src).toBe(own.photo_small)
+      expect(show(event, true).querySelector('img')?.src).toBe(full)
+    }
   })
 
   it('falls back to the venue’s photo, or the teams for a match', () => {

@@ -19,7 +19,7 @@ import { SwapLabel } from '@/components/SwapLabel'
 import { Button } from '@/components/ui/button'
 import { useEvent } from '@/features/events/hooks'
 import { BLOCKER_MESSAGE, bookingBlocker } from '@/features/events/status'
-import { ApiError, errorMessage, isNotFound } from '@/lib/api-client'
+import { ApiError, errorMessage } from '@/lib/api-client'
 import { formatDateTime, formatMoney, plural } from '@/lib/format'
 import { isUuid } from '@/lib/ids'
 import { sumPrices, toCents } from '@/lib/money'
@@ -29,15 +29,15 @@ import { seatingApi } from '../api'
 import { QuantityStepper } from '../components/QuantityStepper'
 import { SeatList } from '../components/SeatList'
 import { SeatMapKey } from '../components/SeatMapKey'
-import { readSeatMap } from '../event-map'
+import { keyOf, readSeatMap } from '../event-map'
 import { useLiveSeats, type ConnectionState } from '../hooks'
-import { bySeatOrder, seatKey, type SeatPlace, type Section } from '../map/core'
+import { bySeatOrder, type SeatPlace, type Section } from '../map/core'
 import { eventSeatColor, eventSectionLook } from '../map/look'
 import type { SectionLook } from '../map/VenueMap'
 import { lostHolds, seatLabel } from '../seat-state'
 import { MAX_SEATS_PER_HOLD, type EventSeat } from '../types'
 import { usePageTitle } from '@/lib/use-page-title'
-import { EventNotFound } from '@/features/events/components/EventNotFound'
+import { eventPlaceholder } from '@/features/events/placeholder'
 import { hasExpired, saveCheckoutContext } from '@/features/bookings/api'
 import { HeldUntil } from '@/features/bookings/components/HeldUntil'
 import { useHasPassed } from '@/features/bookings/hooks'
@@ -59,7 +59,7 @@ function ConnectionChip({ state }: { state: ConnectionState }) {
     <span
       role="status"
       className={cn(
-        'inline-flex h-7 w-fit items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold',
+        'inline-flex h-7 w-fit items-center gap-1.5 rounded-full px-3 text-caption font-semibold',
         live
           ? 'bg-success-bg text-success max-[22.5rem]:sr-only'
           : 'bg-muted text-muted-foreground',
@@ -72,9 +72,6 @@ function ConnectionChip({ state }: { state: ConnectionState }) {
     </span>
   )
 }
-
-const keyOf = (seat: EventSeat) =>
-  seatKey(seat.section, seat.row_label, seat.seat_number)
 
 export function SeatsPage() {
   const { id } = useParams()
@@ -206,7 +203,8 @@ export function SeatsPage() {
       update(response.seats)
       setHeld((current) => ({
         holdId: response.hold_id,
-        expiresAt: new Date(response.expires_at),
+        // Counted from now, so a wrong clock here doesn't matter
+        expiresAt: new Date(Date.now() + response.expires_in * 1000),
         // A new group means the last one ran out: its places are gone
         ids: new Set([
           ...(current.holdId === response.hold_id ? current.ids : []),
@@ -389,30 +387,19 @@ export function SeatsPage() {
     }
   }
 
-  if (!isUuid(id) || isNotFound(event.error)) {
-    return <EventNotFound />
-  }
-
-  if (failedToLoad(event)) {
-    return (
-      <div className="gutter mx-auto max-w-xl pt-16">
-        <LoadError query={event} />
-      </div>
-    )
-  }
-
-  if (event.isPending) {
-    return (
-      <div
-        aria-busy="true"
-        aria-label="Loading seats"
+  const placeholder = eventPlaceholder(id, event, {
+    errorClass: 'gutter mx-auto max-w-xl pt-16',
+    loading: (
+      <LoadingBlock
+        label="Loading seats"
         className="gutter mx-auto max-w-[1280px] pt-10"
       >
         <div className="h-12 w-1/2 animate-pulse rounded bg-muted" />
         <div className="mt-8 aspect-[16/10] animate-pulse rounded-lg bg-muted" />
-      </div>
-    )
-  }
+      </LoadingBlock>
+    ),
+  })
+  if (placeholder || !event.data) return placeholder
 
   const item = event.data
   const { venue } = item
@@ -429,7 +416,7 @@ export function SeatsPage() {
     <div className="min-w-0 flex-1">
       <h1
         title={item.title}
-        className="truncate font-display text-[22px] leading-tight lg:text-[26px]"
+        className="truncate font-display text-title leading-tight lg:text-[26px]"
       >
         <span className="sr-only">Choose seats: </span>
         {item.title}
@@ -456,7 +443,7 @@ export function SeatsPage() {
   // The map is the page. On wide screens the panels float over it; on phones
   // they stack above and below it, so nothing covers a seat
   return (
-    <div className="relative flex h-[calc(100dvh-4rem-1px)] min-h-140 flex-col bg-muted">
+    <div className="relative flex h-[calc(var(--app-height)-4rem-1px)] min-h-140 flex-col bg-muted">
       <div className="z-10 flex flex-wrap items-center gap-x-5 bg-card px-4 pt-2 pb-3 max-lg:border-b max-lg:border-border lg:panel lg:absolute lg:top-5 lg:right-[26.5rem] lg:left-8 lg:py-3 lg:pr-4 lg:pl-5 xl:flex-nowrap">
         {backLink}
         <div className="flex items-center gap-3 max-xl:ml-auto xl:order-last">
@@ -487,16 +474,16 @@ export function SeatsPage() {
         aria-label={listView ? 'Seat list' : 'Seat map'}
         className="relative min-h-0 flex-1 lg:absolute lg:inset-0 lg:[&_.leaflet-right]:right-[25.875rem]! lg:[&_.leaflet-bottom]:bottom-2.5!"
       >
-        {seats.isPending ? (
-          <LoadingBlock
-            label="Loading the seat map"
-            className="absolute inset-0"
-          />
-        ) : seats.isError || !data ? (
+        {failedToLoad(seats) ? (
           <LoadError
             query={seats}
             fallback="The seat map could not be loaded."
             className="m-4 lg:mt-38 xl:mt-30 lg:mr-[26.5rem] lg:ml-8"
+          />
+        ) : seats.isPending || !data ? (
+          <LoadingBlock
+            label="Loading the seat map"
+            className="absolute inset-0"
           />
         ) : allSeats.length === 0 ? (
           <Notice className="m-4 lg:mt-38 xl:mt-30 lg:mr-[26.5rem] lg:ml-8">
@@ -641,7 +628,7 @@ export function SeatsPage() {
           )}
           <p
             className={cn(
-              'mt-2.5 text-[13px] text-muted-foreground',
+              'mt-2.5 text-caption text-muted-foreground',
               count > 0 && 'text-center max-lg:hidden',
             )}
           >
@@ -669,14 +656,14 @@ function TicketLine({
   return (
     <li className="flex items-center gap-3 border-b border-border py-2.5 last:border-b-0">
       <span className="min-w-0 flex-1">
-        <span className="block text-[15px]">{label}</span>
+        <span className="block text-body">{label}</span>
         {hint && (
-          <span className="block text-[13px] text-muted-foreground">
+          <span className="block text-caption text-muted-foreground">
             {hint}
           </span>
         )}
       </span>
-      <span className="tabular text-[15px]">{price}</span>
+      <span className="tabular text-body">{price}</span>
       <button
         type="button"
         onClick={onRemove}

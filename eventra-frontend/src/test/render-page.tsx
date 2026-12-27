@@ -2,7 +2,7 @@ import { authStore, type SessionUser } from '@/features/auth/auth-store'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { RouterProvider, createMemoryRouter } from 'react-router-dom'
 import type { EventSeat } from '@/features/seating/types'
 
 // One page of a DRF list response
@@ -22,19 +22,23 @@ export function renderPage(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[url]}>
-        {path ? (
-          <Routes>
-            <Route path={path} element={ui} />
-          </Routes>
-        ) : (
-          ui
-        )}
-      </MemoryRouter>
-    </QueryClientProvider>,
+  const router = createMemoryRouter(
+    // The second route stands in for every other page
+    [
+      { path: path ?? '*', element: ui },
+      { path: '*', element: null },
+    ],
+    { initialEntries: [url] },
   )
+  return {
+    client,
+    router,
+    ...render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 export const sessionUser = (extra: Partial<SessionUser> = {}): SessionUser => ({
@@ -87,6 +91,7 @@ export const eventItem = (id: string, title: string, extra: object = {}) => ({
   postponed_from: null,
   rejection_reason: '',
   sent_back_at: null,
+  created_at: '2026-11-29T10:00:00Z',
   updated_at: '2026-11-29T10:00:00Z',
   tickets_held: 0,
   ...extra,

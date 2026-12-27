@@ -19,6 +19,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
+  cancelLabel = 'Keep it',
   destructive = false,
   pending = false,
   open,
@@ -32,6 +33,7 @@ export function ConfirmDialog({
   title: string
   description: ReactNode
   confirmLabel: string
+  cancelLabel?: string
   destructive?: boolean
   pending?: boolean
   open: boolean
@@ -63,16 +65,16 @@ export function ConfirmDialog({
       {trigger && <AlertDialog.Trigger render={trigger} />}
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className="fixed inset-0 z-40 bg-ink/30 transition-opacity duration-200 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0" />
-        <AlertDialog.Popup className="fixed overscroll-contain top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-6 shadow-overlay transition-[opacity,scale] duration-200 ease-out data-ending-style:scale-[0.96] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 data-ending-style:opacity-0 data-starting-style:scale-[0.96] data-starting-style:opacity-0">
+        <AlertDialog.Popup className="fixed overscroll-contain top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card overflow-y-auto p-6 shadow-overlay transition-[opacity,scale] duration-200 ease-out data-ending-style:scale-[0.96] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100 data-ending-style:opacity-0 data-starting-style:scale-[0.96] data-starting-style:opacity-0">
           <AlertDialog.Title className="font-display text-[28px] leading-tight">
             {title}
           </AlertDialog.Title>
-          <AlertDialog.Description className="mt-2 text-[15px] text-muted-foreground">
+          <AlertDialog.Description className="mt-2 text-body text-muted-foreground">
             {description}
           </AlertDialog.Description>
           {children && <div className="mt-4">{children}</div>}
           {hold && (
-            <p id={hintId} className="mt-3 text-[13px] text-muted-foreground">
+            <p id={hintId} className="mt-3 text-caption text-muted-foreground">
               Press and hold the button until it fills to confirm.
             </p>
           )}
@@ -86,7 +88,7 @@ export function ConfirmDialog({
               render={<Button variant="ghost" />}
               disabled={pending}
             >
-              Keep it
+              {cancelLabel}
             </AlertDialog.Close>
             {hold ? (
               <HoldToConfirmButton

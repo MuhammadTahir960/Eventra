@@ -6,6 +6,8 @@ import {
 } from '@tanstack/react-query'
 import { apiDownload, apiFetch } from '@/lib/api-client'
 import { usePagedList } from '@/lib/pagination'
+import { eventQuery } from '@/features/events/hooks'
+import { hasEnded, hasStarted } from '@/features/events/status'
 import type { EventItem } from '@/features/events/types'
 import { DAY_MS } from '@/lib/constants'
 
@@ -49,14 +51,6 @@ const TICKET_STATUS: Record<
     closed: 'This ticket was cancelled and can’t be used for entry.',
   },
 }
-
-// An event is over once it has ended, even before the server marks it
-// completed (the door closes then too)
-export const hasEnded = (
-  event: Pick<EventItem, 'status' | 'end_datetime'>,
-  now = Date.now(),
-) =>
-  event.status === 'completed' || new Date(event.end_datetime).getTime() <= now
 
 // What a ticket's status means to its holder: a valid ticket for an event that
 // is over has expired, unused, and a used one is a memory
@@ -110,12 +104,7 @@ function joinEvents(results: UseQueryResult<EventItem>[]) {
 // cancelled or trashed ones; a failed lookup just leaves that event's details out.
 export function useEventsById(ids: string[]) {
   return useQueries({
-    queries: ids.map((id) => ({
-      queryKey: ['events', 'detail', id],
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        apiFetch<EventItem>(`/events/${id}/`, { signal }),
-      retry: false,
-    })),
+    queries: ids.map(eventQuery),
     combine: joinEvents,
   })
 }
@@ -123,10 +112,7 @@ export function useEventsById(ids: string[]) {
 // Free tickets can be handed back until the event starts, also while it is
 // in review or sent back (as the backend's cancel_booking allows)
 export function canReturnFree(event: EventItem, now = Date.now()): boolean {
-  return (
-    event.status !== 'cancelled' &&
-    now < new Date(event.start_datetime).getTime()
-  )
+  return event.status !== 'cancelled' && !hasStarted(event, now)
 }
 
 // Offered until a day before the new start (REFUND_REQUEST_CUTOFF_HOURS in
@@ -138,7 +124,7 @@ export function canRefundPostponed(
   return (
     event.postponed_from !== null &&
     event.status !== 'cancelled' &&
-    now < new Date(event.start_datetime).getTime() - DAY_MS
+    !hasStarted(event, now + DAY_MS)
   )
 }
 

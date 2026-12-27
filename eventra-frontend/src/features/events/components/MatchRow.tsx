@@ -31,7 +31,7 @@ export function MatchRow({
       >
         <time
           dateTime={event.start_datetime}
-          className="tabular text-sm font-semibold text-flame-text group-hover:text-flame group-focus-visible:text-flame lg:text-[15px] lg:text-inherit lg:group-hover:text-inherit lg:group-focus-visible:text-inherit"
+          className="tabular text-sm font-semibold text-flame-text group-hover:text-flame group-focus-visible:text-flame lg:text-body lg:text-inherit lg:group-hover:text-inherit lg:group-focus-visible:text-inherit"
         >
           {showDay && (
             <span className="lg:block">

@@ -21,7 +21,7 @@ export function Attention({
   if (items.length === 0) return null
   return (
     <section aria-labelledby="attention-title" className="flex flex-col gap-3">
-      <h2 id="attention-title" className="font-display text-[22px]">
+      <h2 id="attention-title" className="font-display text-title">
         {title}
       </h2>
       <ul className="panel px-5">
@@ -33,7 +33,7 @@ export function Attention({
             <div className="flex-[0_0_9.5rem]">
               <StatusBadge tone={item.tone}>{item.chip}</StatusBadge>
             </div>
-            <p className="min-w-0 flex-[1_1_16rem] text-[15px] text-muted-foreground">
+            <p className="min-w-0 flex-[1_1_16rem] text-body text-muted-foreground">
               <span className="font-semibold text-foreground">
                 {item.title}.
               </span>{' '}

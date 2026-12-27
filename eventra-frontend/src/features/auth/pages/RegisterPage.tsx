@@ -70,7 +70,7 @@ const PAYOUT_FIELD: Record<string, FieldName> = {
 }
 
 // Quick checks to save a round trip. The server validates everything again
-// (password strength, duplicate email) and its answer is the one that counts.
+// (password strength, for one) and its answer is the one that counts.
 function validate(
   values: Partial<RegisterPayload>,
   payout: PayoutDraft,
@@ -229,11 +229,6 @@ export function RegisterPage() {
           setIssued(null)
           serverErrors.account_number = `${serverErrors.account_number} We’ve given you a new one.`
         }
-        // DRF's unique-field message is lower-case model wording
-        if (serverErrors.email?.includes('already exists')) {
-          serverErrors.email =
-            'An account with this email already exists. Sign in instead, or reset your password.'
-        }
         setErrors(serverErrors)
         if (Object.keys(serverErrors).length === 0) setFormError(caught.message)
         setFocusKey((key) => key + 1)
@@ -263,7 +258,7 @@ export function RegisterPage() {
       footer={
         <>
           Already have an account?{' '}
-          <Link to="/login" className="link-block text-[15px]">
+          <Link to="/login" className="link-block text-body">
             Sign in
           </Link>
         </>
@@ -296,7 +291,7 @@ export function RegisterPage() {
                 <span className="block font-display text-lg leading-tight">
                   {option.label}
                 </span>
-                <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground group-has-checked:text-ink-muted">
+                <span className="mt-0.5 block text-caption leading-snug text-muted-foreground group-has-checked:text-ink-muted">
                   {option.description}
                 </span>
               </label>

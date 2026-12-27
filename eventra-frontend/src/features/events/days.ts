@@ -1,4 +1,4 @@
-import { toLocalInput } from '@/lib/format'
+import { venueDay } from '@/lib/format'
 import type { EventItem } from './types'
 
 // Events under the calendar day they start at their venue ("2026-12-18"),
@@ -7,7 +7,7 @@ import type { EventItem } from './types'
 export function groupByDay(events: EventItem[]): [string, EventItem[]][] {
   const days = new Map<string, EventItem[]>()
   for (const event of events) {
-    const day = toLocalInput(event.start_datetime, event.time_zone).slice(0, 10)
+    const day = venueDay(event.start_datetime, event.time_zone)
     days.set(day, [...(days.get(day) ?? []), event])
   }
   return [...days].sort(([a], [b]) => a.localeCompare(b))

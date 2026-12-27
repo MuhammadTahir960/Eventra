@@ -111,6 +111,22 @@ class TestStripeWebhookView:
 
         assert response.status_code == 200
 
+    @pytest.mark.parametrize("kind", ["refund.updated", "refund.failed"])
+    def test_refund_events_update_the_refund(self, monkeypatch, kind):
+        event = {
+            "type": kind,
+            "data": {"object": {"id": "re_1", "status": "failed"}},
+        }
+        monkeypatch.setattr(
+            "apps.payments.views.verify_stripe_webhook_signature",
+            MagicMock(return_value=event),
+        )
+        update = MagicMock()
+        monkeypatch.setattr("apps.payments.views.update_refund_from_webhook", update)
+
+        assert _post_webhook().status_code == 200
+        update.assert_called_once_with("re_1", "failed")
+
     def test_no_authentication_required(self, monkeypatch):
         """AllowAny is explicit -- Stripe has no JWT to send."""
         monkeypatch.setattr(
@@ -132,7 +148,7 @@ class TestAdminEventPartialRefundsView:
     def test_admin_refunds_a_share_once(self, monkeypatch):
         monkeypatch.setattr(
             "apps.payments.services.stripe.Refund.create",
-            MagicMock(return_value=MagicMock(id="re_test")),
+            MagicMock(return_value=MagicMock(id="re_test", status="succeeded")),
         )
         event = EventFactory(status=Event.Status.COMPLETED)
         paid_booking(event, (TicketTierFactory(event=event), "40.00"))

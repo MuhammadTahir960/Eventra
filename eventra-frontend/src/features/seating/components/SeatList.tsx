@@ -2,14 +2,14 @@ import { useMemo, useState } from 'react'
 import { formatPrice } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { readSeatMap } from '../event-map'
-import { compareNatural } from '../map/core'
+import { bySeatOrder, compareNatural } from '../map/core'
 import { seatLabel } from '../seat-state'
 import type { EventSeat } from '../types'
 import { QuantityStepper } from './QuantityStepper'
 import { KeyDot } from './SeatMapKey'
 
 const TILE =
-  'flex h-22 w-full flex-col rounded-[18px] border px-3.5 py-2.5 text-left lg:h-28 lg:rounded-3xl lg:px-5 lg:py-4'
+  'flex h-22 w-full flex-col rounded-card-sm border px-3.5 py-2.5 text-left lg:h-28 lg:rounded-3xl lg:px-5 lg:py-4'
 
 // The keyboard and screen-reader way to pick seats: a tile per section, then
 // the chosen one's rows of seat buttons. The map is the same choice drawn.
@@ -49,18 +49,14 @@ export function SeatList({
   const current = (seated.find(([name]) => name === picked) ?? seated[0])?.[0]
   const rows = useMemo(() => {
     const byRow = new Map<string, EventSeat[]>()
-    for (const seat of seats)
-      if (seat.section === current) {
-        const row = byRow.get(seat.row_label)
-        if (row) row.push(seat)
-        else byRow.set(seat.row_label, [seat])
-      }
-    return [...byRow.entries()]
-      .sort(([a], [b]) => compareNatural(a, b))
-      .map(
-        ([label, list]) =>
-          [label, list.sort((a, b) => a.seat_number - b.seat_number)] as const,
-      )
+    for (const seat of seats
+      .filter((seat) => seat.section === current)
+      .sort(bySeatOrder)) {
+      const row = byRow.get(seat.row_label)
+      if (row) row.push(seat)
+      else byRow.set(seat.row_label, [seat])
+    }
+    return [...byRow]
   }, [seats, current])
 
   return (
@@ -83,7 +79,7 @@ export function SeatList({
           const heading = (
             <span
               title={name}
-              className="truncate font-display text-lg leading-tight lg:text-[22px]"
+              className="truncate font-display text-lg leading-tight lg:text-title"
             >
               {name}
             </span>
@@ -142,7 +138,7 @@ export function SeatList({
                       ? 'border-ink bg-ink text-sand'
                       : onSale
                         ? 'border-border bg-card hover:border-foreground'
-                        : 'border-dashed border-input text-muted-foreground',
+                        : 'border-dashed border-border text-muted-foreground',
                   )}
                 >
                   {heading}{' '}
@@ -178,7 +174,7 @@ export function SeatList({
           // A new section starts at its first row
           key={current}
           aria-label={current}
-          className="rounded-[18px] border border-border bg-card px-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain lg:rounded-3xl lg:px-5 lg:py-1"
+          className="rounded-card-sm border border-border bg-card px-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain lg:rounded-3xl lg:px-5 lg:py-1"
         >
           {rows.map(([label, list]) => (
             <div
@@ -190,7 +186,7 @@ export function SeatList({
               {label && (
                 <span
                   aria-hidden
-                  className="min-w-8 shrink-0 font-display text-[22px] leading-11 lg:text-[26px] lg:leading-11"
+                  className="min-w-8 shrink-0 font-display text-title leading-11 lg:text-[26px] lg:leading-11"
                 >
                   {label}
                 </span>

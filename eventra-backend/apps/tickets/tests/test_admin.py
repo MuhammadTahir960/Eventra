@@ -2,6 +2,8 @@ from datetime import timedelta
 
 import pytest
 from django.contrib.admin.sites import site
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.events.factories import EventFactory
@@ -52,3 +54,17 @@ def test_a_tickets_page_takes_seat_and_booking_ids_not_dropdowns(client):
 
     assert html.count("vForeignKeyRawIdAdminField") == 2
     assert str(elsewhere.pk) not in html
+
+
+def test_the_ticket_list_takes_the_same_queries_for_any_number(client):
+    client.force_login(UserFactory(role="admin", is_staff=True, is_superuser=True))
+
+    def queries():
+        with CaptureQueriesContext(connection) as captured:
+            assert client.get("/django-admin/tickets/ticket/").status_code == 200
+        return len(captured)
+
+    TicketFactory()
+    one = queries()
+    TicketFactory.create_batch(3)
+    assert queries() == one

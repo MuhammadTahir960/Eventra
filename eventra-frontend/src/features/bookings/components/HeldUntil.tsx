@@ -10,7 +10,7 @@ function Countdown({ deadline }: { deadline: Date }) {
 // "Seats held until 7:28 PM (4:12 left)", on the seat page and at checkout
 export function HeldUntil({ deadline }: { deadline: Date }) {
   return (
-    <p role="timer" aria-live="off" className="text-[15px]">
+    <p role="timer" aria-live="off" className="text-body">
       Seats held until{' '}
       <strong className="tabular font-semibold">
         {formatDate(deadline.toISOString(), TIME_OF_DAY)}

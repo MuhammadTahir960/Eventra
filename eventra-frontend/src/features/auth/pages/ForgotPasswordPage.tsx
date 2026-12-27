@@ -42,7 +42,7 @@ export function ForgotPasswordPage() {
             description: 'Enter your email and we’ll send you a reset link.',
           })}
       footer={
-        <Link to="/login" className="link-block text-[15px]">
+        <Link to="/login" className="link-block text-body">
           Back to sign in
         </Link>
       }

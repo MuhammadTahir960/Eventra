@@ -1,16 +1,20 @@
 import logging
+import re
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.mail import mailers
 from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.template.defaultfilters import pluralize
 from django.utils import timezone
 
 from apps.events.models import Event
-from apps.payments.constants import REFUND_REQUEST_CUTOFF_HOURS
 from apps.payments.models import Refund
+from apps.payments.services import refund_requests_close_at
 from apps.payouts import account_numbers
-from apps.payouts.services import PLATFORM_FEE_PERCENTAGE, event_payout_account
+from apps.payouts.constants import PLATFORM_FEE_PERCENTAGE
+from apps.payouts.services import event_payout_account
 from apps.tickets.models import Ticket
 from apps.tickets.services import get_or_render_ticket_pdf
 
@@ -58,20 +62,25 @@ def _money(amount, currency) -> str:
     return f"{currency.upper()} {amount:,.2f}"
 
 
-def _venue_time(event, moment) -> str:
-    city = event.time_zone.rsplit("/", 1)[-1].replace("_", " ")
-    return f"{event.venue_date(moment)}, {event.local_time(moment):%H:%M} {city} time"
-
-
 def _where(event) -> str:
     return f"{event.venue.name}, {event.venue.city}"
+
+
+def _natural(label: str) -> list:
+    parts = re.split(r"(\d+)", label.casefold())
+    return [int(part) if part.isdecimal() else part for part in parts]
 
 
 def _seats(tickets) -> str:
     rows = {}
     for seat in sorted(
         (t.event_seat for t in tickets),
-        key=lambda s: (s.section, len(s.row_label), s.row_label, s.seat_number),
+        key=lambda s: (
+            _natural(s.section),
+            len(s.row_label),
+            s.row_label,
+            s.seat_number,
+        ),
     ):
         rows.setdefault((seat.section, seat.row_label, seat.standing), []).append(
             str(seat.seat_number)
@@ -86,9 +95,7 @@ def _seats(tickets) -> str:
             if len(numbers) > 1
             else f"seat {numbers[0]}"
         )
-        parts.append(
-            f"Section {section}, row {row}, {seats}" if row else f"{section}, {seats}"
-        )
+        parts.append(f"{section}, row {row}, {seats}" if row else f"{section}, {seats}")
     return "; ".join(parts)
 
 
@@ -106,7 +113,9 @@ def _has_paid_tickets(event, user) -> bool:
 
 def send_booking_confirmation_email(booking) -> None:
     tickets = list(
-        booking.tickets.select_related("event_seat__event__venue", "booking__user")
+        booking.tickets.select_related(
+            "event_seat__event__venue", "event_seat__event__category", "booking__user"
+        )
     )
     if not tickets:
         logger.warning("Booking %s has no tickets; no confirmation sent", booking.id)
@@ -128,7 +137,7 @@ def send_booking_confirmation_email(booking) -> None:
             ],
             "ticket": {
                 "title": event.title,
-                "lines": [_venue_time(event, event.start_datetime), _where(event)],
+                "lines": [event.venue_time(event.start_datetime), _where(event)],
                 "rows": [
                     ("Seats", _seats(tickets)),
                     ("Paid", _money(total, event.currency) if total else "Free"),
@@ -179,7 +188,7 @@ def send_payout_settled_email(payout) -> None:
             "ticket": {
                 "title": event.title,
                 "rows": [
-                    ("Ticket sales", _money(payout.gross_revenue, currency)),
+                    ("Sales after refunds", _money(payout.gross_revenue, currency)),
                     (
                         "Eventra fee",
                         f"{_money(payout.platform_fee, currency)} "
@@ -227,7 +236,7 @@ def send_event_updated_notice(event, user) -> None:
             ],
             "ticket": {
                 "title": event.title,
-                "lines": [_venue_time(event, event.start_datetime), _where(event)],
+                "lines": [event.venue_time(event.start_datetime), _where(event)],
             },
             "button": ("See the event", f"{settings.FRONTEND_URL}/events/{event.id}"),
             "after": "Your tickets are still valid. The full details are on the "
@@ -237,7 +246,7 @@ def send_event_updated_notice(event, user) -> None:
 
 
 def send_event_running_late_notice(event, user) -> None:
-    end = _venue_time(event, event.end_datetime)
+    end = event.venue_time(event.end_datetime)
     _email_buyer(
         event,
         user,
@@ -264,19 +273,18 @@ def send_event_running_late_notice(event, user) -> None:
 
 def send_event_postponed_notice(event, user) -> None:
     if _has_paid_tickets(event, user):
-        cutoff = event.start_datetime - timedelta(hours=REFUND_REQUEST_CUTOFF_HOURS)
         refund_line = (
             "Can't make the new date? Request a full refund from your bookings "
-            f"until {_venue_time(event, cutoff)}."
+            f"until {event.venue_time(refund_requests_close_at(event))}."
         )
     else:
         refund_line = (
             "Can't make the new date? Hand your ticket back from your account "
             "until the event starts."
         )
-    rows = [("Now", _venue_time(event, event.start_datetime))]
+    rows = [("Now", event.venue_time(event.start_datetime))]
     if event.postponed_from:
-        rows.insert(0, ("Was", _venue_time(event, event.postponed_from)))
+        rows.insert(0, ("Was", event.venue_time(event.postponed_from)))
     _email_buyer(
         event,
         user,
@@ -332,7 +340,7 @@ def send_refund_notice(refund) -> None:
 
 def send_event_cancelled_notice(event, user) -> None:
     paid = _has_paid_tickets(event, user)
-    rows = [("Was", _venue_time(event, event.start_datetime))]
+    rows = [("Was", event.venue_time(event.start_datetime))]
     if paid:
         rows.append(("Refund", "In full, automatically"))
     _email_buyer(
@@ -390,7 +398,7 @@ def _claim_reminder(user, event):
 
 
 def _reminder_email(user, event, tickets):
-    start = _venue_time(event, event.start_datetime)
+    start = event.venue_time(event.start_datetime)
     return build_email(
         user.email,
         f"Reminder: {event.title} is coming up",
@@ -414,12 +422,18 @@ def _reminder_email(user, event, tickets):
 
 def send_event_reminders_batch() -> int:
     now = timezone.now()
+    window = timedelta(hours=REMINDER_WINDOW_HOURS)
+    Notification.objects.filter(
+        type=Notification.NotificationType.EVENT_REMINDER,
+        event__start_datetime__gt=now,
+        event__start_datetime__lte=now + window,
+        created_at__lt=F("event__start_datetime") - window,
+    ).delete()
     tickets = Ticket.objects.filter(
         status=Ticket.Status.VALID,
         event_seat__event__status=Event.Status.APPROVED,
         event_seat__event__start_datetime__gt=now,
-        event_seat__event__start_datetime__lte=now
-        + timedelta(hours=REMINDER_WINDOW_HOURS),
+        event_seat__event__start_datetime__lte=now + window,
     ).select_related("booking__user", "event_seat__event__venue")
 
     pairs = {}
@@ -429,6 +443,7 @@ def send_event_reminders_batch() -> int:
             (ticket.booking.user_id, event.id), (ticket.booking.user, event, [])
         )[2].append(ticket)
 
+    mailer = mailers.default
     sent = 0
     for (_user_id, event_id), (user, event, user_tickets) in pairs.items():
         failed_attempts = Notification.objects.filter(
@@ -443,15 +458,19 @@ def send_event_reminders_batch() -> int:
         if claim is None:
             continue
         try:
-            _reminder_email(user, event, user_tickets).send(fail_silently=False)
+            email = _reminder_email(user, event, user_tickets)
+            mailer.open()
+            mailer.send_messages([email])
         except Exception:
             logger.exception("Failed to send reminder for event %s", event_id)
             claim.status = Notification.Status.FAILED
             claim.message = f"Failed: {claim.message}"
             claim.save(update_fields=["status", "message"])
+            mailer.close()
             continue
         claim.status = Notification.Status.SENT
         claim.sent_at = timezone.now()
         claim.save(update_fields=["status", "sent_at"])
         sent += 1
+    mailer.close()
     return sent

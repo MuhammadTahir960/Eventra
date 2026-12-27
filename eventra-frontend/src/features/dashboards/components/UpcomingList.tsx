@@ -32,7 +32,7 @@ export function UpcomingList({
                 <span className="text-[12px] font-semibold text-muted-foreground">
                   {formatDate(event.start_datetime, { weekday: 'short' }, zone)}
                 </span>
-                <span className="font-display mt-0.5 text-[22px]">
+                <span className="font-display mt-0.5 text-title">
                   {formatDate(event.start_datetime, { day: 'numeric' }, zone)}
                 </span>
               </div>

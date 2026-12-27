@@ -12,7 +12,7 @@ export function PostponedFrom({
   return (
     <>
       <StatusBadge tone="warning">Postponed</StatusBadge>
-      <span className="text-[13px] text-muted-foreground">
+      <span className="text-caption text-muted-foreground">
         Was{' '}
         <del>
           <time dateTime={event.postponed_from}>

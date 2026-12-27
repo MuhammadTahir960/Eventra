@@ -92,6 +92,8 @@ def test_prod_rejects_r2_public_domain_that_is_not_a_bare_hostname(bad_domain):
             "EMAIL_REPLY_TO",
         ),
         ({"TURNSTILE_SECRET_KEY": ""}, "TURNSTILE_SECRET_KEY"),
+        ({"STRIPE_WEBHOOK_SECRET": ""}, "STRIPE_WEBHOOK_SECRET"),
+        ({"STRIPE_WEBHOOK_SECRET": "whsec_replace_me"}, "STRIPE_WEBHOOK_SECRET"),
         (
             {"TURNSTILE_SECRET_KEY": "1x0000000000000000000000000000000AA"},
             "TURNSTILE_SECRET_KEY",
@@ -197,7 +199,7 @@ def test_production_sends_mail_over_smtp_with_the_email_env_variables():
     code = (
         "import django; django.setup(); "
         "from django.core.mail import mailers; m = mailers.default; "
-        "print(type(m).__module__, m.host, m.port, m.username, m.use_tls)"
+        "print(type(m).__module__, m.host, m.port, m.username, m.use_tls, m.timeout)"
     )
     env = {**PROD_ENV, "EMAIL_PORT": "2525", "EMAIL_HOST_USER": "mailer"}
     result = run_with_settings("config.settings.prod", env, code=code)
@@ -208,10 +210,62 @@ def test_production_sends_mail_over_smtp_with_the_email_env_variables():
         "2525",
         "mailer",
         "True",
+        "10",
     ]
+
+
+def test_production_uploads_may_be_kept_by_browsers_for_good():
+    code = (
+        "import django; django.setup(); "
+        "from django.core.files.storage import default_storage as s; "
+        "print(s.get_object_parameters('events/a.webp')['CacheControl'], "
+        "s.file_overwrite)"
+    )
+    result = run_with_settings("config.settings.prod", PROD_ENV, code=code)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [
+        "public,",
+        "max-age=31536000,",
+        "immutable",
+        "False",
+    ]
+
+
+def test_production_gives_up_on_storage_that_does_not_answer():
+    code = (
+        "import django; django.setup(); "
+        "from django.core.files.storage import default_storage as s; "
+        "c = s.connection.meta.client.meta.config; "
+        "print(c.connect_timeout, c.read_timeout, c.retries['total_max_attempts'], "
+        "c.s3['addressing_style'])"
+    )
+    result = run_with_settings("config.settings.prod", PROD_ENV, code=code)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["5", "5", "2", "path"]
 
 
 def test_every_task_in_the_beat_schedule_is_a_registered_celery_task():
     celery_app.loader.import_default_modules()
     scheduled = {entry["task"] for entry in settings.CELERY_BEAT_SCHEDULE.values()}
     assert scheduled - set(celery_app.tasks) == set()
+
+
+def test_only_event_wide_tasks_wait_behind_the_others():
+    celery_app.loader.import_default_modules()
+    waiting = {
+        name.rsplit(".", 1)[-1]
+        for name in celery_app.tasks
+        if celery_app.amqp.router.route({}, name).get("priority")
+    }
+    assert waiting == {
+        "process_refund_task",
+        "refund_event_bookings_task",
+        "retry_event_refunds_task",
+        "send_event_cancelled_email",
+        "send_event_postponed_email",
+        "send_event_reminders",
+        "send_event_running_late_email",
+        "send_event_updated_email",
+        "send_refund_email",
+        "sweep_unrefunded_cancelled_events",
+    }

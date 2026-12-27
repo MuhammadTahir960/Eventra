@@ -4,7 +4,9 @@ import type { Country } from '@/features/catalog/types'
 import type { EventItem, TicketTier } from '@/features/events/types'
 import { DAY_MS, HOUR_MS } from '@/lib/constants'
 import { photoError } from '@/lib/photo'
+import { MAX_TIERS } from '@/lib/tier-colors'
 import {
+  MAX_DESCRIPTION_LENGTH,
   MAX_LEAD_DAYS,
   MAX_LENGTH_DAYS,
   MAX_TICKETS_PER_BUYER,
@@ -64,6 +66,8 @@ export function newTierKey(): string {
 // The backend's validate_display_name, used for event titles and tier names
 const DISPLAY_NAME_CHARS =
   /^[\p{L}\p{M}\p{N} &'\u2019\-\u2013:,.!?()/+#%\u200c\u200d]+$/u
+const DISPLAY_NAME_ERROR =
+  "Use letters, numbers, spaces and basic punctuation only: & ' - : , . ! ? ( ) / + # %"
 export function isDisplayName(value: string): boolean {
   return (
     /[\p{L}\p{N}]/u.test(value) &&
@@ -94,13 +98,14 @@ export function validateDetails(
   const title = values.title.trim()
   if (!title) errors.title = 'Enter a title.'
   else if (title.length > 100) errors.title = 'Use 100 characters or fewer.'
+  else if (!isDisplayName(title)) errors.title = DISPLAY_NAME_ERROR
 
   if (!values.categoryId) errors.category = 'Choose a category.'
 
   const description = values.description.trim()
   if (!description) errors.description = 'Describe the event.'
-  else if (description.length > 5000) {
-    errors.description = 'Use 5000 characters or fewer.'
+  else if (description.length > MAX_DESCRIPTION_LENGTH) {
+    errors.description = `Use ${MAX_DESCRIPTION_LENGTH} characters or fewer.`
   }
 
   const tooBig = photoError(values.photo)
@@ -136,13 +141,30 @@ export function validateDetails(
   return errors
 }
 
+type PriceLimits = Pick<Country, 'currency' | 'min_price' | 'max_price'>
+
+// What's wrong with a typed ticket price, shared by the create and edit forms
+export function priceError(
+  typed: string,
+  limits: PriceLimits | undefined,
+): string | undefined {
+  if (!PRICE_PATTERN.test(typed.trim()))
+    return 'Enter a price, like 25 or 25.50.'
+  const price = Number(typed)
+  if (!limits || price === 0) return
+  const lowest = Number(limits.min_price)
+  const highest = Number(limits.max_price)
+  if (price < lowest || price > highest)
+    return `Enter 0 for free, or from ${lowest.toLocaleString('en-US')} to ${highest.toLocaleString('en-US')} ${limits.currency.toUpperCase()}.`
+}
+
 // `limits`: the venue's currency and its paid price range (from /countries/).
 // `noticeHours`: organizers need 24h so an admin can review the event in time
 export function validateDraft(
   draft: EventDraft,
   venueSections: string[],
   // Undefined while /countries/ loads: the server still checks the price
-  limits: Pick<Country, 'currency' | 'min_price' | 'max_price'> | undefined,
+  limits: PriceLimits | undefined,
   now: Date = new Date(),
   noticeHours = 0,
 ): DraftErrors {
@@ -165,23 +187,14 @@ export function validateDraft(
     else if (name.length > 100) {
       errors[`tier-${tier.key}-name`] = 'Use 100 characters or fewer.'
     } else if (!isDisplayName(name)) {
-      errors[`tier-${tier.key}-name`] =
-        "Use letters, numbers, spaces and basic punctuation only: & ' - : , . ! ? ( ) / + # %"
+      errors[`tier-${tier.key}-name`] = DISPLAY_NAME_ERROR
     } else if (seenNames.has(name.toLowerCase())) {
       errors[`tier-${tier.key}-name`] = 'Tier names must be different.'
     }
     seenNames.add(name.toLowerCase())
 
-    const price = Number(tier.price)
-    if (!PRICE_PATTERN.test(tier.price.trim())) {
-      errors[`tier-${tier.key}-price`] = 'Enter a price, like 25 or 25.50.'
-    } else if (limits && price !== 0) {
-      const lowest = Number(limits.min_price)
-      const highest = Number(limits.max_price)
-      if (price < lowest || price > highest)
-        errors[`tier-${tier.key}-price`] =
-          `Enter 0 for free, or from ${lowest.toLocaleString('en-US')} to ${highest.toLocaleString('en-US')} ${limits.currency.toUpperCase()}.`
-    }
+    const badPrice = priceError(tier.price, limits)
+    if (badPrice) errors[`tier-${tier.key}-price`] = badPrice
   }
 
   if (venueSections.length === 0)
@@ -215,7 +228,7 @@ export function suggestTiersFromSections(sections: string[]): {
 } | null {
   const usable =
     sections.length >= 2 &&
-    sections.length <= 8 &&
+    sections.length <= MAX_TIERS &&
     sections.every((name) => !/^\d+$/.test(name))
   if (!usable) return null
 

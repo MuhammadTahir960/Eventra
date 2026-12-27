@@ -75,3 +75,16 @@ def test_an_organizers_event_cant_pay_a_partner_even_in_django_admin():
 
     event.organizer = UserFactory(role="admin")
     event.clean()
+
+
+def test_an_events_status_dates_and_trash_are_read_only_in_django_admin():
+    fields = EventAdmin(Event, AdminSite()).get_readonly_fields(request=None)
+    assert {
+        "is_active",
+        "status",
+        "start_datetime",
+        "end_datetime",
+        "postponed_from",
+        "completed_at",
+        "completed_in_review",
+    } <= set(fields)
