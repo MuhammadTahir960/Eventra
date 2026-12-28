@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.common.permissions import IsAdmin
+from apps.common.rate_limit import is_rate_limited
 from apps.events.models import Event
 
 from .models import Payment
@@ -35,7 +36,13 @@ class StripeWebhookView(APIView):
         try:
             event = verify_stripe_webhook_signature(request.body, sig_header)
         except WebhookSignatureError:
-            logger.warning("Rejected Stripe webhook: invalid signature")
+            alerted = is_rate_limited(
+                key="alert:webhook-signature", limit=1, window_seconds=60 * 60
+            )
+            logger.log(
+                logging.WARNING if alerted else logging.ERROR,
+                "Rejected Stripe webhook: invalid signature",
+            )
             return HttpResponse(status=400)
 
         if event["type"] == "payment_intent.succeeded":

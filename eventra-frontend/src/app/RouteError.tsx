@@ -1,7 +1,9 @@
+import { useEffect } from 'react'
 import { useRouteError } from 'react-router-dom'
 import { Logo } from '@/components/Logo'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { HelpLine } from '@/components/HelpLine'
+import { reportError } from '@/lib/report-error'
 import { usePageTitle } from '@/lib/use-page-title'
 import { cn } from '@/lib/utils'
 import { SeatMessage } from '@/components/SeatMessage'
@@ -18,8 +20,12 @@ function isStaleChunk(error: unknown): boolean {
 // Replaces React Router's developer error screen. It renders outside the
 // shells (one of them may be what crashed), so it brings its own chrome.
 export function RouteError() {
-  const stale = isStaleChunk(useRouteError())
+  const error = useRouteError()
+  const stale = isStaleChunk(error)
   usePageTitle(stale ? 'Eventra has been updated' : 'Something went wrong')
+  useEffect(() => {
+    if (!stale) reportError(error)
+  }, [error, stale])
 
   return (
     <div className="flex min-h-(--app-height) flex-col">

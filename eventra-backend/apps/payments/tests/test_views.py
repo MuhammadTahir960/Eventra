@@ -41,6 +41,13 @@ class TestStripeWebhookView:
         assert response.status_code == 400
         mock_confirm.assert_not_called()
 
+    def test_only_the_first_bad_signature_in_an_hour_is_an_error(self, caplog):
+        _post_webhook(signature="bad")
+        _post_webhook(signature="bad")
+
+        levels = [r.levelname for r in caplog.records if "signature" in r.message]
+        assert levels == ["ERROR", "WARNING"]
+
     def test_valid_payment_intent_succeeded_confirms_payment(self, monkeypatch):
         fake_event = {
             "type": "payment_intent.succeeded",

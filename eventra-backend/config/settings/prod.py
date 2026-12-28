@@ -1,9 +1,14 @@
 import base64
+import logging
 from email.utils import parseaddr
 from urllib.parse import urlparse
 
+import sentry_sdk
 from botocore.config import Config
 from django.core.exceptions import ImproperlyConfigured
+from sentry_sdk.integrations.logging import LoggingIntegration
+
+from apps.common.logs import prepare_error_report
 
 from .base import *
 
@@ -156,3 +161,36 @@ STORAGES = {
     "default": {"BACKEND": "storages.backends.s3boto3.S3Boto3Storage"},
     "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
 }
+
+HEARTBEAT_URL = env("HEARTBEAT_URL", default="")
+
+BETTERSTACK_LOGS_TOKEN = env("BETTERSTACK_LOGS_TOKEN", default="")
+if BETTERSTACK_LOGS_TOKEN:
+    LOGGING["handlers"]["better_stack"] = {
+        "class": "logtail.LogtailHandler",
+        "source_token": BETTERSTACK_LOGS_TOKEN,
+        "host": env("BETTERSTACK_LOGS_HOST"),
+        "level": "WARNING",
+        "filters": ["request_id"],
+        "formatter": "message",
+    }
+    LOGGING["root"]["handlers"].append("better_stack")
+
+SENTRY_DSN = env("SENTRY_DSN", default="")
+if SENTRY_DSN:
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        before_send=prepare_error_report,
+        auto_session_tracking=False,
+        integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
+        data_collection={
+            "user_info": False,
+            "cookies": {"mode": "off"},
+            "http_headers": {"request": {"mode": "off"}},
+            "http_bodies": [],
+            "url_query_params": {"mode": "off"},
+            "database_query_data": False,
+            "queues": False,
+            "stack_frame_variables": False,
+        },
+    )

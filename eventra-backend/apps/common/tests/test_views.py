@@ -1,6 +1,11 @@
+from unittest.mock import MagicMock
+
 import pytest
+from django.db import OperationalError
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework.test import APIClient
 
+from apps.common.logs import RequestIdFilter
 from apps.events.factories import EventFactory
 from apps.events.models import Event
 
@@ -12,6 +17,27 @@ def test_healthz_returns_200():
     response = client.get("/healthz/")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize(
+    "target, error",
+    [
+        ("connection.cursor", OperationalError("db secret-host is down")),
+        ("get_redis_client", RedisConnectionError("redis secret-host is down")),
+    ],
+)
+def test_healthz_is_a_503_without_details_when_a_service_is_down(
+    monkeypatch, caplog, target, error
+):
+    monkeypatch.setattr(f"apps.common.views.{target}", MagicMock(side_effect=error))
+
+    caplog.handler.addFilter(RequestIdFilter())
+    response = APIClient().get("/healthz/", HTTP_X_REQUEST_ID="outage-1")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+    assert caplog.records[-1].name == "django.request"
+    assert {record.request_id for record in caplog.records} == {"outage-1"}
 
 
 def test_healthz_post_not_allowed():

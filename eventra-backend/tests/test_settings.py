@@ -1,3 +1,4 @@
+import json
 import textwrap
 
 import pytest
@@ -269,3 +270,94 @@ def test_only_event_wide_tasks_wait_behind_the_others():
         "send_refund_email",
         "sweep_unrefunded_cancelled_events",
     }
+
+
+# ==================================================
+# Monitoring: what leaves the server, and that it is off by default
+# ==================================================
+
+CRASH_SCRIPT = textwrap.dedent("""
+    import json, logging
+    from types import SimpleNamespace
+    import django
+    django.setup()
+    import sentry_sdk
+    from django.test import Client
+    from apps.users import views
+
+    reports, lines = [], []
+    sentry_sdk.get_client().transport.capture_envelope = (
+        lambda envelope: reports.append(envelope.get_event())
+    )
+    handler = logging.getLogger().handlers[1]
+    handler.uploader = lambda batch: (
+        lines.extend(batch) or SimpleNamespace(status_code=202)
+    )
+
+    def crash(self, request):
+        assert request.data["password"]
+        raise RuntimeError("boom for bob@example.com")
+
+    views.LoginView.post = crash
+    # Refused before it gets that far: a stranger must not be able to cause emails
+    refused = Client(raise_request_exception=False).post(
+        "/auth/login/", {f"field{n}": "x" for n in range(1500)},
+        HTTP_HOST="example.com", secure=True,
+    )
+    response = Client(raise_request_exception=False).post(
+        "/auth/login/?note=private-query",
+        {"email": "bob@example.com", "password": "private-password"},
+        content_type="application/json", HTTP_HOST="example.com", secure=True,
+        HTTP_X_REQUEST_ID="request-1", HTTP_COOKIE="c=private-cookie",
+    )
+    handler.flush()
+    print(json.dumps([refused.status_code, response.status_code, reports, lines], default=str))
+    """)
+
+MONITORING_ENV = {
+    "SENTRY_DSN": "https://key@errors.example.com/1",
+    "BETTERSTACK_LOGS_TOKEN": "token",
+    "BETTERSTACK_LOGS_HOST": "logs.example.com",
+    "HEARTBEAT_URL": "https://uptime.example.com/heartbeat",
+}
+
+
+def test_a_crash_is_reported_and_logged_without_personal_data():
+    result = run_with_settings(
+        "config.settings.prod", {**PROD_ENV, **MONITORING_ENV}, code=CRASH_SCRIPT
+    )
+    assert result.returncode == 0, result.stderr
+    sent = result.stdout.splitlines()[-1]
+    refused, crashed, reports, lines = json.loads(sent)
+
+    assert (refused, crashed) == (400, 500)
+    [report] = reports
+    assert report["exception"]["values"][-1]["value"] == "boom for [email]"
+    assert report["tags"]["request_id"] == "request-1"
+    [line] = lines
+    assert line["request_id"] == "request-1"
+    assert "boom for [email]" in line["message"]
+    assert "bob@example.com" not in sent
+    assert "private-" not in sent
+    assert "ERROR django.request [request-1]" in result.stderr
+    assert "boom for [email]" in result.stderr
+
+
+def test_monitoring_is_off_without_its_settings():
+    code = (
+        "import django; django.setup(); import logging, sentry_sdk; "
+        "print(sentry_sdk.is_initialized(), len(logging.getLogger().handlers))"
+    )
+    off = dict.fromkeys(MONITORING_ENV, "")
+    result = run_with_settings("config.settings.prod", {**PROD_ENV, **off}, code=code)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["False", "1"]
+
+
+def test_only_production_sends_heartbeats():
+    code = "from django.conf import settings; print(settings.HEARTBEAT_URL or 'off')"
+    urls = [
+        run_with_settings(module, {**PROD_ENV, **MONITORING_ENV}, code=code)
+        for module in ("config.settings.dev", "config.settings.prod")
+    ]
+    assert [r.stdout.strip() for r in urls] == ["off", MONITORING_ENV["HEARTBEAT_URL"]]
