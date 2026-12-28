@@ -12,3 +12,10 @@ export const WS_BASE_URL: string = API_BASE_URL.replace(/^http/, 'ws')
 // is used, which always passes; the backend refuses its test secret in production.
 export const TURNSTILE_SITE_KEY: string =
   import.meta.env.VITE_TURNSTILE_SITE_KEY || '1x00000000000000000000AA'
+
+// Where browser crashes are reported (Better Stack, through Sentry's package).
+// Unset, or on the dev server, nothing is reported and the package is never
+// downloaded.
+export const SENTRY_DSN: string | undefined = import.meta.env.PROD
+  ? import.meta.env.VITE_SENTRY_DSN
+  : undefined
