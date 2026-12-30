@@ -44,6 +44,7 @@ from ..serializers import RegisterSerializer
 from ..services import (
     AccountDeletionBlockedError,
     IncorrectPasswordError,
+    UsernameTakenError,
     account_for_mailbox,
     change_password,
     delete_account,
@@ -103,6 +104,7 @@ def test_register_user_creates_user_and_sends_email_after_commit():
         data={
             "email": "newuser@example.com",
             "password": "a-genuinely-strong-pass-1",
+            "username": "new.user",
             "first_name": "New",
             "last_name": "User",
             "gender": "other",
@@ -119,11 +121,12 @@ def test_register_user_creates_user_and_sends_email_after_commit():
     assert mail.outbox[0].to == [user.email]
 
 
-def _sign_up(email):
+def _sign_up(email, username="new.user"):
     serializer = RegisterSerializer(
         data={
             "email": email,
             "password": "a-genuinely-strong-pass-1",
+            "username": username,
             "first_name": "New",
             "last_name": "User",
             "gender": "other",
@@ -191,6 +194,44 @@ def test_a_new_sign_up_replaces_an_account_nobody_activated(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("email", ["owner@example.com", "someone.else@example.com"])
+def test_a_taken_username_says_nothing_about_the_email(email):
+    UserFactory(email="owner@example.com", username="ana.ruiz")
+
+    with pytest.raises(UsernameTakenError):
+        _sign_up(email, username="ana.ruiz")
+
+
+@pytest.mark.django_db
+def test_signing_up_again_before_activating_can_keep_the_username():
+    UserFactory(email="late@example.com", username="ana.ruiz", is_active=False)
+
+    assert _sign_up("late@example.com", username="ana.ruiz") is not None
+
+    assert User.objects.get().username == "ana.ruiz"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("has_account", [True, False])
+def test_a_second_sign_up_does_not_tell_if_the_first_email_was_new(has_account):
+    if has_account:
+        UserFactory(email="target@example.com")
+    _sign_up("target@example.com", username="probe")
+
+    assert _sign_up("prober@example.com", username="probe").username == "probe"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_sign_ups_racing_for_one_username():
+    outcomes = race(
+        lambda: _sign_up("one@example.com"), lambda: _sign_up("two@example.com")
+    )
+
+    assert [type(o).__name__ for o in outcomes] == ["User", "User"]
+    assert User.objects.filter(username="new.user").count() == 1
+
+
+@pytest.mark.django_db
 def test_a_never_verified_account_with_events_is_not_replaced():
     organizer = EventFactory(organizer__is_active=False).organizer
 
@@ -246,6 +287,13 @@ def test_a_sign_up_that_loses_the_race_is_answered_like_a_taken_mailbox(
 
 
 @pytest.mark.django_db
+def test_a_demo_account_gets_no_password_reset_email():
+    user = UserFactory(email="dana.reed482@demo.invalid", is_demo=True)
+    send_password_reset_email(user)
+    assert mail.outbox == []
+
+
+@pytest.mark.django_db
 def test_account_for_mailbox_matches_aliases():
     owner = UserFactory(email="ana@gmail.com")
     assert account_for_mailbox("A.na+x@googlemail.com") == owner
@@ -259,6 +307,7 @@ def test_register_user_survives_email_send_failure(caplog):
         data={
             "email": "resilient@example.com",
             "password": "a-genuinely-strong-pass-1",
+            "username": "new.user",
             "first_name": "New",
             "last_name": "User",
             "gender": "other",
@@ -655,7 +704,7 @@ def test_wipes_personal_data_and_signs_out_everywhere(
     task = MagicMock()
     monkeypatch.setattr("apps.users.tasks.send_account_deleted_email_task", task)
     user = UserFactory()
-    email = user.email
+    email, username = user.email, user.username
     refresh = RefreshToken.for_user(user)
     hold = SeatHoldFactory(user=user)
 
@@ -673,6 +722,8 @@ def test_wipes_personal_data_and_signs_out_everywhere(
     task.delay.assert_called_once()
     assert task.delay.call_args[0][0] == email
     assert not User.objects.filter(email=email).exists()
+    assert user.username.startswith("deleted.")
+    UserFactory(username=username)
 
 
 @pytest.mark.django_db

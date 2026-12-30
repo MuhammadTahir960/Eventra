@@ -3,7 +3,8 @@ from datetime import timedelta
 import pytest
 from django.core import mail
 from django.core.cache import cache
-from django.urls import resolve
+from django.urls import get_resolver, resolve
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.token_blacklist.models import (
@@ -14,10 +15,13 @@ from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from apps.bookings.factories import BookingFactory
 from apps.bookings.models import Booking
 from apps.common.constants import Roles
+from apps.events.factories import EventFactory
+from apps.events.models import Event
 from apps.payouts import account_numbers
 from apps.payouts.models import PayoutAccount
-from tests.helpers import auth_client, failed_refund, results
+from tests.helpers import auth_client, failed_refund, race, results, sell_ticket
 
+from ..constants import USERNAME_TAKEN
 from ..factories import UserFactory
 from ..models import User
 from ..serializers import TOKEN_MAX_LENGTH
@@ -50,6 +54,7 @@ class TestRegister:
         payload = {
             "email": "newuser@example.com",
             "password": "a-genuinely-strong-pass-1",
+            "username": "new.user",
             "first_name": "New",
             "last_name": "User",
             "gender": "female",
@@ -75,10 +80,28 @@ class TestRegister:
         assert free.data == {"email": "free@example.com"}
         assert User.objects.filter(email="taken@example.com").count() == 1
 
+    def test_a_taken_username_is_a_field_error(self, api_client):
+        UserFactory(username="new.user")
+
+        response = api_client.post(self.url, self._payload(username="New.User"))
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.data == {"username": [USERNAME_TAKEN]}
+        assert not User.objects.filter(email="newuser@example.com").exists()
+
+    @pytest.mark.parametrize("username", ["", "ab", "ana ruiz", "admin", None])
+    def test_a_bad_username_is_refused(self, api_client, username):
+        response = api_client.post(
+            self.url, self._payload(username=username), format="json"
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert set(response.data) == {"username"}
+
     def test_weak_password_rejected(self, api_client):
         payload = {
             "email": "newuser@example.com",
             "password": "12345",
+            "username": "new.user",
             "first_name": "New",
             "last_name": "User",
             "gender": "other",
@@ -96,6 +119,7 @@ class TestRegister:
         payload = {
             "email": "nogender@example.com",
             "password": "a-genuinely-strong-pass-1",
+            "username": "new.user",
             "first_name": "No",
             "last_name": "Gender",
             "role": "attendee",
@@ -109,6 +133,7 @@ class TestRegister:
         payload = {
             "email": "badgender@example.com",
             "password": "a-genuinely-strong-pass-1",
+            "username": "new.user",
             "first_name": "Bad",
             "last_name": "Gender",
             "gender": "not-a-real-choice",
@@ -120,7 +145,7 @@ class TestRegister:
     def test_a_failed_human_check_creates_no_account(self, api_client, monkeypatch):
         seen = []
         monkeypatch.setattr(
-            "apps.users.views.verify_turnstile",
+            "apps.users.services.verify_turnstile",
             lambda token: seen.append(token) or False,
         )
         response = api_client.post(
@@ -141,6 +166,7 @@ class TestRegister:
         payload = {
             "email": "newuser@example.com",
             "password": "a-genuinely-strong-pass-1",
+            "username": "new.user",
             "first_name": "New",
             "last_name": "User",
             "gender": "male",
@@ -210,6 +236,7 @@ class TestRegister:
                 {
                     "email": f"ratelimit{i}@example.com",
                     "password": "a-genuinely-strong-pass-1",
+                    "username": "rate.limit",
                     "first_name": "Rate",
                     "last_name": "Limit",
                     "gender": "other",
@@ -221,6 +248,7 @@ class TestRegister:
             {
                 "email": "ratelimit-overflow@example.com",
                 "password": "a-genuinely-strong-pass-1",
+                "username": "rate.limit",
                 "first_name": "Rate",
                 "last_name": "Limit",
                 "gender": "other",
@@ -779,14 +807,56 @@ class TestAdminUserList:
         response = api_client.get(self.url)
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
-    def test_search_matches_partial_email_case_insensitively(self, admin_client):
-        UserFactory(email="jane.doe@example.com")
-        UserFactory(email="someone-else@example.com")
+    @pytest.mark.parametrize("search", ["JANE", "jane do", "doe"])
+    def test_search_matches_part_of_the_name(self, admin_client, search):
+        jane = UserFactory(first_name="Jane", last_name="Doe")
+        UserFactory(first_name="Omar", last_name="Khan")
 
-        response = admin_client.get(self.url, {"search": "JANE.DOE"})
+        response = admin_client.get(self.url, {"search": search})
 
-        emails = {row["email"] for row in results(response)}
-        assert emails == {"jane.doe@example.com"}
+        assert [row["id"] for row in results(response)] == [str(jane.pk)]
+
+    @pytest.mark.parametrize("search", ["jd_99", "@jd_99", "JD_"])
+    def test_search_matches_part_of_the_username(self, admin_client, search):
+        jane = UserFactory(username="jd_99")
+        UserFactory(username="omar")
+
+        response = admin_client.get(self.url, {"search": search})
+
+        found = [(row["id"], row["username"]) for row in results(response)]
+        assert found == [(str(jane.pk), "jd_99")]
+
+    def test_a_row_has_only_what_the_page_shows(self, admin_client, organizer_user):
+        rows = results(admin_client.get(self.url))
+        row = next(row for row in rows if row["id"] == str(organizer_user.pk))
+        assert set(row) == {
+            "id",
+            "username",
+            "role",
+            "first_name",
+            "last_name",
+            "full_name",
+            "avatar",
+            "is_active",
+            "created_at",
+        }
+
+    def test_a_sign_up_nobody_activated_is_not_listed(self, admin_client):
+        UserFactory(username="probe.new", is_active=False)
+        UserFactory(username="probe.off", is_active=False, is_email_verified=True)
+        UserFactory(username="probe.gone", is_active=False, deleted_at=timezone.now())
+
+        response = admin_client.get(self.url, {"search": "probe."})
+
+        found = {row["username"] for row in results(response)}
+        assert found == {"probe.off", "probe.gone"}
+
+    def test_an_email_is_neither_shown_nor_searchable(self, admin_client):
+        UserFactory(email="hidden.address@mail.test")
+
+        assert "email" not in results(admin_client.get(self.url))[0]
+        found = admin_client.get(self.url, {"search": "hidden.address"})
+        assert results(found) == []
 
     def test_role_filter_returns_only_matching_role(self, admin_client):
         UserFactory(role=Roles.ORGANIZER)
@@ -811,6 +881,49 @@ class TestAdminUserList:
         assert ids.index(str(second.pk)) < ids.index(str(first.pk))
 
 
+def _list_urls(patterns=None, prefix=""):
+    for pattern in patterns or get_resolver().url_patterns:
+        route = prefix + str(pattern.pattern).removeprefix("^").removesuffix("$")
+        if route.startswith("django-admin"):
+            continue
+        if hasattr(pattern, "url_patterns"):
+            yield from _list_urls(pattern.url_patterns, route)
+        elif not pattern.pattern.regex.groups:
+            yield f"/{route}"
+
+
+@pytest.mark.parametrize("role", [Roles.ADMIN, Roles.ORGANIZER])
+def test_no_page_shows_another_persons_email(role):
+    organizer = UserFactory(role=Roles.ORGANIZER, email="organizer@private.test")
+    buyer = UserFactory(email="buyer@private.test")
+    completed = EventFactory(organizer=organizer, status=Event.Status.COMPLETED)
+    live = EventFactory(organizer=organizer, status=Event.Status.APPROVED)
+    for event in (completed, live):
+        sell_ticket(event, user=buyer)
+    if role == Roles.ORGANIZER:
+        viewer, others = organizer, ["buyer@private.test"]
+    else:
+        viewer = UserFactory(role=Roles.ADMIN)
+        others = ["buyer@private.test", "organizer@private.test"]
+    client = auth_client(viewer)
+
+    urls = [*_list_urls(), f"/events/{live.pk}/"]
+    urls += [
+        f"/events/{event.pk}/{page}/"
+        for event in (completed, live)
+        for page in ("sales", "sales/tickets")
+    ]
+    answers = {url: client.get(url) for url in urls}
+
+    read = [url for url, answer in answers.items() if answer.status_code == 200]
+    assert len(read) > 8, {url: a.status_code for url, a in answers.items()}
+    assert f"/events/{completed.pk}/sales/tickets/" in read
+    leaks = [
+        url for url in read for email in others if email in str(answers[url].content)
+    ]
+    assert leaks == []
+
+
 # ==================================================
 # Roles are not changeable through the API
 # ==================================================
@@ -830,6 +943,40 @@ class TestRolesAreNotChangeableViaApi:
 
 def test_admin_routes_resolve_to_dedicated_views(admin_user):
     assert resolve("/admin/users/").func.cls == AdminUserListView
+
+
+class TestChangeUsername:
+    def _change(self, user, username):
+        return auth_client(user).patch(
+            "/auth/me/", {"username": username}, format="json"
+        )
+
+    def test_is_stored_in_small_letters(self):
+        user = UserFactory()
+        assert self._change(user, " Ana.Ruiz ").data["username"] == "ana.ruiz"
+        user.refresh_from_db()
+        assert user.username == "ana.ruiz"
+
+    def test_your_own_username_can_be_sent_back(self):
+        user = UserFactory(username="ana.ruiz")
+        assert self._change(user, "ana.ruiz").status_code == status.HTTP_200_OK
+
+    @pytest.mark.parametrize("username", ["omar", "OMAR", "support", "a..b"])
+    def test_a_taken_or_bad_one_is_a_field_error(self, username):
+        UserFactory(username="omar")
+        response = self._change(UserFactory(), username)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert set(response.data) == {"username"}
+
+    def test_one_nobody_activated_can_be_taken(self):
+        UserFactory(username="probe", is_active=False)
+        assert self._change(UserFactory(), "probe").data["username"] == "probe"
+
+    @pytest.mark.django_db(transaction=True)
+    def test_two_people_racing_for_one_username(self):
+        users = UserFactory.create_batch(2)
+        responses = race(*(lambda u=u: self._change(u, "ana.ruiz") for u in users))
+        assert sorted(r.status_code for r in responses) == [200, 400]
 
 
 def test_profile_name_uses_the_allow_list():
@@ -919,6 +1066,7 @@ class TestDeleteAccount:
             {
                 "email": email,
                 "password": "a-genuinely-strong-pass-1",
+                "username": "new.user",
                 "first_name": "New",
                 "last_name": "Person",
                 "gender": "other",
@@ -1023,6 +1171,7 @@ class TestOrganizerPayoutDetails:
         return {
             "email": "organizer@example.com",
             "password": "a-genuinely-strong-pass-1",
+            "username": "new.user",
             "first_name": "New",
             "last_name": "Organizer",
             "gender": "female",
@@ -1090,6 +1239,21 @@ class TestOrganizerPayoutDetails:
             )
             response = api_client.post(self.url, again, format="json")
             assert response.status_code == status.HTTP_409_CONFLICT
+
+    @pytest.mark.parametrize("has_account", [True, False])
+    def test_a_reused_number_does_not_tell_if_the_first_email_was_new(
+        self, api_client, has_account
+    ):
+        if has_account:
+            UserFactory(email="target@example.com")
+        account = _new_payout_account()
+        first = self._organizer(email="target@example.com", payout_account=account)
+        assert api_client.post(self.url, first, format="json").status_code == 202
+
+        second = self._organizer(username="another", payout_account=account)
+        response = api_client.post(self.url, second, format="json")
+
+        assert response.status_code == status.HTTP_409_CONFLICT
 
     def test_me_shows_the_masked_number_and_edits_only_name_and_provider(self):
         organizer = UserFactory(role=Roles.ORGANIZER)

@@ -9,7 +9,7 @@ from apps.users.factories import UserFactory
 
 @pytest.fixture(autouse=True)
 def pass_turnstile(monkeypatch):
-    monkeypatch.setattr("apps.users.views.verify_turnstile", lambda token: True)
+    monkeypatch.setattr("apps.users.services.verify_turnstile", lambda token: True)
 
 
 @pytest.fixture(autouse=True)
@@ -50,3 +50,9 @@ def attendee_user():
 def admin_client(api_client, admin_user):
     api_client.force_authenticate(user=admin_user)
     return api_client
+
+
+@pytest.fixture
+def superuser_client(client):
+    client.force_login(UserFactory(role="admin", is_staff=True, is_superuser=True))
+    return client
