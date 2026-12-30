@@ -323,12 +323,12 @@ def hold_seats(
     return group_id, expires_at, locked_seats
 
 
-def _seat_list_keys(event_id) -> tuple[str, str]:
+def seat_list_keys(event_id) -> tuple[str, str]:
     return f"seat-list-version:{event_id}", f"seat-list-changes:{event_id}"
 
 
 def seats_changed(event_id, seat_ids) -> None:
-    version_key, changes_key = _seat_list_keys(event_id)
+    version_key, changes_key = seat_list_keys(event_id)
     client = get_redis_client()
     version = client.incr(version_key)
     with client.pipeline() as pipe:
@@ -349,7 +349,7 @@ def _json_by_id(rows: list[dict]) -> dict[str, bytes]:
 
 def seat_list_json(event: Event) -> bytes:
     client = get_redis_client()
-    version_key, changes_key = _seat_list_keys(event.id)
+    version_key, changes_key = seat_list_keys(event.id)
     cache_key = f"seat-list:{event.id}"
     tag = (
         event.updated_at,
@@ -432,6 +432,10 @@ def hold_standing_spots(*, event: Event, section: str, quantity: int, user):
     }
     if section not in standing:
         raise UnknownStandingAreaError("This event has no standing area by that name.")
+    return hold_any_places(event=event, section=section, quantity=quantity, user=user)
+
+
+def hold_any_places(*, event: Event, section: str, quantity: int, user):
     with transaction.atomic():
         lock_buyer(user)
         spot_ids = list(
@@ -441,9 +445,8 @@ def hold_standing_spots(*, event: Event, section: str, quantity: int, user):
                 | Q(status=EventSeat.Status.HELD, hold__expires_at__lt=timezone.now()),
                 event=event,
                 section=section,
-                standing=True,
             )
-            .order_by("seat_number")
+            .order_by("row_label", "seat_number")
             .values_list("id", flat=True)[:quantity]
         )
         if not spot_ids:

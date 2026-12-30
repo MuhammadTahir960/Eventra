@@ -1,3 +1,5 @@
+import copy
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import (
@@ -92,6 +94,9 @@ class VenueLayout(UUIDBaseModel):
 
     def __str__(self) -> str:
         return f"{self.venue.name} — {self.name}"
+
+    def snapshot(self) -> dict:
+        return {"name": self.name, **copy.deepcopy(self.layout)}
 
 
 class VenueRequest(UUIDBaseModel):
