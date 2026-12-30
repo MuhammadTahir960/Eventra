@@ -9,6 +9,7 @@ from django.db.models import F
 from django.template.defaultfilters import pluralize
 from django.utils import timezone
 
+from apps.audit.models import AuditEntry
 from apps.events.models import Event
 from apps.payments.models import Refund
 from apps.payments.services import refund_requests_close_at
@@ -26,15 +27,24 @@ from .constants import (
     REMINDER_MAX_ATTEMPTS,
     REMINDER_WINDOW_HOURS,
 )
-from .emails import build_email, greeting_name
+from .emails import build_email, greeting_name, reaches_nobody
 from .models import Notification
 
 logger = logging.getLogger(__name__)
 
 
+def _touched_by_demo(event) -> bool:
+    return (
+        event.organizer.is_demo
+        or AuditEntry.objects.filter(target_id=event.id, actor__is_demo=True).exists()
+    )
+
+
 def _send_and_record(
     user, notification_type, subject, content, *, record, event=None, attachments=()
 ) -> None:
+    if reaches_nobody(user.email):
+        return
     notification = Notification(
         user=user,
         event=event,
@@ -173,6 +183,8 @@ def _paid_to(event) -> str:
 
 def send_payout_settled_email(payout) -> None:
     event = payout.event
+    if _touched_by_demo(event):
+        return
     currency = event.currency
     _send_and_record(
         event.organizer,
@@ -208,7 +220,11 @@ def send_payout_settled_email(payout) -> None:
     )
 
 
-def _email_buyer(event, user, notification_type, subject, content) -> None:
+def _email_buyer(
+    event, user, notification_type, subject, content, *, requested=False
+) -> None:
+    if not requested and _touched_by_demo(event):
+        return
     _send_and_record(
         user,
         notification_type,
@@ -307,7 +323,11 @@ def send_event_postponed_notice(event, user) -> None:
 
 
 def send_refund_notice(refund) -> None:
-    items = list(refund.items.select_related("ticket__event_seat__event__venue"))
+    items = list(
+        refund.items.select_related(
+            "ticket__event_seat__event__venue", "ticket__event_seat__event__organizer"
+        )
+    )
     event = items[0].ticket.event_seat.event
     amount = _money(sum(item.amount for item in items), event.currency)
     full = refund.reason in Refund.FULL_REASONS
@@ -335,6 +355,7 @@ def send_refund_notice(refund) -> None:
                 "rows": [("Refunded", amount), ("To", "The card you paid with")],
             },
         },
+        requested=refund.reason == Refund.Reason.POSTPONED,
     )
 
 
@@ -434,7 +455,9 @@ def send_event_reminders_batch() -> int:
         event_seat__event__status=Event.Status.APPROVED,
         event_seat__event__start_datetime__gt=now,
         event_seat__event__start_datetime__lte=now + window,
-    ).select_related("booking__user", "event_seat__event__venue")
+    ).select_related(
+        "booking__user", "event_seat__event__venue", "event_seat__event__organizer"
+    )
 
     pairs = {}
     for ticket in tickets:
@@ -443,9 +466,13 @@ def send_event_reminders_batch() -> int:
             (ticket.booking.user_id, event.id), (ticket.booking.user, event, [])
         )[2].append(ticket)
 
+    events = {event.id: event for _, event, _ in pairs.values()}
+    touched = {pk for pk, event in events.items() if _touched_by_demo(event)}
     mailer = mailers.default
     sent = 0
     for (_user_id, event_id), (user, event, user_tickets) in pairs.items():
+        if event_id in touched or reaches_nobody(user.email):
+            continue
         failed_attempts = Notification.objects.filter(
             user=user,
             event=event,

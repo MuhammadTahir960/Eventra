@@ -6,7 +6,10 @@ import pytest
 from django.core import mail
 from django.utils import timezone
 
+from apps.audit.models import AuditEntry
+from apps.audit.services import record
 from apps.bookings.factories import BookingFactory
+from apps.common.constants import Roles
 from apps.events.factories import EventFactory, TicketTierFactory
 from apps.events.models import Event
 from apps.events.services import postpone_event
@@ -203,6 +206,7 @@ class TestEmailLayout:
             assert "See it listed. Know someone checked." in copy
             assert "checked by a person before it goes on sale" in copy
             assert "because you booked on Eventra" in copy
+            assert "Eventra is a demo project." in copy
 
 
 class TestSendBookingConfirmationEmail:
@@ -598,3 +602,81 @@ def test_booking_confirmation_records_the_event():
     send_booking_confirmation_email(booking)
 
     assert Notification.objects.get().event == event
+
+
+# ==================================================
+# Events a demo account made or acted on
+# ==================================================
+
+
+def _act_as_demo(event):
+    demo = UserFactory(role=Roles.ADMIN, is_demo=True)
+    record(actor=demo, action=AuditEntry.Action.SENT_PAYOUT, target=event)
+
+
+@pytest.fixture(params=["organizer", "actor"])
+def touched(request):
+    def touch(event):
+        if request.param == "actor":
+            _act_as_demo(event)
+        else:
+            event.organizer.is_demo = True
+            event.organizer.save()
+
+    return touch
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        send_event_updated_notice,
+        send_event_running_late_notice,
+        send_event_postponed_notice,
+        send_event_cancelled_notice,
+    ],
+)
+def test_buyers_get_no_email_about_a_touched_event(touched, notice):
+    event = EventFactory(status="approved")
+    touched(event)
+    notice(event, UserFactory())
+    assert mail.outbox == []
+
+
+def test_organizers_get_no_payout_email_from_a_demo_admin(touched):
+    payout = OrganizerPayoutFactory(event=EventFactory(), status="settled")
+    touched(payout.event)
+    send_payout_settled_email(payout)
+    assert mail.outbox == []
+
+
+def test_there_is_no_reminder_for_a_touched_event_but_others_get_theirs(touched):
+    event, other = _event_starting_in(10), _event_starting_in(10)
+    _ticket_for(event)
+    _ticket_for(other)
+    touched(event)
+    assert send_event_reminders_batch() == 1
+    assert other.title in mail.outbox[0].subject
+
+
+@pytest.mark.parametrize(
+    ("reason", "emails"),
+    [(Refund.Reason.POSTPONED, 1), (Refund.Reason.CANCELLED_EVENT, 0)],
+)
+def test_only_a_refund_someone_asked_for_is_emailed(touched, reason, emails):
+    refund = _refund(reason)
+    touched(refund.booking.event)
+    send_refund_notice(refund)
+    assert len(mail.outbox) == emails
+
+
+def test_a_buyers_own_confirmation_is_always_sent(touched):
+    booking = _booking_with_tickets()
+    touched(booking.event)
+    send_booking_confirmation_email(booking)
+    assert len(mail.outbox) == 1
+
+
+def test_nothing_is_sent_to_a_demo_address():
+    user = UserFactory(email="dana.reed482@demo.invalid")
+    send_event_updated_notice(EventFactory(status="approved"), user)
+    assert mail.outbox == []
