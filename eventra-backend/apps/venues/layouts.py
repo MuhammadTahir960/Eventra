@@ -4,7 +4,7 @@ import re
 
 from django.core.exceptions import ValidationError
 
-from apps.common.validators import validate_display_name
+from apps.common.validators import validate_display_name, validate_no_web_address
 
 from .constants import (
     LAYOUT_DECOR_STYLES,
@@ -89,6 +89,7 @@ def _element(element) -> None:
     where = name
     try:
         validate_display_name(name)
+        validate_no_web_address(name)
     except ValidationError as exc:
         _fail(where, exc.messages[0])
     if not isinstance(element.get("id"), str) or not re.fullmatch(

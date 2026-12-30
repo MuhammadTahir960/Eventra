@@ -19,6 +19,7 @@ from ..validators import (
     has_allowed_text,
     validate_display_name,
     validate_image_upload_size,
+    validate_no_web_address,
     validate_proper_name,
 )
 
@@ -218,3 +219,36 @@ def test_professional_titles_pass(title):
 def test_unprofessional_titles_fail(title):
     with pytest.raises(ValidationError):
         validate_display_name(title)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Gig at www.evil.example",
+        "evil.example",
+        "Visit example.org/login",
+        "WWW.X.CO",
+        "evile\u0301.com",
+        "evilx\u0301.com",
+        "evil\u200d.com",
+    ],
+)
+def test_web_addresses_are_refused(text):
+    with pytest.raises(ValidationError):
+        validate_no_web_address(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "St. Patrick's Day",
+        "Vol. 2",
+        "Jazz Night 2.0",
+        "Rock & Roll: Live!",
+        "e.g. talks",
+        "J.F.K. Hall",
+        "Ferozepur Road, Gulberg III",
+    ],
+)
+def test_ordinary_text_has_no_web_address(text):
+    validate_no_web_address(text)

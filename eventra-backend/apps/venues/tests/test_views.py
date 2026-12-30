@@ -173,6 +173,15 @@ class TestUpdateVenue:
         response = client.patch(f"/venues/{venue.pk}/", {"name": "Taken Name"})
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
+    @pytest.mark.parametrize("field", ["name", "city", "address"])
+    def test_a_web_address_is_refused(self, admin_user, field):
+        venue = VenueFactory()
+        response = auth_client(admin_user).patch(
+            f"/venues/{venue.pk}/", {field: "Confirm at evil-site.com"}
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert set(response.data) == {field}
+
     def test_put_is_not_allowed_even_for_admin(self, admin_user):
         venue = VenueFactory(name="Old Name")
         client = auth_client(admin_user)

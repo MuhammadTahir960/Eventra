@@ -18,6 +18,8 @@ MONEY = {"max_digits": 18, "decimal_places": 2, "read_only": True}
 
 RETRY_EMAIL = {"autoretry_for": (Exception,), "retry_backoff": True, "max_retries": 3}
 
+DEMO_EMAIL_DOMAIN = "@demo.invalid"
+
 SMALL_PHOTO_SIDE = 640
 
 IMAGE_EXTENSION_VALIDATOR = FileExtensionValidator(["jpg", "jpeg", "png", "webp"])
@@ -94,3 +96,5 @@ NAME_PUNCTUATION = " '\u2019-."
 TITLE_PUNCTUATION = " &'\u2019-\u2013:,.!?()/+#%"
 
 REPEATED_PUNCTUATION = re.compile(r"([^\w\s])\1")
+
+WEB_ADDRESS = re.compile(r"\bwww\.|[^\W_]\.[^\W\d_]{2,}\b", re.IGNORECASE)

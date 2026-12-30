@@ -14,9 +14,11 @@ from django.utils.timezone import now
 from apps.common.constants import SMALL_PHOTO_SIDE, Roles
 from apps.common.fields import ShrunkImageField
 from apps.common.models import SoftDeleteModel, UUIDBaseModel
-from apps.common.validators import validate_display_name, validate_ticket_price
-
-from .validators import validate_no_web_address
+from apps.common.validators import (
+    validate_display_name,
+    validate_no_web_address,
+    validate_ticket_price,
+)
 
 EVENT_SEARCH_CONFIG = "english"
 
@@ -182,9 +184,7 @@ class Event(SoftDeleteModel):
 
     def clean(self):
         if self.payee_partner_id and not self.listed_by_admin:
-            raise ValidationError(
-                {"payee_partner": "Only admin-listed events can pay a Partner."}
-            )
+            raise ValidationError("Only admin-listed events can pay a Partner.")
 
     def local_time(self, moment):
         return moment.astimezone(ZoneInfo(self.time_zone))
