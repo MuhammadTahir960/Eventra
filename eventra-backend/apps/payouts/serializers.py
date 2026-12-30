@@ -137,11 +137,10 @@ class EventSalesSerializer(serializers.Serializer):
 class AwaitingPayoutSerializer(serializers.Serializer):
     def to_representation(self, event):
         gross, fee, net = split_gross_revenue(event.gross_revenue)
-        organizer = event.organizer
         return {
             "event_id": str(event.id),
             "event_title": event.title,
-            "organizer_name": organizer.full_name or organizer.email,
+            "organizer_name": event.organizer.full_name,
             "venue_name": event.venue.name if event.venue else "",
             "time_zone": event.time_zone,
             "currency": event.currency,
