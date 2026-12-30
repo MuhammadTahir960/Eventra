@@ -20,6 +20,10 @@ REMINDER_CLAIM_STALE_MINUTES = 15
 
 REMINDER_MAX_ATTEMPTS = 3
 
+EMAIL_DEMO_LINE = (
+    "Eventra is a demo project. Its events, tickets and payments aren't real."
+)
+
 EMAIL_TAGLINE = "See it listed. Know someone checked."
 
 EMAIL_REVIEW_LINE = (
