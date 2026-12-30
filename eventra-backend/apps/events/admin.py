@@ -1,14 +1,15 @@
 from django.contrib import admin
 
-from apps.common.admin import SoftDeleteAdminMixin
+from apps.common.admin import NoAddMixin, SoftDeleteAdminMixin
 from apps.payouts.models import Partner
 from apps.tickets.models import Ticket
 
+from .constants import FIXED_ONCE_SEATED
 from .models import Event, TicketTier
 
 
 @admin.register(Event)
-class EventAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
+class EventAdmin(NoAddMixin, SoftDeleteAdminMixin, admin.ModelAdmin):
     list_display = (
         "title",
         "status",
@@ -21,6 +22,7 @@ class EventAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     list_filter = ("status", "event_type", "is_active")
     readonly_fields = (
         "is_active",
+        "venue",
         "layout_snapshot",
         "status",
         "start_datetime",
@@ -37,6 +39,10 @@ class EventAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
             kwargs["queryset"] = Partner.objects.payable()
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        return fields + FIXED_ONCE_SEATED if obj and obj.has_seats else fields
+
     def has_delete_permission(self, request, obj=None):
         if obj is not None and Ticket.objects.filter(event_seat__event=obj).exists():
             return False
@@ -51,5 +57,5 @@ class TicketTierAdmin(admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         if obj is not None and obj.event_seats.exists():
-            return ("price",)
+            return ("event", "price")
         return ()

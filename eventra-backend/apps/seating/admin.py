@@ -1,12 +1,12 @@
 from django.contrib import admin
 
-from apps.common.admin import ReadOnlyRecordsMixin
+from apps.common.admin import NoAddMixin, ReadOnlyRecordsMixin
 
 from .models import EventSeat, SeatHold
 
 
 @admin.register(EventSeat)
-class EventSeatAdmin(admin.ModelAdmin):
+class EventSeatAdmin(NoAddMixin, admin.ModelAdmin):
     list_display = ("event", "section", "row_label", "seat_number", "status")
     list_filter = ("status",)
     search_fields = ("event__title", "section")

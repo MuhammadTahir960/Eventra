@@ -18,10 +18,12 @@ class SoftDeleteAdminMixin:
         return self.model.all_objects.all()
 
 
-class KeepRecordsMixin:
+class NoAddMixin:
     def has_add_permission(self, request, obj=None):
         return False
 
+
+class KeepRecordsMixin(NoAddMixin):
     def has_delete_permission(self, request, obj=None):
         return False
 
