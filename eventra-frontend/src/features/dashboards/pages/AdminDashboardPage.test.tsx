@@ -1,7 +1,8 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/api-client'
-import { page, renderPage } from '@/test/render-page'
+import { authStore } from '@/features/auth/auth-store'
+import { page, renderPage, signIn } from '@/test/render-page'
 import type { AdminDashboard } from '../api'
 import { AdminDashboardPage } from './AdminDashboardPage'
 
@@ -86,5 +87,16 @@ describe('AdminDashboardPage', () => {
         method: 'POST',
       }),
     )
+  })
+
+  it('gives a demo admin no links to Django admin', async () => {
+    signIn({ role: 'admin', is_demo: true })
+    serve({
+      ...QUIET,
+      attention: { ...QUIET.attention, payment_problems: 1 },
+    })
+    await screen.findByText('1 payment problem')
+    expect(screen.queryByRole('link', { name: /Django admin/ })).toBeNull()
+    authStore.clear()
   })
 })

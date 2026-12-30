@@ -172,6 +172,7 @@ class TestRenderTicketPdf:
         ticket = Ticket.objects.get()
         assert ticket.ticket_code in page
         assert "Harbour Hall" in page
+        assert "Demo ticket" in page
         assert f"12 Quay Street, {venue.city}" in page
         assert ticket.get_status_display() not in page
 

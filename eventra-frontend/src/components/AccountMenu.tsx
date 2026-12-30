@@ -5,6 +5,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import type { SessionUser } from '@/features/auth/auth-store'
 import { ROLE_HOME, WORKSPACE_LABEL } from '@/features/auth/role-routes'
 import { signOut } from '@/features/auth/session'
+import { StatusBadge } from './StatusBadge'
 import { UserAvatar } from './UserAvatar'
 
 export const menuPopupClass =
@@ -37,8 +38,13 @@ export function AccountMenu({ user }: { user: SessionUser }) {
             <div className="px-2.5 pt-1.5 pb-2">
               <p className="truncate text-sm font-medium">{user.full_name}</p>
               <p className="truncate text-caption text-muted-foreground">
-                {user.email}
+                @{user.username}
               </p>
+              {user.is_demo && (
+                <StatusBadge tone="info" className="mt-1.5">
+                  Demo account
+                </StatusBadge>
+              )}
             </div>
             <Menu.Separator className={menuSeparatorClass} />
             {/* Attendees have Events in their header; the workspace has none */}

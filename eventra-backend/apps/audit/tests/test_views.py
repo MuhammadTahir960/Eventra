@@ -52,9 +52,12 @@ class TestAdminAuditLogView:
             "Ayesha Khan",
             "Old one",
         )
+        assert rows[1]["actor_username"] == admin.username
 
     def test_filters_by_action_person_and_search(self, admin):
-        other = UserFactory(role=Roles.ADMIN, first_name="Omar", last_name="Siddiqui")
+        other = UserFactory(
+            role=Roles.ADMIN, first_name="Omar", last_name="Siddiqui", username="omar_s"
+        )
         record(
             actor=admin,
             action=AuditEntry.Action.APPROVED,
@@ -75,6 +78,7 @@ class TestAdminAuditLogView:
         assert titles(action="sent_back") == ["Night Market"]
         assert titles(actor=str(admin.id)) == ["Harbour Night"]
         assert titles(search="omar sidd") == ["Night Market"]
+        assert titles(search="@omar_s") == ["Night Market"]
         assert client.get(URL, {"action": "deleted"}).status_code == 400
 
     def test_query_count_does_not_grow_with_entries(

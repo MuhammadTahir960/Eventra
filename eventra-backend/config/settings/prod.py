@@ -109,6 +109,13 @@ if len(_payout_key) != 64 or not any(_payout_key):
         "PAYOUT_ACCOUNT_KEY must be 64 random bytes in URL-safe base64 in production."
     )
 
+if (DEMO_ENABLED or DEMO_NIGHTLY_RESET) and not (
+    DEMO_DATA_FILE and (BASE_DIR / DEMO_DATA_FILE).is_file()
+):
+    raise ImproperlyConfigured(
+        "DEMO_DATA_FILE must be the sample data file when the demo is on."
+    )
+
 INSTALLED_APPS = [*INSTALLED_APPS, "storages"]
 
 R2_ACCOUNT_ID = env("R2_ACCOUNT_ID", default="")

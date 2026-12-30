@@ -29,7 +29,7 @@ function answer(status: string, secondsLeft = 300) {
       return {
         id: BOOKING_ID,
         status,
-        total_amount: '245.00',
+        total_amount: '170.00',
         currency: 'aed',
         expires_in: status === 'pending' ? secondsLeft : null,
       }
@@ -84,13 +84,27 @@ describe('CheckoutPage', () => {
       '50.00',
     )
     expect(within(order).getAllByRole('listitem')).toHaveLength(4)
-    expect(within(order).getByText(/245\.00/)).toBeInTheDocument()
+    expect(within(order).getByText(/170\.00/)).toBeInTheDocument()
     const fold = within(order).getByRole('button', { name: /^5 tickets/ })
     expect(fold).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(fold)
     expect(fold).toHaveAttribute('aria-expanded', 'true')
     // Paying: the shell hides the header and footer
     expect(container.querySelector('[data-bare]')).not.toBeNull()
+  })
+
+  it('leaves out line prices when a price changed after the seats were picked', async () => {
+    saveCheckoutContext(BOOKING_ID, {
+      eventId: EVENT_ID,
+      eventTitle: 'Desert Lights Live',
+      seats: [seatItem('a1', { price: '99.00' })],
+    })
+    open('pending')
+    const order = await screen.findByRole('region', { name: 'Order summary' })
+
+    expect(within(order).getByRole('listitem')).toBeInTheDocument()
+    expect(within(order).queryByText(/99\.00/)).not.toBeInTheDocument()
+    expect(within(order).getByText(/170\.00/)).toBeInTheDocument()
   })
 
   it('offers new seats once the hold has ended', async () => {

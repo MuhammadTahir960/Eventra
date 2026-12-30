@@ -10,6 +10,7 @@ from apps.common.serializers import (
     ensure_unique,
     note_field,
 )
+from apps.common.validators import validate_no_web_address
 from apps.events.models import Event
 
 from .constants import COUNTRY_TIME_ZONES
@@ -44,6 +45,12 @@ class VenueSerializer(
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
         extra_kwargs = {"time_zone": {"required": False}}
+
+    def _without_web_address(self, value):
+        validate_no_web_address(value)
+        return value
+
+    validate_name = validate_city = validate_address = _without_web_address
 
     def _validate_place(self, attrs):
         country = current_value(self, attrs, "country")

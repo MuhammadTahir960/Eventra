@@ -1,5 +1,10 @@
 import { TextField } from '@/components/TextField'
-import type { FieldErrors, NameValues, PayoutValues } from '../account-fields'
+import type {
+  FieldErrors,
+  NameValues,
+  PayoutValues,
+  UsernameValues,
+} from '../account-fields'
 import { PROVIDER_LABEL, type PayoutMethod } from '../auth-store'
 
 interface FieldsProps<T> {
@@ -37,6 +42,33 @@ export function NameFields({
         maxLength={50}
       />
     </>
+  )
+}
+
+export function UsernameField({
+  idPrefix,
+  hint,
+  values,
+  errors,
+  onChange,
+  readOnly,
+}: FieldsProps<UsernameValues> & { hint?: string; readOnly?: boolean }) {
+  return (
+    <TextField
+      id={`${idPrefix}-username`}
+      label="Username"
+      hint={hint}
+      error={errors.username}
+      value={values.username}
+      onChange={(event) => onChange({ username: event.target.value })}
+      // Not "username": password managers must save the email, which signs you in
+      autoComplete="off"
+      autoCapitalize="none"
+      spellCheck={false}
+      maxLength={30}
+      readOnly={readOnly}
+      className={readOnly ? 'bg-muted' : undefined}
+    />
   )
 }
 

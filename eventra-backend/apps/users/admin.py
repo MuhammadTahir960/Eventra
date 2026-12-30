@@ -14,6 +14,7 @@ class CustomUserAdmin(UserAdmin):
     ordering = ("-created_at",)
     list_display = (
         "email",
+        "username",
         "first_name",
         "last_name",
         "role",
@@ -22,10 +23,10 @@ class CustomUserAdmin(UserAdmin):
         "created_at",
     )
     list_filter = ("role", "is_active", "is_staff", "is_email_verified")
-    search_fields = ("email", "first_name", "last_name")
+    search_fields = ("email", "username", "first_name", "last_name")
 
     fieldsets = (
-        (None, {"fields": ("email", "password")}),
+        (None, {"fields": ("email", "username", "password")}),
         ("Personal info", {"fields": ("first_name", "last_name", "gender", "role")}),
         (
             "Permissions",
@@ -33,6 +34,7 @@ class CustomUserAdmin(UserAdmin):
                 "fields": (
                     "is_active",
                     "is_email_verified",
+                    "is_demo",
                     "is_staff",
                     "is_superuser",
                     "groups",
@@ -49,6 +51,7 @@ class CustomUserAdmin(UserAdmin):
                 "classes": ("wide",),
                 "fields": (
                     "email",
+                    "username",
                     "password1",
                     "password2",
                     "first_name",
@@ -61,7 +64,7 @@ class CustomUserAdmin(UserAdmin):
             },
         ),
     )
-    readonly_fields = ("created_at", "last_updated", "last_login")
+    readonly_fields = ("is_demo", "created_at", "last_updated", "last_login")
 
     def save_model(self, request, obj, form, change):
         old_role = (

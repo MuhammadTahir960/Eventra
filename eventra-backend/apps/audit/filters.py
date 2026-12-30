@@ -1,7 +1,7 @@
 import django_filters
 from django.db.models import Q
 
-from apps.users.models import full_name_of
+from apps.users.models import person_matches
 
 from .models import AuditEntry
 
@@ -16,11 +16,8 @@ class AuditEntryFilterSet(django_filters.FilterSet):
         fields = ["action", "actor", "search"]
 
     def filter_search(self, queryset, name, value):
-        return queryset.annotate(
-            actor_full_name=full_name_of("actor"),
-            person_full_name=full_name_of("person"),
-        ).filter(
+        return queryset.filter(
             Q(target_label__icontains=value)
-            | Q(actor_full_name__icontains=value)
-            | Q(person_full_name__icontains=value)
+            | person_matches(value, "actor")
+            | person_matches(value, "person")
         )

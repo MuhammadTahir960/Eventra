@@ -1,7 +1,8 @@
 import { fireEvent, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/api-client'
-import { page, renderPage } from '@/test/render-page'
+import { authStore } from '@/features/auth/auth-store'
+import { page, renderPage, signIn } from '@/test/render-page'
 import { UsersPage } from './UsersPage'
 
 vi.mock('@/lib/api-client', async (importOriginal) => ({
@@ -11,7 +12,7 @@ vi.mock('@/lib/api-client', async (importOriginal) => ({
 
 const USER = {
   id: '88888888-8888-4888-8888-888888888888',
-  email: 'omar@example.com',
+  username: 'omar.o',
   first_name: 'Omar',
   last_name: 'Organizer',
   full_name: 'Omar Organizer',
@@ -53,6 +54,18 @@ describe('UsersPage', () => {
     )
     expect(
       screen.getByRole('link', { name: 'Their actions in the audit log →' }),
-    ).toHaveAttribute('href', '/admin/audit-log?q=Omar%20Organizer')
+    ).toHaveAttribute('href', '/admin/audit-log?q=%40omar.o')
+  })
+
+  it('gives a demo admin no link to Django admin', async () => {
+    signIn({ role: 'admin', is_demo: true })
+    serve()
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Omar Organizer/ }),
+    )
+
+    screen.getByRole('link', { name: 'Their actions in the audit log →' })
+    expect(screen.queryByRole('link', { name: /Django admin/ })).toBeNull()
+    authStore.clear()
   })
 })

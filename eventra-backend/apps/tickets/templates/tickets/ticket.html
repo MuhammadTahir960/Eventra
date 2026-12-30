@@ -16,6 +16,7 @@
       .picture { object-fit: cover; }
       .shade { background: linear-gradient(rgba(17, 17, 17, .55) 0%, rgba(17, 17, 17, .55) 55%, #111 100%); }
       .logo { position: absolute; top: 24px; left: 24px; height: 18px; }
+      .demo { position: absolute; top: 19px; right: 24px; padding: 5px 12px; border-radius: 99px; background: #e8693a; color: #111; font-size: 13px; font-weight: 600; }
       h1 { position: absolute; top: 62px; left: 24px; width: 342px; font-size: 24px; line-clamp: 5; }
       h1.short { font-size: 50px; line-clamp: 2; }
       h1.medium { font-size: 36px; line-clamp: 3; }
@@ -40,6 +41,7 @@
     {% if picture %}<img class="picture" src="{{ picture }}" alt="">{% endif %}
     <div class="shade"></div>
     <img class="logo" src="{{ logo }}" alt="Eventra">
+    <p class="demo">Demo ticket</p>
     <h1 class="{{ title_size }}">{{ event.title }}</h1>
     <div class="when">
       <p class="starts">{{ starts }}</p>

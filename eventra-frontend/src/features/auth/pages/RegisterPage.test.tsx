@@ -54,6 +54,7 @@ function fillIn() {
     fireEvent.change(screen.getByLabelText(label), { target: { value } })
   type('First name', 'Sana')
   type('Last name', 'Malik')
+  type('Username', 'sana.malik')
   type('Email', 'sana@example.com')
   type('Password', 'a-genuinely-strong-pass-1')
   type('Gender', 'female')
@@ -94,6 +95,7 @@ describe('RegisterPage payout details', () => {
     expect(sent).toHaveLength(1)
     expect(JSON.stringify(sent[0])).not.toContain('1111222233334444')
     expect(sent[0]).toMatchObject({
+      username: 'sana.malik',
       payout_account: {
         method: 'wallet',
         provider: 'JazzCash',
@@ -101,6 +103,22 @@ describe('RegisterPage payout details', () => {
         number_token: 'token-1',
       },
     })
+  })
+
+  it('says when the username is taken', async () => {
+    serve(
+      () =>
+        new ApiError(409, 'Taken', {
+          username: ['That username is taken. Try another.'],
+        }),
+    )
+    await screen.findByDisplayValue('1111 2222 3333 4444')
+    fillIn()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
+
+    await waitFor(() => expect(screen.getByLabelText('Username')).toBeInvalid())
+    expect(numberRequests()).toBe(1)
   })
 
   it('gets a fresh number when the server refuses the token', async () => {

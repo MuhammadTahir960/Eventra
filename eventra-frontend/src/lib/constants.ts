@@ -1,5 +1,9 @@
 export const HELP_EMAIL = 'help@eventra.life'
 
+// When every account and ticket is deleted (reset-demo in the backend's
+// CELERY_BEAT_SCHEDULE)
+export const RESET_TIME = '03:40 UTC'
+
 // The longest text a search sends
 export const MAX_TEXT_LENGTH = 100
 

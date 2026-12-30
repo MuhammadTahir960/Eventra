@@ -14,6 +14,7 @@ from .constants import (
     TEXT_ERROR,
     TEXT_JOINERS,
     TITLE_PUNCTUATION,
+    WEB_ADDRESS,
 )
 
 
@@ -95,3 +96,13 @@ def validate_display_name(value: str) -> None:
             "Use letters, numbers, spaces and basic punctuation only: "
             "& ' - : , . ! ? ( ) / + # %"
         )
+
+
+def validate_no_web_address(value: str) -> None:
+    plain = "".join(
+        char
+        for char in unicodedata.normalize("NFKD", value)
+        if char not in TEXT_JOINERS and unicodedata.category(char)[0] != "M"
+    )
+    if WEB_ADDRESS.search(plain):
+        raise ValidationError("Leave out web addresses, such as www.example.com.")

@@ -13,6 +13,7 @@ const ENTRY = {
   id: '66666666-6666-4666-8666-666666666666',
   created_at: '2026-11-29T10:00:00Z',
   actor_name: 'Ada Admin',
+  actor_username: 'ada',
   action: 'approved',
   action_label: 'Approved',
   target_type: 'event',
@@ -35,6 +36,7 @@ describe('AuditLogPage', () => {
   it('lists entries', async () => {
     serve()
     expect(await screen.findByText('The Glass Orchard')).toBeInTheDocument()
+    expect(screen.getByText('@ada')).toBeInTheDocument()
   })
 
   it('drops an action that is not on the list and caps the search', async () => {

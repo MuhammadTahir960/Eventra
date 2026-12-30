@@ -100,6 +100,7 @@ export interface AuditEntry {
   id: string
   created_at: string
   actor_name: string
+  actor_username: string
   action: string
   action_label: string
   target_type: 'event' | 'venue' | 'venue_request' | 'user'

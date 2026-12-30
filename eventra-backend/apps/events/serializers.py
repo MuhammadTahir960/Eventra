@@ -1,4 +1,3 @@
-import copy
 from datetime import UTC, timedelta
 from functools import cached_property
 from zoneinfo import ZoneInfo
@@ -326,10 +325,7 @@ class EventSerializer(
                 raise serializers.ValidationError(
                     {"layout": "This layout belongs to another venue."}
                 )
-            attrs["layout_snapshot"] = {
-                "name": layout.name,
-                "elements": copy.deepcopy(layout.layout["elements"]),
-            }
+            attrs["layout_snapshot"] = layout.snapshot()
 
     def _keep_start_buyers_know(self):
         if (

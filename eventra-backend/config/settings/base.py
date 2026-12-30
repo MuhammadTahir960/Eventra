@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     "apps.notifications",
     "apps.audit",
     "apps.dashboards",
+    "apps.demo",
     "apps.common",
     "rest_framework_simplejwt.token_blacklist",
 ]
@@ -207,6 +208,10 @@ CELERY_TASK_TIME_LIMIT = 6 * 60
 
 HEARTBEAT_URL = ""
 
+DEMO_ENABLED = env.bool("DEMO_ENABLED", default=False)
+DEMO_NIGHTLY_RESET = env.bool("DEMO_NIGHTLY_RESET", default=False)
+DEMO_DATA_FILE = env("DEMO_DATA_FILE", default="")
+
 CELERY_BEAT_SCHEDULE = {
     "heartbeat": {
         "task": "apps.common.tasks.heartbeat",
@@ -241,6 +246,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": crontab(hour=3, minute=30),
     },
 }
+if DEMO_NIGHTLY_RESET:
+    CELERY_BEAT_SCHEDULE["reset-demo"] = {
+        "task": "apps.demo.tasks.reset_demo",
+        "schedule": crontab(hour=3, minute=40),
+    }
 
 CACHES = {
     "default": {
@@ -289,6 +299,7 @@ REST_FRAMEWORK = {
         "auth-password-reset": "5/hour",
         "auth-ws-tickets": "20/min",
         "auth-delete-account": "5/hour",
+        "auth-demo-session": "10/day",
         "auth-change-password": "10/hour",
         "ticket-pdf": "30/min",
         "ticket-check-in": "120/min",

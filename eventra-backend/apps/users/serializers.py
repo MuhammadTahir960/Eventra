@@ -1,5 +1,7 @@
 from django.contrib.auth.password_validation import validate_password
+from django.db import transaction
 from rest_framework import serializers
+from rest_framework.validators import UniqueValidator
 from rest_framework_simplejwt.exceptions import AuthenticationFailed, TokenError
 from rest_framework_simplejwt.serializers import (
     TokenObtainPairSerializer,
@@ -8,19 +10,40 @@ from rest_framework_simplejwt.serializers import (
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.common.constants import Roles
-from apps.common.serializers import RejectUnknownFieldsMixin
+from apps.common.serializers import (
+    IntegrityErrorHandlingMixin,
+    RejectUnknownFieldsMixin,
+    StrictCharField,
+)
+from apps.notifications.emails import reaches_nobody
 from apps.payouts.serializers import NewPayoutAccountSerializer, PayoutAccountSerializer
 
+from .constants import USERNAME_MAX_LENGTH, USERNAME_TAKEN
 from .models import User
+from .validators import validate_username
 
 TOKEN_MAX_LENGTH = 1024
 
 
-class RegisterSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, max_length=128)
-    captcha_token = serializers.CharField(
+class UsernameField(StrictCharField):
+    def __init__(self, **kwargs):
+        super().__init__(max_length=USERNAME_MAX_LENGTH, **kwargs)
+        self.validators.insert(0, validate_username)
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(data).lower()
+
+
+def captcha_token_field():
+    return serializers.CharField(
         write_only=True, required=False, allow_blank=True, max_length=2048
     )
+
+
+class RegisterSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
+    username = UsernameField()
+    password = serializers.CharField(write_only=True, max_length=128)
+    captcha_token = captcha_token_field()
     gender = serializers.ChoiceField(
         choices=User.Gender.choices,
         required=True,
@@ -41,6 +64,7 @@ class RegisterSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
         fields = [
             "id",
             "email",
+            "username",
             "password",
             "first_name",
             "last_name",
@@ -53,11 +77,15 @@ class RegisterSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
         extra_kwargs = {"email": {"validators": []}}
 
     def validate_email(self, value):
-        return value.strip().lower()
+        email = value.strip().lower()
+        if reaches_nobody(email):
+            raise serializers.ValidationError("Enter a valid email address.")
+        return email
 
     def validate(self, attrs):
         temp_user = User(
             email=attrs.get("email"),
+            username=attrs.get("username"),
             first_name=attrs.get("first_name"),
             last_name=attrs.get("last_name"),
         )
@@ -111,12 +139,12 @@ class ActiveUserTokenObtainPairSerializer(
             )
 
         self.user = user
-        refresh = self.get_token(self.user)
-        return {
-            "refresh": str(refresh),
-            "access": str(refresh.access_token),
-            "role": user.role,
-        }
+        return {**token_pair(user), "role": user.role}
+
+
+def token_pair(user) -> dict[str, str]:
+    refresh = ActiveUserTokenObtainPairSerializer.get_token(user)
+    return {"access": str(refresh.access_token), "refresh": str(refresh)}
 
 
 class LogoutSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
@@ -177,7 +205,15 @@ _AVATAR_ASSET_KEYS = {
 }
 
 
-class UserSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
+class UserSerializer(
+    RejectUnknownFieldsMixin, IntegrityErrorHandlingMixin, serializers.ModelSerializer
+):
+    integrity_error_field = "username"
+    integrity_error_message = USERNAME_TAKEN
+
+    username = UsernameField(
+        validators=[UniqueValidator(User.objects.activated(), message=USERNAME_TAKEN)]
+    )
     avatar = serializers.SerializerMethodField()
     full_name = serializers.CharField(read_only=True)
     payout_account = PayoutAccountSerializer(required=False)
@@ -187,6 +223,7 @@ class UserSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
         fields = [
             "id",
             "email",
+            "username",
             "role",
             "first_name",
             "last_name",
@@ -195,15 +232,32 @@ class UserSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
             "avatar",
             "payout_account",
             "is_active",
+            "is_demo",
             "created_at",
         ]
-        read_only_fields = ["id", "email", "role", "is_active", "created_at"]
+        read_only_fields = [
+            "id",
+            "email",
+            "role",
+            "is_active",
+            "is_demo",
+            "created_at",
+        ]
         extra_kwargs = {"gender": {"allow_blank": False}}
+
+    def validate_username(self, value):
+        user = self.instance
+        if user is not None and user.is_demo and value != user.username:
+            raise serializers.ValidationError("A demo account's username is fixed.")
+        return value
 
     def get_avatar(self, obj) -> str | None:
         return _AVATAR_ASSET_KEYS.get(obj.gender)
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        if "username" in validated_data:
+            User.objects.free_username(validated_data["username"])
         changes = validated_data.pop("payout_account", None)
         if changes:
             account = getattr(instance, "payout_account", None)
@@ -215,6 +269,24 @@ class UserSerializer(RejectUnknownFieldsMixin, serializers.ModelSerializer):
                 setattr(account, field, value)
             account.save(update_fields=[*changes, "updated_at"])
         return super().update(instance, validated_data)
+
+
+class AdminUserSerializer(UserSerializer):
+    username = serializers.CharField(read_only=True)
+
+    class Meta(UserSerializer.Meta):
+        fields = [
+            "id",
+            "username",
+            "role",
+            "first_name",
+            "last_name",
+            "full_name",
+            "avatar",
+            "is_active",
+            "created_at",
+        ]
+        read_only_fields = fields
 
 
 class SafeTokenRefreshSerializer(RejectUnknownFieldsMixin, TokenRefreshSerializer):

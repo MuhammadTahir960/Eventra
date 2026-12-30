@@ -62,6 +62,7 @@ def test_a_full_layout_passes_and_counts_every_place():
         _main(x=True),
         _main(x=10**9),
         _main(name="<img src=x>"),
+        _main(name="Confirm at evil-site.com"),
         _main(id="has space"),
         _main(rows=[["A", 0]]),
         _main(rows=[["A", 501]]),

@@ -13,6 +13,7 @@ vi.mock('@/lib/api-client', async (importOriginal) => ({
 const user: SessionUser = {
   id: 'u1',
   email: 'olivia@example.com',
+  username: 'olivia',
   role: 'attendee',
   first_name: 'Olivia',
   last_name: 'Bennett',
@@ -20,6 +21,7 @@ const user: SessionUser = {
   gender: 'female',
   avatar: 'avatar-female',
   created_at: '2026-06-15T12:00:00Z',
+  is_demo: false,
 }
 
 describe('ProfilePage', () => {
@@ -44,10 +46,38 @@ describe('ProfilePage', () => {
     await waitFor(() =>
       expect(apiFetch).toHaveBeenCalledWith('/auth/me/', {
         method: 'PATCH',
-        body: { first_name: 'Liv', last_name: 'Bennett', gender: 'other' },
+        body: {
+          first_name: 'Liv',
+          last_name: 'Bennett',
+          username: 'olivia',
+          gender: 'other',
+        },
       }),
     )
     expect(await screen.findByText('Profile saved.')).toBeInTheDocument()
+  })
+
+  it('says when a username is taken, and shows the saved one', async () => {
+    authStore.setUser(user)
+    vi.mocked(apiFetch)
+      .mockRejectedValueOnce(
+        new ApiError(400, 'Invalid', { username: ['That username is taken.'] }),
+      )
+      .mockResolvedValueOnce({ ...user, username: 'liv_b' })
+    renderPage(<ProfilePage />)
+    const field = screen.getByLabelText('Username')
+    const save = screen.getByRole('button', { name: 'Save changes' })
+    fireEvent.change(field, { target: { value: 'Liv_B' } })
+
+    fireEvent.click(save)
+    expect(
+      await screen.findByText('That username is taken.'),
+    ).toBeInTheDocument()
+
+    fireEvent.click(save)
+    expect(await screen.findByText('Profile saved.')).toBeInTheDocument()
+    expect(field).toHaveValue('liv_b')
+    expect(save).toBeDisabled()
   })
 
   it('changes the password in place and carries on with the new tokens', async () => {
@@ -82,5 +112,14 @@ describe('ProfilePage', () => {
       body: { current_password: 'old-pass', new_password: 'orchard-lane-42' },
     })
     expect(authStore.getState().refreshToken).toBe('new-refresh')
+  })
+
+  it('shows a demo account what it can’t change', () => {
+    authStore.setUser({ ...user, is_demo: true })
+    renderPage(<ProfilePage />)
+    expect(screen.getByText(/This is a demo account/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Username')).toHaveAttribute('readonly')
+    expect(screen.queryByText('Delete account')).toBeNull()
+    expect(screen.queryByText(/password$/i)).toBeNull()
   })
 })

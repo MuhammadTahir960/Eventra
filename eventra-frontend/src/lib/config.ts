@@ -13,7 +13,12 @@ export const WS_BASE_URL: string = API_BASE_URL.replace(/^http/, 'ws')
 export const TURNSTILE_SITE_KEY: string =
   import.meta.env.VITE_TURNSTILE_SITE_KEY || '1x00000000000000000000AA'
 
-// Where browser crashes are reported (Better Stack, through Sentry's package).
+// The one-click demo: its buttons on the sign-in page and the notice on the
+// sign-up page. The backend has its own setting, which decides
+export const DEMO_ENABLED: boolean =
+  String(import.meta.env.VITE_DEMO_ENABLED).toLowerCase() === 'true'
+
+// Where browser crashes are reported (Sentry).
 // Unset, or on the dev server, nothing is reported and the package is never
 // downloaded.
 export const SENTRY_DSN: string | undefined = import.meta.env.PROD

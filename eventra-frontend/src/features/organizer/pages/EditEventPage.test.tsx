@@ -141,6 +141,36 @@ describe('EditEventPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('keeps a date changed elsewhere, and sends only what was typed', async () => {
+    const { client } = serve()
+    fireEvent.change(await screen.findByLabelText('Title'), {
+      target: { value: 'New title' },
+    })
+    // Postponed in another tab, then read again here
+    act(() =>
+      client.setQueryData(['events', 'detail', EVENT.id], {
+        ...EVENT,
+        start_datetime: '2027-01-08T13:00:00Z',
+        end_datetime: '2027-01-08T15:00:00Z',
+      }),
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText('Starts')).toHaveValue('2027-01-08T13:00'),
+    )
+    expect(screen.getByLabelText('Title')).toHaveValue('New title')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes' }))
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Save and send for review' }),
+    )
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(`/events/${EVENT.id}/`, {
+        method: 'PATCH',
+        body: { title: 'New title' },
+      }),
+    )
+  })
+
   it('asks before unsaved changes are lost', async () => {
     const { router } = serve()
     fireEvent.change(await screen.findByLabelText('Title'), {

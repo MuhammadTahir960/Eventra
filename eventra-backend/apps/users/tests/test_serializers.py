@@ -28,6 +28,7 @@ def _register_payload(**overrides):
     payload = {
         "email": "newuser@example.com",
         "password": "a-genuinely-strong-pass-1",
+        "username": "new.user",
         "first_name": "New",
         "last_name": "User",
         "gender": "other",

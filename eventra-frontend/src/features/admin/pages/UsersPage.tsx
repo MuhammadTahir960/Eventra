@@ -19,7 +19,7 @@ import { API_BASE_URL } from '@/lib/config'
 import { formatDateTime } from '@/lib/format'
 import { SELECTED_ROW, useSelection } from '@/lib/use-selection'
 import type { AdminUser } from '../api'
-import { ROLE_LABEL } from '@/features/auth/auth-store'
+import { ROLE_LABEL, useAuth } from '@/features/auth/auth-store'
 
 function ActiveBadge({ user }: { user: AdminUser }) {
   return (
@@ -30,6 +30,7 @@ function ActiveBadge({ user }: { user: AdminUser }) {
 }
 
 function UserPanel({ user }: { user: AdminUser }) {
+  const viewer = useAuth().user
   return (
     <>
       <div className="flex items-center gap-3.5">
@@ -38,7 +39,7 @@ function UserPanel({ user }: { user: AdminUser }) {
           <h2 className="font-display text-2xl leading-tight">
             {user.full_name}
           </h2>
-          <p className="truncate text-muted-foreground">{user.email}</p>
+          <p className="truncate text-muted-foreground">@{user.username}</p>
         </div>
       </div>
       <div className="flex gap-2">
@@ -50,14 +51,17 @@ function UserPanel({ user }: { user: AdminUser }) {
         Roles can only be changed in Django admin, so a role change is always
         deliberate and logged.
       </p>
-      <a
-        href={`${API_BASE_URL}/django-admin/users/user/${user.id}/change/`}
-        className="link"
-      >
-        Open in Django admin →
-      </a>
+      {/* A demo admin can't sign in there */}
+      {!viewer?.is_demo && (
+        <a
+          href={`${API_BASE_URL}/django-admin/users/user/${user.id}/change/`}
+          className="link"
+        >
+          Open in Django admin →
+        </a>
+      )}
       <Link
-        to={`/admin/audit-log?q=${encodeURIComponent(user.full_name || user.email)}`}
+        to={`/admin/audit-log?q=${encodeURIComponent(`@${user.username}`)}`}
         className="link"
       >
         Their actions in the audit log →
@@ -100,8 +104,8 @@ export function UsersPage() {
     <div className="flex flex-col gap-3 sm:flex-row lg:flex-col xl:flex-row">
       <SearchForm
         id="user-search"
-        label="Search by email"
-        placeholder="Search by email…"
+        label="Search by name or username"
+        placeholder="Search by name or username…"
         value={filters.search}
         onSearch={(search) => setFilters({ ...filters, search, page: 1 })}
       />
@@ -153,7 +157,7 @@ export function UsersPage() {
             outline="rows"
             title="No users"
             turn="match."
-            body="Try another email or role."
+            body="Try another name, username or role."
           />
         </>
       ) : (
@@ -199,7 +203,7 @@ export function UsersPage() {
                               {user.full_name}
                             </button>
                             <span className="block truncate text-caption text-muted-foreground">
-                              {user.email}
+                              @{user.username}
                             </span>
                           </span>
                         </span>

@@ -20,12 +20,6 @@ MONEY_RECORDS = [
 ]
 
 
-@pytest.fixture
-def superuser_client(client):
-    client.force_login(UserFactory(role="admin", is_staff=True, is_superuser=True))
-    return client
-
-
 @pytest.mark.parametrize("path,factory,read_only", MONEY_RECORDS)
 def test_superuser_cannot_add_or_delete_money_records(
     superuser_client, path, factory, read_only
@@ -43,6 +37,11 @@ def test_superuser_cannot_add_or_delete_money_records(
     page = superuser_client.get(f"{base}{record.pk}/change/")
     assert page.status_code == 200
     assert ('name="_save"' in page.content.decode()) is not read_only
+
+
+@pytest.mark.parametrize("path", ["events/event", "seating/eventseat"])
+def test_records_only_the_app_can_make_have_no_add_page(superuser_client, path):
+    assert superuser_client.get(f"/django-admin/{path}/add/").status_code == 403
 
 
 @pytest.mark.parametrize("path,factory", [r[:2] for r in MONEY_RECORDS if r[2]])

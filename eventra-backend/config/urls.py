@@ -18,6 +18,7 @@ urlpatterns = [
     path("", include("apps.payouts.urls")),
     path("", include("apps.dashboards.urls")),
     path("", include("apps.audit.urls")),
+    path("", include("apps.demo.urls")),
 ]
 
 if settings.DEBUG:

@@ -10,9 +10,10 @@ from apps.payouts.services import AccountNumberTakenError, InvalidAccountNumberE
 from apps.tickets.models import Ticket
 from apps.tickets.services import forget_ticket_pdfs
 
-from .models import User
+from .models import User, person_matches
 from .serializers import (
     ActiveUserTokenObtainPairSerializer,
+    AdminUserSerializer,
     ChangePasswordSerializer,
     DeleteAccountSerializer,
     EmailVerificationSerializer,
@@ -22,16 +23,18 @@ from .serializers import (
     RegisterSerializer,
     SafeTokenRefreshSerializer,
     UserSerializer,
+    token_pair,
 )
 from .services import (
     IncorrectPasswordError,
+    UsernameTakenError,
     change_password,
     delete_account,
+    ensure_human,
     issue_ws_ticket,
     register_user,
     request_password_reset,
     reset_password,
-    verify_turnstile,
     verify_user_email,
 )
 
@@ -44,13 +47,11 @@ class RegisterView(generics.CreateAPIView):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        if not verify_turnstile(serializer.validated_data.get("captcha_token")):
-            return Response(
-                {"captcha_token": ["Please confirm you're human, then try again."]},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        ensure_human(serializer.validated_data.get("captcha_token"))
         try:
             register_user(serializer)
+        except UsernameTakenError as exc:
+            return Response({"username": [str(exc)]}, status=status.HTTP_409_CONFLICT)
         except (InvalidAccountNumberError, AccountNumberTakenError) as exc:
             return Response(
                 {"payout_account": {"number_token": [str(exc)]}},
@@ -157,8 +158,7 @@ class PasswordView(generics.GenericAPIView):
             change_password(request.user, **serializer.validated_data)
         except IncorrectPasswordError:
             return _wrong_password("current_password")
-        refresh = ActiveUserTokenObtainPairSerializer.get_token(request.user)
-        return Response({"access": str(refresh.access_token), "refresh": str(refresh)})
+        return Response(token_pair(request.user))
 
 
 class PasswordResetRequestView(generics.GenericAPIView):
@@ -218,21 +218,24 @@ class WsTicketView(generics.GenericAPIView):
 
 
 class AdminUserFilterSet(django_filters.FilterSet):
-    search = django_filters.CharFilter(
-        field_name="email", lookup_expr="icontains", max_length=100
-    )
+    search = django_filters.CharFilter(method="filter_search", max_length=100)
     role = django_filters.ChoiceFilter(choices=Roles.choices)
 
     class Meta:
         model = User
         fields = ["search", "role"]
 
+    def filter_search(self, queryset, name, value):
+        return queryset.filter(person_matches(value))
+
 
 class AdminUserListView(generics.ListAPIView):
-    serializer_class = UserSerializer
+    serializer_class = AdminUserSerializer
     permission_classes = [permissions.IsAuthenticated, IsAdmin]
     filterset_class = AdminUserFilterSet
-    queryset = User.objects.select_related("payout_account").order_by("-created_at")
+    queryset = User.objects.exclude(
+        is_active=False, is_email_verified=False, deleted_at=None
+    ).order_by("-created_at")
 
 
 class SafeTokenRefreshView(TokenRefreshView):

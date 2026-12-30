@@ -8,12 +8,15 @@ import { Button } from '@/components/ui/button'
 import { ButtonLink } from '@/components/ui/button-link'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ApiError, errorMessage, firstFieldErrors } from '@/lib/api-client'
+import { DEMO_ENABLED } from '@/lib/config'
+import { RESET_TIME } from '@/lib/constants'
 import { authApi, type IssuedAccountNumber, type RegisterPayload } from '../api'
 import {
   isLongEnough,
   nameErrors,
   payoutErrors,
   TOO_SHORT,
+  usernameErrors,
   type PayoutValues,
 } from '../account-fields'
 import {
@@ -22,7 +25,11 @@ import {
   useAuth,
   type PayoutMethod,
 } from '../auth-store'
-import { NameFields, PayoutFields } from '../components/AccountFields'
+import {
+  NameFields,
+  PayoutFields,
+  UsernameField,
+} from '../components/AccountFields'
 import { AuthLayout } from '../components/AuthLayout'
 import { PasswordField } from '../components/PasswordField'
 import { Turnstile } from '../components/Turnstile'
@@ -33,6 +40,7 @@ type FieldName =
   | 'role'
   | 'first_name'
   | 'last_name'
+  | 'username'
   | 'email'
   | 'password'
   | 'gender'
@@ -52,6 +60,7 @@ const FIELD_ID: Record<FieldName, string> = {
   role: 'reg-role-attendee',
   first_name: 'reg-first-name',
   last_name: 'reg-last-name',
+  username: 'reg-username',
   email: 'reg-email',
   password: 'reg-password',
   gender: 'reg-gender',
@@ -78,6 +87,7 @@ function validate(
 ): Errors {
   const errors: Errors = {
     ...nameErrors(values),
+    ...usernameErrors(values),
     ...(values.role === 'organizer' ? payoutErrors(payout) : {}),
   }
   if (!values.email?.includes('@'))
@@ -318,6 +328,16 @@ export function RegisterPage() {
           />
         </div>
 
+        <UsernameField
+          idPrefix="reg"
+          hint="3 to 30 characters: small letters, numbers, dots and underscores."
+          values={{ username: values.username ?? '' }}
+          errors={errors}
+          onChange={(change) =>
+            setValues((current) => ({ ...current, ...change }))
+          }
+        />
+
         <TextField
           id={FIELD_ID.email}
           label="Email"
@@ -421,6 +441,18 @@ export function RegisterPage() {
               className="bg-muted font-mono tabular-nums"
             />
           </fieldset>
+        )}
+
+        {DEMO_ENABLED && (
+          <Notice tone="warning">
+            <strong className="block font-semibold">
+              This account lasts until tonight.
+            </strong>
+            Accounts and tickets are deleted every night at {RESET_TIME}. Anyone
+            can try the admin demo, so other visitors may see your name,
+            username and payout name, and change or cancel events. Your email
+            stays hidden.
+          </Notice>
         )}
 
         <Turnstile onToken={setCaptchaToken} resetKey={captchaKey} />

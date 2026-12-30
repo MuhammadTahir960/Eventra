@@ -43,32 +43,39 @@ function loadScript(): Promise<void> {
 // bumps `resetKey` after every submit to get a fresh one.
 export function Turnstile({
   onToken,
+  onError,
   resetKey,
 }: {
   onToken: (token: string | null) => void
+  onError?: () => void
   resetKey: number
 }) {
   const box = useRef<HTMLDivElement>(null)
-  const latest = useRef(onToken)
+  const latest = useRef({ onToken, onError })
   useEffect(() => {
-    latest.current = onToken
+    latest.current = { onToken, onError }
   })
 
   useEffect(() => {
     let widgetId: string | undefined
     let cancelled = false
-    latest.current(null)
+    function fail() {
+      if (cancelled) return
+      latest.current.onToken(null)
+      latest.current.onError?.()
+    }
+    latest.current.onToken(null)
     loadScript()
       .then(() => {
         if (cancelled || !box.current || !window.turnstile) return
         widgetId = window.turnstile.render(box.current, {
           sitekey: TURNSTILE_SITE_KEY,
-          callback: (token) => latest.current(token),
-          'expired-callback': () => latest.current(null),
-          'error-callback': () => latest.current(null),
+          callback: (token) => latest.current.onToken(token),
+          'expired-callback': () => latest.current.onToken(null),
+          'error-callback': fail,
         })
       })
-      .catch(() => latest.current(null))
+      .catch(fail)
     return () => {
       cancelled = true
       if (widgetId) window.turnstile?.remove(widgetId)

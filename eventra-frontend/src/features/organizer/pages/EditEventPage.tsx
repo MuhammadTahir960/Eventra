@@ -96,7 +96,10 @@ function EditForm({ event }: { event: EventItem }) {
   const countries = useCountries()
   const update = useUpdateEvent(event.id)
   const isAdmin = useAuth().user?.role === 'admin'
-  const [values, setValues] = useState(() => initialValues(event))
+  // Only what was typed is kept, so a field left alone follows the event when
+  // it changes elsewhere
+  const [edits, setEdits] = useState<Partial<EventDetails>>({})
+  const values = { ...initialValues(event), ...edits }
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState<{
     tone: 'success' | 'error'
@@ -169,7 +172,7 @@ function EditForm({ event }: { event: EventItem }) {
       const saved = Object.keys(patch).length
         ? await update.mutateAsync(patch)
         : await apiFetch<EventItem>(`/events/${event.id}/`)
-      setValues(initialValues(saved))
+      setEdits({})
       setPrices({})
       setStep(0)
       setNotice({
@@ -291,7 +294,7 @@ function EditForm({ event }: { event: EventItem }) {
     values,
     errors,
     onChange: (change: Partial<EventDetails>) =>
-      setValues((current) => ({ ...current, ...change })),
+      setEdits((current) => ({ ...current, ...change })),
   }
 
   return (

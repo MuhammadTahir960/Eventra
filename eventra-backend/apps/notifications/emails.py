@@ -6,9 +6,15 @@ from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 
-from .constants import EMAIL_REVIEW_LINE, EMAIL_TAGLINE
+from apps.common.constants import DEMO_EMAIL_DOMAIN
+
+from .constants import EMAIL_DEMO_LINE, EMAIL_REVIEW_LINE, EMAIL_TAGLINE
 
 LOGO_PNG = (Path(__file__).parent / "assets" / "eventra-logo-on-ink.png").read_bytes()
+
+
+def reaches_nobody(address: str) -> bool:
+    return address.endswith(DEMO_EMAIL_DOMAIN)
 
 
 def greeting_name(user) -> str:
@@ -35,6 +41,7 @@ def build_email(
     context = {
         "logo_cid": logo_cid[1:-1],
         "subject": subject,
+        "demo_line": EMAIL_DEMO_LINE,
         "headline": headline,
         "turn": turn,
         "pill": pill,
@@ -53,7 +60,7 @@ def build_email(
         subject=subject,
         body=_plain_text(context),
         from_email=settings.DEFAULT_FROM_EMAIL,
-        to=[to],
+        to=[] if reaches_nobody(to) else [to],
         reply_to=[settings.EMAIL_REPLY_TO] if settings.EMAIL_REPLY_TO else None,
     )
     email.attach_alternative(
@@ -68,7 +75,11 @@ def build_email(
 
 
 def _plain_text(c: dict) -> str:
-    blocks = [" ".join(filter(None, [c["headline"], c["turn"]])), *c["paragraphs"]]
+    blocks = [
+        c["demo_line"],
+        " ".join(filter(None, [c["headline"], c["turn"]])),
+        *c["paragraphs"],
+    ]
     if c["ticket"]:
         t = c["ticket"]
         blocks.append(

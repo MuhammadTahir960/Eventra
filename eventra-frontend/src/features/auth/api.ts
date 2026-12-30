@@ -1,7 +1,8 @@
 import { apiFetch } from '@/lib/api-client'
 import type { PayoutAccount, Role, SessionUser } from './auth-store'
 
-// POST /auth/login/ returns tokens and role only, never the profile
+// POST /auth/login/ and /auth/demo-sessions/ return tokens and role only,
+// never the profile
 export interface LoginResponse {
   access: string
   refresh: string
@@ -16,6 +17,7 @@ export interface RefreshResponse {
 
 export interface RegisterPayload {
   email: string
+  username: string
   password: string
   first_name: string
   last_name: string
@@ -44,6 +46,13 @@ export const authApi = {
     apiFetch<LoginResponse>('/auth/login/', {
       method: 'POST',
       body: { email, password },
+      auth: false,
+    }),
+
+  startDemo: (role: Role, captchaToken: string) =>
+    apiFetch<LoginResponse>('/auth/demo-sessions/', {
+      method: 'POST',
+      body: { role, captcha_token: captchaToken },
       auth: false,
     }),
 

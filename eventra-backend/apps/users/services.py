@@ -7,9 +7,11 @@ import requests
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.tokens import default_token_generator
+from django.core.cache import cache
 from django.db import IntegrityError, models, transaction
 from django.template.defaultfilters import pluralize
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
     OutstandingToken,
@@ -31,16 +33,20 @@ from apps.notifications.emails import build_email, greeting_name
 from apps.payments.constants import UNFINISHED_REFUND_STATUSES
 from apps.payments.models import Refund
 from apps.payments.services import unfinished_refunds
+from apps.payouts import account_numbers
 from apps.payouts.models import OrganizerPayout, PayoutAccount
 from apps.payouts.services import (
+    AccountNumberTakenError,
     awaiting_payout,
     create_payout_account,
+    encrypted_number,
     ensure_account_number_free,
 )
 from apps.seating.models import SeatHold
 from apps.tickets.models import Ticket
 from apps.tickets.services import forget_ticket_pdfs
 
+from .constants import DELETED_USERNAME_PREFIX, USERNAME_TAKEN
 from .models import CanonicalEmail, User
 from .tokens import (
     TOKEN_MAX_AGE_SECONDS,
@@ -84,12 +90,21 @@ def send_verification_email(user: User) -> None:
 
 
 def _delete_never_activated(user: User) -> None:
-    unused = User.objects.select_for_update().filter(
-        pk=user.pk, is_active=False, is_email_verified=False
-    )
-    for stale in unused:
+    for stale in User.objects.never_activated().select_for_update().filter(pk=user.pk):
         PayoutAccount.objects.filter(organizer=stale).delete()
         stale.delete()
+
+
+class UsernameTakenError(Exception):
+    def __init__(self):
+        super().__init__(USERNAME_TAKEN)
+
+
+def _use_number_once(number_token) -> None:
+    ensure_account_number_free(number_token)
+    key = f"sign-up-number:{encrypted_number(number_token).hex()}"
+    if not cache.add(key, True, account_numbers.MAX_AGE_SECONDS):
+        raise AccountNumberTakenError()
 
 
 def register_user(serializer) -> User | None:
@@ -99,28 +114,36 @@ def register_user(serializer) -> User | None:
     from .tasks import send_account_exists_email_task, send_verification_email_task
 
     payout_account = serializer.validated_data.pop("payout_account", None)
+    username = serializer.validated_data["username"]
+    if User.objects.activated().filter(username=username).exists():
+        raise UsernameTakenError()
     if payout_account:
-        ensure_account_number_free(payout_account["number_token"])
-    existing = account_for_mailbox(serializer.validated_data["email"])
-    if existing is None or not (existing.is_active or existing.is_email_verified):
+        _use_number_once(payout_account["number_token"])
+
+    for _ in range(2):
+        existing = account_for_mailbox(serializer.validated_data["email"])
+        if existing and (existing.is_active or existing.is_email_verified):
+            make_password(serializer.validated_data["password"])
+            break
         try:
             with transaction.atomic():
                 if existing:
                     _delete_never_activated(existing)
+                User.objects.free_username(username)
                 user = serializer.save()
                 if payout_account:
                     create_payout_account(organizer=user, **payout_account)
                 transaction.on_commit(
-                    lambda: send_verification_email_task.delay(str(user.id)),
+                    lambda user_id=str(user.id): send_verification_email_task.delay(
+                        user_id
+                    ),
                     robust=True,
                 )
             return user
         except IntegrityError:
-            # A racing sign-up or activation took the mailbox since the check
-            existing = account_for_mailbox(serializer.validated_data["email"])
-    else:
-        # The same slow hash a new account costs, so the response time doesn't tell
-        make_password(serializer.validated_data["password"])
+            continue
+    if existing is None:
+        raise UsernameTakenError()
 
     # Someone who never verified is likely retrying: give them a fresh link
     task = (
@@ -354,6 +377,7 @@ def delete_account(user: User, password: str) -> None:
 
         original_email, first_name = user.email, user.first_name
         user.email = f"deleted-{user.id}@deleted.eventra.invalid"
+        user.username = f"{DELETED_USERNAME_PREFIX}{user.id.hex[:22]}"
         user.first_name, user.last_name, user.gender = "Deleted", "user", ""
         PayoutAccount.objects.filter(organizer=user).update(
             holder_name="Deleted user", updated_at=timezone.now()
@@ -429,6 +453,13 @@ def account_for_mailbox(email: str) -> User | None:
 
 
 _TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
+
+def ensure_human(token) -> None:
+    if not verify_turnstile(token):
+        raise ValidationError(
+            {"captcha_token": ["Please confirm you're human, then try again."]}
+        )
 
 
 def verify_turnstile(token) -> bool:

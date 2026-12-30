@@ -26,6 +26,7 @@ class UserFactory(DjangoModelFactory):
         skip_postgeneration_save = True
 
     email = factory.Sequence(lambda n: f"user{n}@example.com")
+    username = factory.Sequence(lambda n: f"user{n:03}")
     first_name = factory.Faker("first_name")
     last_name = factory.Faker("last_name")
     role = Roles.ATTENDEE

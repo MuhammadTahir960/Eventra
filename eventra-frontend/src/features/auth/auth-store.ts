@@ -20,6 +20,7 @@ export const GENDER_LABEL = {
 export interface SessionUser {
   id: string
   email: string
+  username: string
   role: Role
   first_name: string
   last_name: string
@@ -29,6 +30,8 @@ export interface SessionUser {
   // Static asset key derived from gender; null when gender was never set
   avatar: string | null
   created_at: string
+  // Made by a demo button on the sign-in page
+  is_demo: boolean
   // Organizers only; the number is always masked ("•••• 4821")
   payout_account?: PayoutAccount | null
 }
