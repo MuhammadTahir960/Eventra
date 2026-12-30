@@ -4,7 +4,9 @@ import { TextField } from '@/components/TextField'
 import { Notice } from '@/components/Notice'
 import { Button } from '@/components/ui/button'
 import { ApiError, errorMessage } from '@/lib/api-client'
+import { DEMO_ENABLED } from '@/lib/config'
 import { AuthLayout } from '../components/AuthLayout'
+import { DemoTiles } from '../components/DemoTiles'
 import { PasswordField } from '../components/PasswordField'
 import { useAuth } from '../auth-store'
 import { safeRedirect } from '../redirect'
@@ -121,6 +123,7 @@ export function LoginPage() {
           {pending ? 'Signing in…' : 'Sign in'}
         </Button>
       </form>
+      {DEMO_ENABLED && <DemoTiles />}
     </AuthLayout>
   )
 }

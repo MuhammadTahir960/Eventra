@@ -7,6 +7,17 @@ describe('Turnstile', () => {
     delete window.turnstile
   })
 
+  it('says when the script is blocked', async () => {
+    const onError = vi.fn()
+    render(<Turnstile onToken={vi.fn()} onError={onError} resetKey={0} />)
+    const script = document.head.querySelector<HTMLScriptElement>(
+      'script[src*="challenges.cloudflare.com"]',
+    )
+    await act(async () => script?.onerror?.(new Event('error')))
+    expect(onError).toHaveBeenCalledTimes(1)
+    script?.remove()
+  })
+
   it('renders a fresh check per resetKey and passes tokens up', async () => {
     let callback: ((token: string) => void) | undefined
     const turnstile = {

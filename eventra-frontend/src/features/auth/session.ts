@@ -1,5 +1,5 @@
 import { ApiError, configureApiAuth } from '@/lib/api-client'
-import { authApi } from './api'
+import { authApi, type LoginResponse } from './api'
 import { authStore, type Role } from './auth-store'
 
 // One refresh at a time: if several requests hit an expired token together
@@ -83,9 +83,18 @@ export function retryRestore(): Promise<void> {
   return restoreSession()
 }
 
-// Login gives tokens + role; the profile needs a second call
-export async function signIn(email: string, password: string): Promise<Role> {
-  const { access, refresh, role } = await authApi.login(email, password)
+export const signIn = async (email: string, password: string) =>
+  startSession(await authApi.login(email, password))
+
+export const startDemo = async (role: Role, captchaToken: string) =>
+  startSession(await authApi.startDemo(role, captchaToken))
+
+// Signing in gives tokens + role; the profile needs a second call
+async function startSession({
+  access,
+  refresh,
+  role,
+}: LoginResponse): Promise<Role> {
   authStore.setTokens(access, refresh)
   try {
     const user = await authApi.me()
