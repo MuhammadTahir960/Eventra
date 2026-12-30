@@ -4,6 +4,7 @@ import { failedToLoad } from '@/lib/failed-to-load'
 import { LoadError } from '@/components/LoadError'
 import { ButtonLink } from '@/components/ui/button-link'
 import { RetryRefundsButton } from '@/features/admin/components/RetryRefundsButton'
+import { useAuth } from '@/features/auth/auth-store'
 import { EVENT_STATUS } from '@/features/events/status'
 import { API_BASE_URL } from '@/lib/config'
 import { formatDateTime, formatDay, formatMoney, plural } from '@/lib/format'
@@ -23,7 +24,11 @@ import { UpcomingList } from '../components/UpcomingList'
 import { DashboardLayout } from '../components/DashboardLayout'
 import { readyPayoutsItem } from '../ready-payouts'
 
-function attentionItems({ attention }: AdminDashboard): AttentionItem[] {
+// A demo admin can't sign in to Django admin, so those links are left out
+function attentionItems(
+  { attention }: AdminDashboard,
+  djangoAdmin: boolean,
+): AttentionItem[] {
   const items: AttentionItem[] = []
   if (attention.in_review > 0) {
     const urgent = attention.review_urgent
@@ -72,15 +77,20 @@ function attentionItems({ attention }: AdminDashboard): AttentionItem[] {
           <span className="tabular">
             {formatMoney(group.amount, group.currency)}
           </span>{' '}
-          is still owed to buyers. If their card refuses it, pay them another
-          way, then{' '}
-          <a
-            href={`${API_BASE_URL}/django-admin/payments/refund/?status__exact=failed`}
-            className="link"
-          >
-            mark it as paid
-          </a>
-          .
+          is still owed to buyers.
+          {djangoAdmin && (
+            <>
+              {' '}
+              If their card refuses it, pay them another way, then{' '}
+              <a
+                href={`${API_BASE_URL}/django-admin/payments/refund/?status__exact=failed`}
+                className="link"
+              >
+                mark it as paid
+              </a>
+              .
+            </>
+          )}
         </>
       ),
       action: (
@@ -106,7 +116,7 @@ function attentionItems({ attention }: AdminDashboard): AttentionItem[] {
           sudden rise points to a bug or abuse.
         </>
       ),
-      action: (
+      action: djangoAdmin && (
         <a
           href={`${API_BASE_URL}/django-admin/payments/refund/?reason__exact=unavailable`}
           className="link-block"
@@ -159,6 +169,7 @@ function Counts({
 
 export function AdminDashboardPage() {
   usePageTitle('Dashboard')
+  const { user } = useAuth()
   const dashboard = useAdminDashboard()
   useCompletedEvents('admin', FIRST_COMPLETED)
 
@@ -175,7 +186,7 @@ export function AdminDashboardPage() {
   }
 
   const data = dashboard.data
-  const items = attentionItems(data)
+  const items = attentionItems(data, !user?.is_demo)
   const statuses = Object.entries(EVENT_STATUS).map(
     ([status, { label }]) =>
       [

@@ -87,6 +87,9 @@ export function AuditList({
             </td>
             <td className={`font-semibold whitespace-nowrap ${PHONE_INLINE}`}>
               {entry.actor_name}
+              <span className="block text-caption font-normal text-muted-foreground max-sm:inline max-sm:pl-1.5">
+                @{entry.actor_username}
+              </span>
             </td>
             <td className={PHONE_INLINE}>
               <StatusBadge tone="neutral">{entry.action_label}</StatusBadge>

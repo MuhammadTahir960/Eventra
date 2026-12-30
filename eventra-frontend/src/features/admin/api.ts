@@ -99,7 +99,13 @@ export interface AdminUserFilters {
   page: number
 }
 
-export type AdminUser = SessionUser & { is_active: boolean }
+// Admins never see another person's email, gender or payout details here
+export type AdminUser = Omit<
+  SessionUser,
+  'email' | 'gender' | 'payout_account' | 'is_demo'
+> & {
+  is_active: boolean
+}
 
 export function useAdminUsers(filters: AdminUserFilters) {
   return usePagedList<AdminUser>(['admin', 'users', filters], '/admin/users/', {

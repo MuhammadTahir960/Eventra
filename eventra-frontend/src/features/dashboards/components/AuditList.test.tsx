@@ -8,6 +8,7 @@ const entry = (fields: Partial<AuditEntry>): AuditEntry => ({
   id: 'a1',
   created_at: '2026-11-29T04:12:00Z',
   actor_name: 'Ada Admin',
+  actor_username: 'ada',
   action: 'approved_event',
   action_label: 'Approved',
   target_type: 'event',

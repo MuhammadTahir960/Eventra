@@ -11,6 +11,7 @@ function entry(
     id: 'a',
     created_at: '2026-11-29T14:02:00Z',
     actor_name: 'Ayesha Khan',
+    actor_username: 'ayesha',
     action,
     action_label: action,
     target_type: 'event',
