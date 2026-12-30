@@ -6,6 +6,10 @@ export interface NameValues {
   last_name: string
 }
 
+export interface UsernameValues {
+  username: string
+}
+
 export interface PayoutValues {
   provider: string
   holder_name: string
@@ -17,6 +21,12 @@ export function nameErrors(values: Partial<NameValues>) {
   const errors: FieldErrors<NameValues> = {}
   if (!values.first_name?.trim()) errors.first_name = 'Enter your first name.'
   if (!values.last_name?.trim()) errors.last_name = 'Enter your last name.'
+  return errors
+}
+
+export function usernameErrors(values: Partial<UsernameValues>) {
+  const errors: FieldErrors<UsernameValues> = {}
+  if (!values.username?.trim()) errors.username = 'Choose a username.'
   return errors
 }
 

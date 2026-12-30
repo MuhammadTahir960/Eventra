@@ -44,6 +44,7 @@ export function renderPage(
 export const sessionUser = (extra: Partial<SessionUser> = {}): SessionUser => ({
   id: 'u1',
   email: 'omar@example.com',
+  username: 'omar',
   role: 'attendee',
   first_name: 'Omar',
   last_name: 'Organizer',
@@ -51,6 +52,7 @@ export const sessionUser = (extra: Partial<SessionUser> = {}): SessionUser => ({
   gender: '',
   avatar: null,
   created_at: '2026-06-15T12:00:00Z',
+  is_demo: false,
   ...extra,
 })
 

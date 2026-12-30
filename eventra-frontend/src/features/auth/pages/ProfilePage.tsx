@@ -4,11 +4,14 @@ import { PageHeader } from '@/components/PageHeader'
 import { UserAvatar } from '@/components/UserAvatar'
 import { Button } from '@/components/ui/button'
 import { apiFetch, formErrors } from '@/lib/api-client'
+import { RESET_TIME } from '@/lib/constants'
 import {
   nameErrors,
   payoutErrors,
   type NameValues,
   type PayoutValues,
+  type UsernameValues,
+  usernameErrors,
 } from '../account-fields'
 import {
   GENDER_LABEL,
@@ -17,13 +20,20 @@ import {
   useAuth,
   type SessionUser,
 } from '../auth-store'
-import { NameFields, PayoutFields } from '../components/AccountFields'
+import {
+  NameFields,
+  PayoutFields,
+  UsernameField,
+} from '../components/AccountFields'
 import { ChangePasswordSection } from '../components/ChangePasswordSection'
 import { DeleteAccountSection } from '../components/DeleteAccountSection'
 import { ProfilePass } from '../components/ProfilePass'
 import { usePageTitle } from '@/lib/use-page-title'
 
-type Editable = Pick<SessionUser, 'gender'> & NameValues & PayoutValues
+type Editable = Pick<SessionUser, 'gender'> &
+  NameValues &
+  UsernameValues &
+  PayoutValues
 
 const GENDERS = Object.keys(GENDER_LABEL) as (keyof typeof GENDER_LABEL)[]
 
@@ -36,6 +46,7 @@ export function ProfilePage() {
   const [values, setValues] = useState<Editable>({
     first_name: current.first_name,
     last_name: current.last_name,
+    username: current.username,
     gender: current.gender,
     provider: account?.provider ?? '',
     holder_name: account?.holder_name ?? '',
@@ -54,6 +65,7 @@ export function ProfilePage() {
   const changed =
     values.first_name !== current.first_name ||
     values.last_name !== current.last_name ||
+    values.username !== current.username ||
     values.gender !== current.gender ||
     payoutChanged
 
@@ -67,6 +79,7 @@ export function ProfilePage() {
     const payout = account ? payoutErrors(values) : {}
     const clientErrors = {
       ...nameErrors(values),
+      ...usernameErrors(values),
       ...Object.fromEntries(
         Object.entries(payout).map(([k, v]) => [`payout_account.${k}`, v]),
       ),
@@ -82,6 +95,7 @@ export function ProfilePage() {
         body: {
           first_name: values.first_name.trim(),
           last_name: values.last_name.trim(),
+          username: values.username.trim(),
           gender: values.gender,
           ...(payoutChanged
             ? {
@@ -94,6 +108,8 @@ export function ProfilePage() {
         },
       })
       authStore.setUser(updated)
+      // The server stores it in small letters
+      setValues((latest) => ({ ...latest, username: updated.username }))
       setStatus({ tone: 'success', text: 'Profile saved.' })
     } catch (caught) {
       const { fields, message } = formErrors(
@@ -135,6 +151,18 @@ export function ProfilePage() {
           <div className="grid gap-5 sm:grid-cols-2">
             <NameFields
               idPrefix="profile"
+              values={values}
+              errors={errors}
+              onChange={edit}
+            />
+            <UsernameField
+              idPrefix="profile"
+              hint={
+                current.is_demo
+                  ? undefined
+                  : 'Only used inside Eventra. You sign in with your email.'
+              }
+              readOnly={current.is_demo}
               values={values}
               errors={errors}
               onChange={edit}
@@ -222,18 +250,25 @@ export function ProfilePage() {
           {status && <Notice tone={status.tone}>{status.text}</Notice>}
         </form>
 
-        <div>
-          <ChangePasswordSection email={current.email} />
-          <section className="flex items-center justify-between gap-6 border-t border-border py-4">
-            <div>
-              <h2 className="font-semibold">Delete account</h2>
-              <p className="text-sm text-muted-foreground">
-                Removes your name and email
-              </p>
-            </div>
-            <DeleteAccountSection />
-          </section>
-        </div>
+        {current.is_demo ? (
+          <p className="border-t border-border pt-5 text-muted-foreground">
+            This is a demo account. Its username is fixed, and it has no
+            password to change. It’s deleted tonight at {RESET_TIME}.
+          </p>
+        ) : (
+          <div>
+            <ChangePasswordSection email={current.email} />
+            <section className="flex items-center justify-between gap-6 border-t border-border py-4">
+              <div>
+                <h2 className="font-semibold">Delete account</h2>
+                <p className="text-sm text-muted-foreground">
+                  Removes your name and email
+                </p>
+              </div>
+              <DeleteAccountSection />
+            </section>
+          </div>
+        )}
       </div>
     </div>
   )
