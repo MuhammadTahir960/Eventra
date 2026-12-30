@@ -110,6 +110,8 @@ def test_prod_rejects_r2_public_domain_that_is_not_a_bare_hostname(bad_domain):
         ({"FRONTEND_URL": "not-a-url"}, "FRONTEND_URL must be a full https"),
         ({"FRONTEND_URL": "//evil.example"}, "FRONTEND_URL must be a full https"),
         ({"FRONTEND_URL": "http://example.com"}, "FRONTEND_URL must be a full https"),
+        ({"DEMO_ENABLED": "True"}, "DEMO_DATA_FILE"),
+        ({"DEMO_NIGHTLY_RESET": "True", "DEMO_DATA_FILE": "no.json"}, "DEMO_DATA_FILE"),
     ],
 )
 def test_prod_refuses_to_boot_with_unsafe_settings(override, message):
@@ -361,3 +363,15 @@ def test_only_production_sends_heartbeats():
         for module in ("config.settings.dev", "config.settings.prod")
     ]
     assert [r.stdout.strip() for r in urls] == ["off", MONITORING_ENV["HEARTBEAT_URL"]]
+
+
+@pytest.mark.parametrize("on", ["True", "False"])
+def test_the_nightly_reset_is_scheduled_only_when_its_setting_is_on(on):
+    code = (
+        "import django; django.setup()\n"
+        "from django.conf import settings\n"
+        "print('reset-demo' in settings.CELERY_BEAT_SCHEDULE, settings.DEMO_ENABLED)"
+    )
+    env = {"DEMO_NIGHTLY_RESET": on, "DEMO_ENABLED": ""}
+    result = run_with_settings("config.settings.test", env, code=code)
+    assert result.stdout.split() == [on, "False"], result.stderr

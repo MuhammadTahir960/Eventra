@@ -34,7 +34,22 @@ class RejectUnknownFieldsMixin:
                 raise serializers.ValidationError(
                     {name: ["This field isn't accepted here."] for name in unknown[:10]}
                 )
+            self._refuse_demo_uploads(data)
         return super().to_internal_value(data)
+
+    def _refuse_demo_uploads(self, data):
+        user = getattr(self.context.get("request"), "user", None)
+        if not getattr(user, "is_demo", False):
+            return
+        uploads = [
+            name
+            for name, field in self.fields.items()
+            if isinstance(field, serializers.FileField) and data.get(name)
+        ]
+        if uploads:
+            raise serializers.ValidationError(
+                {name: ["Demo accounts can't upload files."] for name in uploads}
+            )
 
 
 class StrictCharField(serializers.CharField):
