@@ -259,6 +259,8 @@ function OrderSummary({
     lines.set(label, [...(lines.get(label) ?? []), seat])
   }
   const folds = lines.size > FOLD_ABOVE
+  // A price changed after the seats were picked: only the total is right
+  const priced = sumPrices((context?.seats ?? []).map((s) => s.price)) === total
 
   return (
     <section
@@ -330,9 +332,14 @@ function OrderSummary({
                     </span>
                   )}
                 </span>
-                <span className="tabular font-semibold">
-                  {formatMoney(sumPrices(seats.map((s) => s.price)), currency)}
-                </span>
+                {priced && (
+                  <span className="tabular font-semibold">
+                    {formatMoney(
+                      sumPrices(seats.map((s) => s.price)),
+                      currency,
+                    )}
+                  </span>
+                )}
               </li>
             ))}
           </ul>

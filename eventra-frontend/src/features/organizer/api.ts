@@ -19,8 +19,6 @@ import { DOOR_REFRESH_MS } from './constants'
 
 // ---------- events ----------
 
-// shortcut: first page only (50 events, newest first); add paging when an
-// organizer can realistically have more
 // The events page's two tabs (admin: every event; organizer: their own): the
 // queue, first to start on top ("start,listed"), the rest newest first ("-listed")
 const EVENT_LIST_PATH: Record<Scope, string> = {
